@@ -147,6 +147,17 @@ peers going offline (an offline peer is not reported as down). Every alert is ke
 bundled into one message. All thresholds, the kinds to send and per-check overrides (mute for a while, never/always
 notify, own latency threshold) are set in the monitoring view.
 
+**States** – *up*: the last check answered (a single lost echo is noise, not a state change). *degraded*: reachable,
+but the last check failed completely (not yet down), latency or loss is alerting, or a certificate expires soon.
+*down*: no answer for 3 checks in a row (ping: every echo lost; TCP: no connection; HTTPS: no response or HTTP 5xx);
+up again after 2 good ones. *offline*: NetBird reports the peer disconnected – not an outage, no down alert.
+*unknown*: no result for 3 intervals.
+
+**Incidents** – the event log is paired into incidents (down → up, latency → back to normal, …): what is going on
+now with its duration so far, and past incidents with start, end and duration, grouped by day. Incidents of the
+same kind that started and ended together (a site going away, a slow uplink) are folded into one row. The raw
+event log is still there.
+
 **The monitoring view** (`/monitor`, linked from the map) is separate from the topology: an overview of open
 problems and recent events, a filterable list of every check with sparklines and 24 h uptime – in folders taken
 from the map (site › host, web services by domain, extra checks under "Internet"; nothing to configure) – and per

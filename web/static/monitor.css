@@ -24,6 +24,28 @@ table.t tr.click:hover td{background:var(--chip)}
 .mono{font-family:var(--mono);font-size:12px}
 .muted{color:var(--muted)}
 .ev{display:grid;grid-template-columns:130px 20px minmax(0,1fr);gap:8px;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px;cursor:pointer}
+.inc{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:start;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer;font-size:13px}
+.inc:last-child{border-bottom:0}
+.inc:hover{background:var(--chip)}
+.inc .ic{font-size:14px;line-height:20px;text-align:center}
+.inc.past .ic{opacity:.55}
+.inc .it{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.inc .im{color:var(--muted);font-size:12px;margin-top:2px;overflow:hidden;text-overflow:ellipsis}
+.inc .iw{text-align:right;font-size:12px;white-space:nowrap}
+.inc .iw b{font-size:13px}
+.incg{border-bottom:1px solid var(--border)}
+.incg:last-child{border-bottom:0}
+.incg>summary{list-style:none;border-bottom:0}
+.incg>summary::-webkit-details-marker{display:none}
+.incg[open] .fold1{visibility:hidden}
+.incg .fold1{font-size:11px}
+.incg-body{padding-left:22px;border-top:1px dashed var(--border)}
+.inctools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;margin-bottom:4px}
+.inctools input:not([type]),.inctools select{border:1px solid var(--border2);background:var(--bg);color:var(--text);border-radius:6px;padding:5px 8px;font-size:13px}
+.inctools .grow{flex:1}
+.day{font-size:12px;color:var(--faint);margin:12px 0 4px;font-weight:600}
+h3 .cnt{font-weight:400;color:var(--faint);margin-left:4px}
+h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-size:12px;color:var(--accent);text-decoration:none}
 .ev .t{color:var(--faint);font-family:var(--mono);font-size:11px;padding-top:2px}
 .ev.ok .m{color:var(--muted)}
 .clist{border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0;background:var(--panel)}
@@ -89,3 +111,5 @@ table.t tr.click:hover td{background:var(--chip)}
 .toggles2 label{display:flex;gap:5px;align-items:center}
 .ok{color:var(--on)}.bad{color:var(--bad)}.warnc{color:var(--warn)}
 @media (max-width:1000px){body.mon{overflow:auto}.mmain{height:auto;overflow:visible}.view.split.on{grid-template-columns:1fr}.clist{max-height:50vh}}
+.states-help div{font-size:13px;padding:4px 0;line-height:1.45}
+.states-help .dot{margin-right:6px}

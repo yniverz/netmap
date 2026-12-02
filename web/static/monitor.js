@@ -9,8 +9,12 @@ const fmtMs = v => v == null || v < 0 ? '–' : v >= 100 ? Math.round(v) + ' ms'
 const pct = v => v == null || v < 0 ? '–' : (v * 100).toFixed(v >= 0.9995 ? 2 : 2) + '%';
 const when = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' }); };
 const ago = t => { if (!t) return ''; const s = (Date.now() - new Date(t)) / 1000; return s < 90 ? Math.round(s) + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 129600 ? (s / 3600).toFixed(1) + ' h' : (s / 86400).toFixed(1) + ' days'; };
-const KIND_LABEL = { down: 'down', up: 'up', latency: 'latency high', latency_ok: 'latency ok', loss: 'packet loss', loss_ok: 'loss ok', route: 'route changed', cert: 'certificate', offline: 'offline', online: 'online' };
-const KIND_ICON = { down: '🔴', up: '🟢', latency: '🟠', latency_ok: '🟢', loss: '🟠', loss_ok: '🟢', route: '🛣', cert: '🔐', offline: '⚪', online: '🟢' };
+const KIND_LABEL = { down: 'down', up: 'up', latency: 'latency high', latency_ok: 'latency ok', loss: 'packet loss', loss_ok: 'loss ok', route: 'route changed', cert: 'certificate', cert_ok: 'certificate renewed', cleared: 'cleared', offline: 'offline', online: 'online' };
+const KIND_ICON = { down: '🔴', up: '🟢', latency: '🟠', latency_ok: '🟢', loss: '🟠', loss_ok: '🟢', route: '🛣', cert: '🔐', cert_ok: '🟢', cleared: '⚪', offline: '⚪', online: '🟢' };
+const INC_LABEL = { down: 'down', latency: 'high latency', loss: 'packet loss', cert: 'certificate expiring', route: 'route changed', offline: 'offline in NetBird' };
+const INC_ICON = { down: '🔴', latency: '🟠', loss: '🟠', cert: '🔐', route: '🛣', offline: '⚪' };
+const dur = ms => { const s = Math.max(0, ms / 1000); if (s < 60) return Math.round(s) + ' s'; if (s < 3600) return Math.round(s / 60) + ' min'; if (s < 172800) { const h = Math.floor(s / 3600), m = Math.round(s % 3600 / 60); return h + ' h' + (m ? ' ' + m + ' min' : ''); } const d = Math.floor(s / 86400), h = Math.round(s % 86400 / 3600); return d + ' d' + (h ? ' ' + h + ' h' : ''); };
+const incKey = i => i.check + '|' + (i.by === 'netbird' ? 'server' : i.by);
 const RANGES = ['3h', '1d', '7d', '30d', '180d', '1y', '5y'];
 const RANGE_H = { '3h': 3, '1d': 24, '7d': 168, '30d': 720, '180d': 4320, '1y': 8760, '5y': 43800 };
 const RANK = { down: 4, degraded: 3, up: 2, offline: 1, unknown: 0 };
@@ -28,7 +32,7 @@ const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
 function route() {
   const [h, query = ''] = location.hash.slice(1).split('?');
   const [tab, ...rest] = h.split('/');
-  st.tab = ['overview', 'checks', 'events', 'settings'].includes(tab) ? tab : 'overview';
+  st.tab = tab === 'events' ? 'incidents' : ['overview', 'checks', 'incidents', 'settings'].includes(tab) ? tab : 'overview';
   if (st.tab === 'checks') {
     if (rest.length) st.sel = decodeURIComponent(rest.join('/'));
     // the state filter lives in the URL: #checks?state=degraded (plain #checks = no filter)
@@ -60,7 +64,7 @@ function render(refresh) {
   if (!OV) return;
   if (st.tab === 'overview') renderOverview();
   if (st.tab === 'checks') { renderChecks(); if (!refresh || st.sel) renderDetail(refresh); }
-  if (st.tab === 'events' && !refresh) renderEvents();
+  if (st.tab === 'incidents' && (!refresh || (!st.incLog && !incPast.before))) renderIncidents();
   if (st.tab === 'settings' && !refresh) renderSettings();
 }
 
@@ -76,11 +80,28 @@ function renderOverview() {
   h += problems.length ? `<div class="card"><table class="t"><tr><th>check</th><th>state</th><th>alerts</th><th>since</th><th>now</th></tr>` + problems.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(x.by)}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}<div class="muted" style="font-size:12px">${esc(x.reason || '')}</div></td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
     : '<div class="card muted">Nothing wrong right now.</div>';
-  h += '<h3>Latest events</h3><div class="card">' + ((OV.events || []).length ? OV.events.map(evRow).join('') : '<span class="muted">No events yet.</span>') + '</div>';
+  const resolved = clusters((OV.incidents?.past || []).filter(i => i.kind !== 'offline')).slice(0, 6);
+  h += '<h3>Recently resolved <a class="more" href="#incidents">all incidents →</a></h3><div class="card">' + (resolved.length ? resolved.map(c => clusterRow(c, false)).join('') : '<span class="muted">Nothing resolved yet.</span>') + '</div>';
   const slow = OV.checks.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
   h += '<h3>Highest latency now</h3><div class="card"><table class="t">' + slow.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td>${esc(x.name)}</td><td class="mono">${fmtMs(x.last.med)}</td><td>${x.baseline ? '<span class="muted">normal ' + fmtMs(x.baseline) + '</span>' : ''}</td><td>${sparkSVG(x.spark, 120, 22)}</td></tr>`).join('') + '</table></div>';
   $('#v-overview').innerHTML = h;
+}
+function incRowNow(i) {
+  return `<div class="inc" data-k="${esc(incKey(i))}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
+    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge ${i.kind === 'down' ? 'down' : 'warn'}">${esc(INC_LABEL[i.kind] || i.kind)}</span>${i.by !== 'server' && i.by !== 'netbird' ? ` <span class="muted">from ${esc(i.by)}</span>` : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
+    <div class="iw"><b>for ${dur(Date.now() - Date.parse(i.start))}</b><div class="muted">since ${when(i.start)}</div></div></div>`;
+}
+function incRowPast(i) {
+  const t0 = Date.parse(i.start), t1 = i.end ? Date.parse(i.end) : 0;
+  let right;
+  if (i.kind === 'route') right = `<div class="muted">${when(i.start)}</div>`;
+  else if (!t1) right = `<b>ended</b><div class="muted">from ${when(i.start)} · end not recorded</div>`;
+  else right = `<b>${dur(t1 - t0)}</b><div class="muted">${when(i.start)} – ${new Date(t1).toDateString() === new Date(t0).toDateString() ? new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : when(i.end)}</div>`;
+  const what = i.kind === 'route' ? i.start_msg : i.cleared && i.end_msg ? i.end_msg : i.start_msg;
+  return `<div class="inc past" data-k="${esc(incKey(i))}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
+    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge">${i.kind === 'route' ? 'route changed' : esc(INC_LABEL[i.kind] || i.kind) + (i.kind === 'offline' ? '' : i.cleared ? ' · cleared' : ' · resolved')}</span></div><div class="im">${esc(what)}</div></div>
+    <div class="iw">${right}</div></div>`;
 }
 function evRow(e) {
   return `<div class="ev ${e.problem ? '' : 'ok'}" data-k="${esc(e.check + '|' + (e.by === 'netbird' ? 'server' : e.by))}"><span class="t">${when(e.time)}</span><span>${KIND_ICON[e.kind] || ''}</span><span class="m">${esc(e.message)}${e.notified ? ' <span class="muted">· sent</span>' : ''}</span></div>`;
@@ -175,7 +196,7 @@ async function renderDetail(refresh) {
   h += `<h3>Packet loss</h3><div class="chart" id="ch-loss"></div>`;
   h += `<h3>Compare</h3><div id="cmp"></div>`;
   if (c.kind === 'ping') h += `<h3>Route</h3><div id="route" class="card"><span class="muted">loading…</span></div>`;
-  h += `<h3>Events</h3><div id="devents" class="card"><span class="muted">loading…</span></div>`;
+  h += `<h3>Incidents</h3><div id="devents" class="card"><span class="muted">loading…</span></div>`;
   h += `<h3>Settings for this check</h3><div class="card"><div class="toggles2">
     <span>Mute notifications:</span>${[[60, '1 h'], [480, '8 h'], [1440, '1 day'], [10080, '7 days'], [0, 'unmute']].map(([m, l]) => `<button class="btn" data-mute="${m}">${l}</button>`).join('')}</div>
     <div class="toggles2"><label>Notifications <select id="cs-notify"><option value="">default</option><option value="true" ${cs.notify === true ? 'selected' : ''}>always</option><option value="false" ${cs.notify === false ? 'selected' : ''}>never</option></select></label>
@@ -190,7 +211,7 @@ async function renderDetail(refresh) {
   $('#ch-loss').innerHTML = lossSVG(d, 760, 60);
   renderCompare();
   if (c.kind === 'ping') api(`monitor/route?check=${encodeURIComponent(c.id)}&by=${encodeURIComponent(c.by)}`).then(renderRoute).catch(() => $('#route').innerHTML = '<span class="muted">no route data</span>');
-  api(`monitor/events?check=${encodeURIComponent(c.id)}&limit=30`).then(es => { $('#devents').innerHTML = es.length ? es.map(evRow).join('') : '<span class="muted">No events for this check.</span>'; });
+  api(`monitor/incidents?check=${encodeURIComponent(c.id)}&limit=30`).then(r => { const all = r.current.map(incRowNow).concat(r.past.map(incRowPast)); $('#devents').innerHTML = all.length ? all.join('') : '<span class="muted">No incidents for this check.</span>'; });
 }
 function updateDetailHead(c) {
   const el = $('#dhead'); if (!el) return;
@@ -309,17 +330,77 @@ function renderRoute(info) {
   el.querySelectorAll('[data-hist]').forEach(tr => tr.addEventListener('click', () => { $('#histhops').innerHTML = hopsTable(hist[+tr.dataset.hist].route); }));
 }
 
-// ---------- events ----------
+// ---------- incidents ----------
+const incPast = { list: [], before: '', more: false };
+let incCurrent = [];
+async function renderIncidents(more) {
+  const box = $('#v-incidents');
+  if (st.incLog) return renderEventLog(more);
+  const r = await api(`monitor/incidents?limit=100${more && incPast.before ? '&before=' + encodeURIComponent(incPast.before) : ''}`).catch(() => null);
+  if (!r) { box.innerHTML = '<p class="muted">Incidents not available.</p>'; return; }
+  if (!more) { incPast.list = []; incCurrent = r.current; }
+  incPast.list = incPast.list.concat(r.past);
+  incPast.more = r.more;
+  const last = incPast.list[incPast.list.length - 1];
+  incPast.before = more || r.more ? (last ? last.end || last.start : '') : '';
+  const q = (st.incQ || '').toLowerCase();
+  const keep = i => (st.incOffline || i.kind !== 'offline') && (!st.incKind || i.kind === st.incKind) && (!q || i.name.toLowerCase().includes(q));
+  const now = incCurrent.filter(keep), past = incPast.list.filter(keep);
+  const offlineNow = incCurrent.filter(i => i.kind === 'offline').length;
+  let h = `<div class="inctools"><input id="incq" placeholder="Filter by name" value="${esc(st.incQ || '')}" autocomplete="off">
+    <select id="inckind"><option value="">all kinds</option>${Object.entries(INC_LABEL).map(([k, l]) => `<option value="${k}" ${k === st.incKind ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+    <label><input type="checkbox" id="incoff" ${st.incOffline ? 'checked' : ''}> peers going offline</label>
+    <span class="grow"></span><button class="btn" data-raw="1">raw event log</button></div>`;
+  h += `<h3>Now <span class="cnt">${now.length}</span></h3><div class="card">${now.length ? clusters(now).map(c => clusterRow(c, true)).join('') : '<span class="muted">Nothing going on right now.</span>'}${!st.incOffline && offlineNow ? `<div class="muted" style="margin-top:6px">${offlineNow} peer${offlineNow > 1 ? 's are' : ' is'} offline in NetBird (not an outage) – tick "peers going offline" to list them.</div>` : ''}</div>`;
+  h += '<h3>Earlier</h3>';
+  if (!past.length) h += '<div class="card muted">No past incidents.</div>';
+  let day = '';
+  clusters(past).forEach(c => {
+    const i = c[0], label = dayLabel(new Date(i.end || i.start));
+    if (label !== day) { h += (day ? '</div>' : '') + `<div class="day">${esc(label)}</div><div class="card">`; day = label; }
+    h += clusterRow(c, false);
+  });
+  if (day) h += '</div>';
+  if (incPast.more) h += '<button class="btn" id="incmore">load older</button>';
+  box.innerHTML = h;
+}
+// incidents of the same kind that started (and ended) within 3 minutes of each other are one event
+// seen by several checks – a site going away, a slow uplink – and are shown as one foldable row
+function clusters(list) {
+  const out = [], near = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) <= 180e3;
+  list.forEach(i => {
+    const c = out[out.length - 1], f = c && c[0];
+    if (f && f.kind === i.kind && i.kind !== 'route' && near(f.start, i.start) && (!f.end && !i.end || f.end && i.end && near(f.end, i.end))) c.push(i);
+    else out.push([i]);
+  });
+  return out;
+}
+function clusterRow(c, now) {
+  if (c.length === 1) return now ? incRowNow(c[0]) : incRowPast(c[0]);
+  const f = c[0], names = c.map(i => i.name), shown = names.slice(0, 5).join(', ') + (names.length > 5 ? ` +${names.length - 5} more` : '');
+  const t0 = Math.min(...c.map(i => Date.parse(i.start))), t1 = Math.max(...c.map(i => i.end ? Date.parse(i.end) : 0));
+  const right = now ? `<b>for ${dur(Date.now() - t0)}</b><div class="muted">since ${when(new Date(t0))}</div>`
+    : t1 ? `<b>${dur(t1 - t0)}</b><div class="muted">${when(new Date(t0))} – ${new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>` : `<b>ended</b><div class="muted">from ${when(new Date(t0))}</div>`;
+  return `<details class="incg"><summary class="inc ${now ? '' : 'past'}"><span class="ic">${INC_ICON[f.kind] || ''}</span>
+    <div class="ib"><div class="it"><b>${c.length} checks</b> <span class="badge ${now && f.kind === 'down' ? 'down' : now ? 'warn' : ''}">${esc(INC_LABEL[f.kind] || f.kind)}${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span></div><div class="im">${esc(shown)}</div></div>
+    <div class="iw">${right}</div></summary><div class="incg-body">${c.map(now ? incRowNow : incRowPast).join('')}</div></details>`;
+}
+function dayLabel(d) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const x = new Date(d); x.setHours(0, 0, 0, 0);
+  const diff = Math.round((t - x) / 864e5);
+  return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : x.toLocaleDateString([], { weekday: 'long', day: '2-digit', month: 'short' });
+}
 let evBefore = 0, evList = [];
-async function renderEvents(more) {
+async function renderEventLog(more) {
   if (!more) { evBefore = 0; evList = []; }
   const page = await api(`monitor/events?limit=200${evBefore ? '&before=' + evBefore : ''}`).catch(() => []);
   evList = evList.concat(page);
   if (page.length) evBefore = page[page.length - 1].id;
   const kinds = [...new Set(evList.map(e => e.kind))];
   const shown = evList.filter(e => (!st.evKind || e.kind === st.evKind) && (!st.evProblem || e.problem));
-  $('#v-events').innerHTML = `<div class="toggles2"><label>kind <select id="evkind"><option value="">all</option>${kinds.map(k => `<option value="${k}" ${k === st.evKind ? 'selected' : ''}>${esc(KIND_LABEL[k] || k)}</option>`).join('')}</select></label>
-    <label><input type="checkbox" id="evprob" ${st.evProblem ? 'checked' : ''}> problems only</label><span class="muted">${shown.length} of ${evList.length} loaded</span></div>
+  $('#v-incidents').innerHTML = `<div class="inctools"><button class="btn" data-raw="0">← incidents</button><label>kind <select id="evkind"><option value="">all</option>${kinds.map(k => `<option value="${k}" ${k === st.evKind ? 'selected' : ''}>${esc(KIND_LABEL[k] || k)}</option>`).join('')}</select></label>
+    <label><input type="checkbox" id="evprob" ${st.evProblem ? 'checked' : ''}> problems only</label><span class="muted">${shown.length} of ${evList.length} loaded · every single event, newest first</span></div>
     <div class="card">${shown.map(evRow).join('') || '<span class="muted">No events.</span>'}</div>${page.length === 200 ? '<button class="btn" id="evmore">load older</button>' : ''}`;
 }
 
@@ -344,6 +425,12 @@ async function renderSettings() {
     <p class="muted">${n.via ? `Sending via ${esc(n.via)}.` : 'No Telegram bot configured (NETMAP_TELEGRAM_TOKEN + NETMAP_TELEGRAM_CHAT).'} ${n.last_ok ? 'Last message ' + ago(n.last_ok) + ' ago.' : ''} ${n.last_error ? '<span class="bad">Last error: ' + esc(n.last_error) + '</span>' : ''} ${n.pending ? n.pending + ' waiting.' : ''}</p>
     <button class="btn" id="s-test" ${n.via ? '' : 'disabled'}>Send a test message</button> <span id="s-testmsg" class="muted"></span></div>
     <button class="btn primary" id="s-save">Save rules</button> <span id="s-msg" class="muted"></span>
+    <h3>What the states mean</h3><div class="card states-help">
+      <div><span class="dot up"></span><b>up</b> – the last check answered (one lost echo in a burst is normal noise, it only shows in the chart).</div>
+      <div><span class="dot degraded"></span><b>degraded</b> – still reachable, but something is off: the last check got no answer at all (not often enough yet for "down"), latency is far above its normal level, packet loss is high over the last 5 checks, or the certificate expires soon.</div>
+      <div><span class="dot down"></span><b>down</b> – no answer ${SET.down_after} checks in a row (about ${SET.down_after} minutes; ping: all echoes lost, TCP: no connection, HTTPS: no response or HTTP 5xx). Up again after ${SET.up_after} good checks. Down is what opens an incident and sends a Telegram message.</div>
+      <div><span class="dot offline"></span><b>offline</b> – only for NetBird peers: NetBird itself says the peer isn't connected (laptop closed, client stopped). That's not treated as an outage – no down alert, no Telegram by default; a down that was open is closed as "cleared".</div>
+      <div><span class="dot unknown"></span><b>unknown</b> – no result for 3 intervals (just started, or the target needs a probe nobody runs).</div></div>
     <h3>Muted checks</h3><div class="card">${Object.entries(SET.checks || {}).filter(([, c]) => c.mute_until && new Date(c.mute_until) > new Date()).map(([id, c]) => `<div>${esc(id)} until ${when(c.mute_until)}</div>`).join('') || '<span class="muted">none</span>'}</div>`;
 }
 
@@ -383,15 +470,26 @@ document.addEventListener('click', async e => {
     return;
   }
   if (e.target.id === 's-test') { $('#s-testmsg').textContent = 'sending…'; const r = await send('POST', 'monitor/test', {}).catch(err => ({ error: err.message })); $('#s-testmsg').textContent = r.ok ? 'sent – check Telegram' : r.error; return; }
-  if (e.target.id === 'evmore') renderEvents(true);
+  if (e.target.id === 'evmore') renderEventLog(true);
+  if (e.target.id === 'incmore') renderIncidents(true);
+  const raw = e.target.closest('[data-raw]');
+  if (raw) { st.incLog = raw.dataset.raw === '1'; renderIncidents(); return; }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'cgroup') { st.group = e.target.value; renderChecks(); }
   if (e.target.id === 'csort') { st.sort = e.target.value; renderChecks(); }
-  if (e.target.id === 'evkind') { st.evKind = e.target.value; renderEvents(); }
-  if (e.target.id === 'evprob') { st.evProblem = e.target.checked; renderEvents(); }
+  if (e.target.id === 'evkind') { st.evKind = e.target.value; renderEventLog(); }
+  if (e.target.id === 'evprob') { st.evProblem = e.target.checked; renderEventLog(); }
+  if (e.target.id === 'inckind') { st.incKind = e.target.value; renderIncidents(); }
+  if (e.target.id === 'incoff') { st.incOffline = e.target.checked; renderIncidents(); }
 });
 $('#cq').addEventListener('input', e => { st.q = e.target.value; renderChecks(); });
+let incTimer = 0;
+document.addEventListener('input', e => {
+  if (e.target.id !== 'incq') return;
+  st.incQ = e.target.value; clearTimeout(incTimer);
+  incTimer = setTimeout(() => { renderIncidents(); setTimeout(() => { const el = $('#incq'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }); }, 250);
+});
 
 api('monitor/settings').then(s => SET = s).catch(() => { });
 route();

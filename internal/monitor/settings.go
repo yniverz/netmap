@@ -44,13 +44,15 @@ const (
 	EvCert      = "cert"
 	EvOffline   = "offline"
 	EvOnline    = "online"
+	EvCertOK    = "cert_ok" // certificate renewed after a warning
+	EvCleared   = "cleared" // an alert ended without a recovery (peer went offline): closes its incident
 )
 
 func defaultSettings() *Settings {
 	return &Settings{DownAfter: 3, UpAfter: 2, LatencyFactor: 2, LatencyMinMs: 20, LatencyMinMsHTTP: 100, LatencyMinutes: 3, LossPercent: 20,
 		RouteConfirm: 2, CertDays: 14,
 		Notify: map[string]bool{EvDown: true, EvUp: true, EvLatency: true, EvLatencyOK: false, EvLoss: true, EvLossOK: false,
-			EvRoute: true, EvCert: true, EvOffline: false, EvOnline: false},
+			EvRoute: true, EvCert: true, EvCertOK: false, EvOffline: false, EvOnline: false},
 		Checks: map[string]*CheckSettings{}}
 }
 

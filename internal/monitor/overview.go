@@ -14,11 +14,12 @@ type CheckOverview struct {
 
 // Overview is everything the monitoring view's first screen needs.
 type Overview struct {
-	Checks []CheckOverview      `json:"checks"`
-	Counts map[string]int       `json:"counts"`
-	Events []Event              `json:"events"`
-	Notify NotifyStatus         `json:"notify"`
-	Probes map[string]time.Time `json:"probes"`
+	Checks    []CheckOverview      `json:"checks"`
+	Counts    map[string]int       `json:"counts"`
+	Events    []Event              `json:"events"`
+	Incidents Incidents            `json:"incidents"` // current + the latest 15 past
+	Notify    NotifyStatus         `json:"notify"`
+	Probes    map[string]time.Time `json:"probes"`
 }
 
 type availCache struct {
@@ -29,7 +30,7 @@ type availCache struct {
 // Overview builds the rows (availability is cached for 5 minutes per check).
 func (m *Monitor) Overview() Overview {
 	st := m.Status()
-	ov := Overview{Checks: []CheckOverview{}, Counts: map[string]int{}, Events: m.Events("", 20, 0), Notify: m.NotifyStatus(), Probes: st.Probes}
+	ov := Overview{Checks: []CheckOverview{}, Counts: map[string]int{}, Events: m.Events("", 20, 0), Incidents: m.Incidents("", 15, time.Time{}), Notify: m.NotifyStatus(), Probes: st.Probes}
 	now := time.Now()
 	for _, cs := range st.Checks {
 		ov.Counts[cs.State]++

@@ -1,0 +1,46 @@
+package monitor
+
+import (
+	"testing"
+	"time"
+
+	"github.com/yniverz/netmap/internal/checks"
+)
+
+func TestIncidents(t *testing.T) {
+	m, _ := newTest(t)
+	now := time.Now()
+	fail := checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Loss: 1}
+	ok := checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Received: 5, Min: 9, Med: 10, Max: 11}
+	for i := 0; i < 3; i++ {
+		m.record(fail)
+	}
+	inc := m.Incidents("", 0, time.Time{})
+	if len(inc.Current) != 1 || inc.Current[0].Kind != EvDown || !inc.Current[0].Open || len(inc.Past) != 0 {
+		t.Fatalf("while down: %+v", inc)
+	}
+	for i := 0; i < 2; i++ {
+		m.record(ok)
+	}
+	inc = m.Incidents("", 0, time.Time{})
+	if len(inc.Current) != 0 || len(inc.Past) != 1 || inc.Past[0].Open || inc.Past[0].End.IsZero() || inc.Past[0].EndMsg == "" {
+		t.Fatalf("after recovery: %+v", inc)
+	}
+	// second outage, then the check disappears from the map: open in the log, but over
+	for i := 0; i < 3; i++ {
+		m.record(fail)
+	}
+	m.mu.Lock()
+	delete(m.checks, "ping:a")
+	m.mu.Unlock()
+	inc = m.Incidents("", 0, time.Time{})
+	if len(inc.Current) != 0 || len(inc.Past) != 2 || !inc.Past[0].Cleared {
+		t.Fatalf("after removal: %+v", inc)
+	}
+	if one := m.Incidents("", 1, time.Time{}); len(one.Past) != 1 || !one.More {
+		t.Fatalf("limit: %+v", one)
+	}
+	if other := m.Incidents("ping:zzz", 0, time.Time{}); len(other.Past)+len(other.Current) != 0 {
+		t.Fatalf("filter by check: %+v", other)
+	}
+}

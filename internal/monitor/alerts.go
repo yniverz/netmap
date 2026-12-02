@@ -281,6 +281,11 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 	if c.peer && !c.online {
 		// NetBird says the peer is away (a laptop on the road): not an outage. Forget the counters
 		// so it doesn't come back as "down" or "up"; the offline/online events cover it.
+		if a.Down || a.LatHigh || a.LossHigh {
+			m.appendEvent(Event{Check: c.ID, By: r.Runner, Name: c.Name, Kind: EvCleared,
+				Message: c.Name + " disconnected from NetBird – no longer checked as an outage"})
+			m.stateDirty = true
+		}
 		a.Fails, a.OKs, a.Down, a.LatHigh, a.LossHigh = 0, 0, false, false, false
 		a.recent, a.recentLoss, a.latCount = nil, nil, 0
 		return
@@ -363,6 +368,7 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 			ev(EvCert, true, fmt.Sprintf("%s: certificate expires %s (in %s)", c.Name, r.CertExpiry.Format("2006-01-02"), fmtDur(left)))
 		} else if a.CertWarned && left > time.Duration(s.CertDays+1)*24*time.Hour {
 			a.CertWarned = false
+			ev(EvCertOK, false, fmt.Sprintf("%s: certificate renewed, now valid until %s", c.Name, r.CertExpiry.Format("2006-01-02")))
 		}
 	}
 }

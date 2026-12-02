@@ -282,6 +282,12 @@ func (s *Server) Handler() http.Handler {
 		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
 		return s.cfg.Monitor.Events(q.Get("check"), limit, before)
 	}))
+	mux.HandleFunc("GET /api/monitor/incidents", s.monitorGet(func(r *http.Request) any {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		before, _ := time.Parse(time.RFC3339Nano, q.Get("before"))
+		return s.cfg.Monitor.Incidents(q.Get("check"), limit, before)
+	}))
 	mux.HandleFunc("GET /api/monitor/route", s.monitorGet(func(r *http.Request) any {
 		return s.cfg.Monitor.Route(r.URL.Query().Get("check"), r.URL.Query().Get("by"))
 	}))
