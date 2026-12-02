@@ -73,6 +73,9 @@ target).
 | `NETMAP_SYNC_INTERVAL` | `60s` | how often NetBird (and Proxmox) are read (min. 10s) |
 | `NETMAP_PROXMOX` / `_FILE` | – | optional Proxmox clusters to read, see below |
 | `NETMAP_PROXMOX_PROXY` | – | e.g. `socks5://netbird:1080` – reach the clusters through a NetBird sidecar |
+| `NETMAP_MONITOR` | `on` | `off` disables the checks |
+| `NETMAP_LOCAL_NETS` | – | CIDRs netmap reaches itself (LANs, and the mesh range if it is a NetBird peer), e.g. `10.10.0.0/16,100.64.0.0/16` |
+| `NETMAP_PROBES` / `_FILE` | – | probes allowed to report: `name=token;name2=token2` (tokens ≥ 24 characters) |
 | `NETMAP_LISTEN` | `:8080` | listen address |
 | `NETMAP_DATA` | `/data` (image) | keeps `snapshot.json`, the last NetBird read (no secrets) |
 
@@ -114,6 +117,31 @@ The fingerprint is `openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerpr
 if you installed your own certificate) – re-pin after Proxmox renews it. To reach clusters at other sites, run a
 NetBird client next to netmap (netstack mode with `NB_SOCKS5_LISTENER_ADDRESS`, inbound blocked, its own group and a
 one-way policy to the nodes' port 8006) and set `NETMAP_PROXMOX_PROXY`.
+
+## Monitoring
+
+netmap checks what it draws – no separate monitoring configuration:
+
+* every **NetBird peer** (ping of its mesh IP; peers NetBird reports offline show as *offline*, not as an alarm),
+* every box with an **address** (Proxmox guests, hosts, devices: ping), every **service chip** (TCP connect),
+* every **reverse-proxy service** (HTTPS request: up below 500, certificate expiry – degraded 14 days before),
+* extra targets from the overlay's `checks:` (e.g. a site's public address, public resolvers).
+
+Pings are SmokePing-style bursts (5 echoes every minute) stored as min / median / max / loss in fixed-size
+round-robin files: 1 min for 2 days, 5 min for 180 days, 1 h for 5 years, 1 day for 20 years (~2.5 MB per check).
+Each box gets a status dot; the details panel shows the graphs; the *Status* tab lists every check, problems first.
+
+**Who checks what:** addresses inside `NETMAP_LOCAL_NETS` and public addresses are checked by netmap itself.
+Everything else goes to **probes**: the same binary in probe mode, placed in another network. A probe fetches its
+tasks from the server and posts results back over HTTPS with its token – it needs no inbound port:
+
+```sh
+NETMAP_SERVER=https://netmap.example.com NETMAP_PROBE_TOKEN_FILE=/etc/netmap/probe.token netmap probe
+```
+
+Allow `/api/probe/` past your SSO proxy (it is authenticated by the probe token, not by the proxy key).
+Pinging needs no root: in a container add `sysctls: {net.ipv4.ping_group_range: "0 2147483647"}`
+(with host networking set the same sysctl on the host), or give the process `CAP_NET_RAW`.
 
 ## Using the map
 

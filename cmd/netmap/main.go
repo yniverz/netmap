@@ -8,14 +8,17 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/yniverz/netmap/internal/monitor"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/probe"
 	"github.com/yniverz/netmap/internal/proxmox"
 	"github.com/yniverz/netmap/internal/server"
 	"github.com/yniverz/netmap/web"
@@ -51,6 +54,13 @@ func main() {
 			os.Exit(healthcheck())
 		case "version", "--version", "-v":
 			fmt.Println(version)
+			return
+		case "probe":
+			log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+			if err := runProbe(log); err != nil {
+				log.Error("probe stopped", "err", err)
+				os.Exit(1)
+			}
 			return
 		case "validate":
 			if len(os.Args) != 3 {
@@ -123,6 +133,36 @@ func run(log *slog.Logger) error {
 		}
 		log.Info("Proxmox sources", "clusters", strings.Join(names, ", "))
 	}
+	var mon *monitor.Monitor
+	if env("NETMAP_MONITOR", "on") != "off" {
+		var nets []netip.Prefix
+		for _, c := range strings.Split(env("NETMAP_LOCAL_NETS", ""), ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				p, err := netip.ParsePrefix(c)
+				if err != nil {
+					return fmt.Errorf("NETMAP_LOCAL_NETS: %w", err)
+				}
+				nets = append(nets, p)
+			}
+		}
+		probesCfg, err := secret("NETMAP_PROBES")
+		if err != nil {
+			return err
+		}
+		probes := map[string]string{}
+		for _, part := range strings.Split(probesCfg, ";") {
+			if part = strings.TrimSpace(part); part == "" {
+				continue
+			}
+			name, tok, ok := strings.Cut(part, "=")
+			if !ok || name == "" || len(tok) < 24 {
+				return fmt.Errorf("NETMAP_PROBES: entries are name=token (token at least 24 characters)")
+			}
+			probes[strings.TrimSpace(name)] = strings.TrimSpace(tok)
+		}
+		mon = monitor.New(monitor.Config{DataDir: data, LocalNets: nets, Probes: probes, Log: log})
+		log.Info("monitoring on", "local_nets", env("NETMAP_LOCAL_NETS", "-"), "probes", len(probes))
+	}
 	webFS, err := fs.Sub(web.Files, "static")
 	if err != nil {
 		return err
@@ -130,6 +170,7 @@ func run(log *slog.Logger) error {
 	srv := server.New(server.Config{
 		NetBird:       nb,
 		Proxmox:       pve,
+		Monitor:       mon,
 		OverlayPath:   env("NETMAP_OVERLAY", data+"/overlay.yaml"),
 		OverlayInline: os.Getenv("NETMAP_OVERLAY_YAML"),
 		DataDir:       data,
@@ -145,6 +186,9 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go srv.Run(ctx)
+	if mon != nil {
+		go mon.Run(ctx)
+	}
 
 	addr := env("NETMAP_LISTEN", ":8080")
 	hs := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
@@ -162,6 +206,25 @@ func run(log *slog.Logger) error {
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	return nil
+}
+
+func runProbe(log *slog.Logger) error {
+	server := env("NETMAP_SERVER", "")
+	if server == "" {
+		return errors.New("NETMAP_SERVER is required (the netmap server's URL)")
+	}
+	tok, err := secret("NETMAP_PROBE_TOKEN")
+	if err != nil {
+		return err
+	}
+	if tok == "" {
+		return errors.New("NETMAP_PROBE_TOKEN or NETMAP_PROBE_TOKEN_FILE is required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	log.Info("netmap probe", "server", server, "version", version)
+	(&probe.Probe{Server: server, Token: tok, Log: log}).Run(ctx)
 	return nil
 }
 

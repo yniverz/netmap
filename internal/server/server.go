@@ -6,15 +6,19 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/model"
+	"github.com/yniverz/netmap/internal/monitor"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
 	"github.com/yniverz/netmap/internal/proxmox"
@@ -22,7 +26,8 @@ import (
 
 type Config struct {
 	NetBird     *netbird.Client
-	Proxmox     *proxmox.Client // optional
+	Proxmox     *proxmox.Client  // optional
+	Monitor     *monitor.Monitor // optional
 	OverlayPath string
 	// OverlayInline, when set, is the overlay itself (from NETMAP_OVERLAY_YAML) and wins over OverlayPath.
 	OverlayInline string
@@ -167,6 +172,9 @@ func (s *Server) rebuild() {
 		return
 	}
 	m := model.Build(s.snap, s.ov, s.pve)
+	if s.cfg.Monitor != nil {
+		s.cfg.Monitor.Derive(m, s.ov)
+	}
 	if s.status.OverlayError != "" {
 		m.Findings = append([]model.Finding{{Level: "warn", Text: "Overlay file has an error, showing the last good version: " + s.status.OverlayError}}, m.Findings...)
 	}
@@ -261,13 +269,18 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/model", s.handleModel)
 	mux.HandleFunc("POST /api/sync", s.handleSync)
+	mux.HandleFunc("GET /api/status", s.handleStatus)
+	mux.HandleFunc("GET /api/series", s.handleSeries)
+	mux.HandleFunc("GET /api/probe/tasks", s.handleProbeTasks)
+	mux.HandleFunc("POST /api/probe/results", s.handleProbeResults)
 	mux.Handle("GET /", http.FileServerFS(s.cfg.Web))
 	return s.auth(securityHeaders(mux))
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" {
+		// probes authenticate with their own bearer token (checked in the handlers)
+		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && !strings.HasPrefix(r.URL.Path, "/api/probe/") {
 			got := r.Header.Get("X-Netmap-Key")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.ProxyKey)) != 1 {
 				http.Error(w, "forbidden", http.StatusForbidden)
@@ -324,6 +337,75 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.handleModel(w, r)
+}
+
+func writeJSONResp(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Monitor == nil {
+		writeJSONResp(w, map[string]any{"checks": []any{}, "nodes": map[string]string{}, "services": map[string]string{}})
+		return
+	}
+	writeJSONResp(w, s.cfg.Monitor.Status())
+}
+
+var ranges = map[string]time.Duration{"1h": time.Hour, "3h": 3 * time.Hour, "1d": 24 * time.Hour, "7d": 7 * 24 * time.Hour,
+	"30d": 30 * 24 * time.Hour, "180d": 180 * 24 * time.Hour, "1y": 365 * 24 * time.Hour, "5y": 5 * 365 * 24 * time.Hour}
+
+func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Monitor == nil {
+		http.Error(w, "monitoring is off", http.StatusNotFound)
+		return
+	}
+	d, ok := ranges[r.URL.Query().Get("range")]
+	if !ok {
+		d = 24 * time.Hour
+	}
+	now := time.Now()
+	pts, step, err := s.cfg.Monitor.Series(r.URL.Query().Get("check"), r.URL.Query().Get("by"), now.Add(-d), now)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSONResp(w, map[string]any{"step": int(step.Seconds()), "points": pts})
+}
+
+func (s *Server) probeAuth(w http.ResponseWriter, r *http.Request) string {
+	if s.cfg.Monitor == nil {
+		http.Error(w, "monitoring is off", http.StatusNotFound)
+		return ""
+	}
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	name := s.cfg.Monitor.ProbeName(tok)
+	if name == "" {
+		http.Error(w, "unknown probe", http.StatusUnauthorized)
+	}
+	return name
+}
+
+func (s *Server) handleProbeTasks(w http.ResponseWriter, r *http.Request) {
+	name := s.probeAuth(w, r)
+	if name == "" {
+		return
+	}
+	writeJSONResp(w, map[string]any{"probe": name, "checks": s.cfg.Monitor.ProbeTasks(name)})
+}
+
+func (s *Server) handleProbeResults(w http.ResponseWriter, r *http.Request) {
+	name := s.probeAuth(w, r)
+	if name == "" {
+		return
+	}
+	var rs []checks.Result
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&rs); err != nil {
+		http.Error(w, "bad results", http.StatusBadRequest)
+		return
+	}
+	writeJSONResp(w, map[string]int{"accepted": s.cfg.Monitor.ProbeResults(name, rs)})
 }
 
 // ErrNoToken is returned by config loading when no NetBird token is configured.

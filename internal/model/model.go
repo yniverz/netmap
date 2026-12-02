@@ -3,6 +3,7 @@ package model
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -79,6 +80,9 @@ type Node struct {
 	Unplaced     bool      `json:"unplaced,omitempty"`
 	AutoPlaced   string    `json:"auto_placed,omitempty"` // why a peer the overlay doesn't mention was put here
 	Status       string    `json:"status,omitempty"`      // e.g. "stopped" for a Proxmox guest
+	Address      string    `json:"address,omitempty"`     // LAN/public address of a non-peer box (what checks ping)
+	Endpoint     string    `json:"endpoint,omitempty"`    // host:port a service chip stands for (TCP check)
+	NoMonitor    bool      `json:"no_monitor,omitempty"`  // overlay: monitor: false
 }
 
 type Group struct {
@@ -464,7 +468,7 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 	}
 	var id string
 	if isNode {
-		n := &Node{Kind: x.Kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, Status: x.Status}
+		n := &Node{Kind: x.Kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, Status: x.Status, NoMonitor: x.Monitor != nil && !*x.Monitor}
 		if n.Kind == "" {
 			n.Kind = "device"
 		}
@@ -507,6 +511,15 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 		n.ID = id
 		if x.Address != "" && n.Sub == "" && n.Kind != "peer" {
 			n.Sub = x.Address
+		}
+		if x.Address != "" {
+			n.Address = normAddr(x.Address)
+		}
+		for _, e := range x.Endpoints {
+			if h, p, err := net.SplitHostPort(strings.TrimSpace(e)); err == nil && h != "" && p != "" {
+				n.Endpoint = net.JoinHostPort(h, p)
+				break
+			}
 		}
 		b.register(x, id)
 		b.nodes[id] = n
@@ -863,6 +876,9 @@ func (b *builder) unplacedResources(into *layout.Item) {
 			}
 			id := b.uniqueID(r.Name)
 			n := &Node{ID: id, Kind: kind, Label: r.Name, Sub: r.Address, In: cid, Unplaced: true}
+			if r.Type == "host" {
+				n.Address = normAddr(r.Address)
+			}
 			b.nodes[id] = n
 			b.m.Nodes = append(b.m.Nodes, n)
 			r.Node = id

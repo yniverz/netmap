@@ -1,0 +1,419 @@
+// Package monitor derives checks from the map, runs the ones the server can reach, hands the
+// rest to probes, stores every result in round-robin series and computes up/down states.
+package monitor
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net/netip"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/model"
+	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/tsdb"
+)
+
+// Runner names.
+const (
+	Server = "server"
+	Probe  = "probe" // any probe; results are stored per probe name
+)
+
+// States, worst last.
+const (
+	Unknown  = "unknown"
+	Up       = "up"
+	Degraded = "degraded"
+	Down     = "down"
+	Offline  = "offline" // a peer NetBird reports as disconnected (laptop away) – not an alarm
+)
+
+// Check is a spec plus where it belongs.
+type Check struct {
+	checks.Spec
+	Name    string `json:"name"`
+	Runner  string `json:"runner"`
+	Node    string `json:"node,omitempty"`
+	Service string `json:"service,omitempty"`
+	peer    bool
+	online  bool
+}
+
+// Config for the monitor.
+type Config struct {
+	DataDir   string
+	LocalNets []netip.Prefix    // reachable directly from the server
+	Probes    map[string]string // probe name -> token
+	Log       *slog.Logger
+}
+
+type key struct{ check, runner string }
+
+// Monitor owns checks, results and series.
+type Monitor struct {
+	cfg Config
+
+	mu      sync.RWMutex
+	checks  map[string]*Check
+	last    map[key]checks.Result
+	nextRun map[string]time.Time
+	running map[string]bool
+	series  map[key]*tsdb.Series
+	probes  map[string]time.Time // last contact
+}
+
+func New(cfg Config) *Monitor {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	return &Monitor{cfg: cfg, checks: map[string]*Check{}, last: map[key]checks.Result{}, nextRun: map[string]time.Time{},
+		running: map[string]bool{}, series: map[key]*tsdb.Series{}, probes: map[string]time.Time{}}
+}
+
+// HasProbes says whether any probe is configured.
+func (m *Monitor) HasProbes() bool { return len(m.cfg.Probes) > 0 }
+
+func (m *Monitor) runnerFor(addr string) string {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return Server // a hostname: resolve from the server (public)
+	}
+	for _, p := range m.cfg.LocalNets {
+		if p.Contains(a) {
+			return Server
+		}
+	}
+	if !a.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(a) && !a.IsLoopback() {
+		return Server // public
+	}
+	if m.HasProbes() {
+		return Probe
+	}
+	return ""
+}
+
+// Derive builds the check list from the model (and overlay extras).
+func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
+	out := map[string]*Check{}
+	add := func(c *Check) {
+		if c.Runner == "" || c.Target == "" {
+			return
+		}
+		if c.Interval <= 0 {
+			c.Interval = 60
+		}
+		out[c.ID] = c
+	}
+	for _, n := range md.Nodes {
+		if n.Status != "" || n.Missing || n.NoMonitor {
+			continue // stopped guests, offline nodes, peers that don't exist
+		}
+		switch {
+		case n.Kind == "peer" && n.IP != "":
+			// the mesh is "local" when netmap itself is a NetBird peer (mesh range in NETMAP_LOCAL_NETS)
+			add(&Check{Spec: checks.Spec{ID: "peer:" + n.ID, Kind: checks.Ping, Target: n.IP}, Name: n.Label + " (mesh)",
+				Runner: m.runnerFor(n.IP), Node: n.ID, peer: true, online: n.Connected})
+		case n.Endpoint != "":
+			host, port := splitHostPort(n.Endpoint)
+			if port > 0 {
+				add(&Check{Spec: checks.Spec{ID: "tcp:" + n.ID, Kind: checks.TCP, Target: host, Port: port}, Name: n.Label,
+					Runner: m.runnerFor(host), Node: n.ID})
+			}
+		case n.Address != "" && n.Kind != "subnet":
+			add(&Check{Spec: checks.Spec{ID: "ping:" + n.ID, Kind: checks.Ping, Target: n.Address}, Name: n.Label,
+				Runner: m.runnerFor(n.Address), Node: n.ID})
+		}
+	}
+	for _, s := range md.Services {
+		if !s.Enabled || s.Mode != "" && s.Mode != "http" {
+			continue
+		}
+		r := Server
+		if s.Private {
+			if !m.HasProbes() {
+				continue
+			}
+			r = Probe
+		}
+		add(&Check{Spec: checks.Spec{ID: "svc:" + s.Domain, Kind: checks.HTTP, Target: "https://" + s.Domain + "/"}, Name: s.Domain,
+			Runner: r, Service: s.ID})
+	}
+	if ov != nil {
+		for _, c := range ov.Checks {
+			r := c.Runner
+			if r == "" {
+				r = Server
+			}
+			if r == Probe && !m.HasProbes() {
+				continue
+			}
+			add(&Check{Spec: checks.Spec{ID: "extra:" + slug(c.Name), Kind: c.Kind, Target: c.Target, Port: c.Port, Interval: c.Interval},
+				Name: c.Name, Runner: r, Node: c.Box})
+		}
+	}
+	m.mu.Lock()
+	m.checks = out
+	now := time.Now()
+	for id := range out {
+		if _, ok := m.nextRun[id]; !ok {
+			m.nextRun[id] = now.Add(time.Duration(rand.IntN(30)) * time.Second) // spread the first round
+		}
+	}
+	m.mu.Unlock()
+}
+
+func splitHostPort(s string) (string, int) {
+	i := strings.LastIndex(s, ":")
+	if i < 0 {
+		return s, 0
+	}
+	var p int
+	fmt.Sscanf(s[i+1:], "%d", &p)
+	return s[:i], p
+}
+
+func slug(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('-')
+		}
+	}
+	return b.String()
+}
+
+// Run executes the server's checks until ctx ends.
+func (m *Monitor) Run(ctx context.Context) {
+	sem := make(chan struct{}, 16)
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		now := time.Now()
+		m.mu.Lock()
+		var due []*Check
+		for id, c := range m.checks {
+			if c.Runner == Server && !m.running[id] && !now.Before(m.nextRun[id]) {
+				m.running[id] = true
+				m.nextRun[id] = now.Add(time.Duration(c.Interval) * time.Second)
+				due = append(due, c)
+			}
+		}
+		m.mu.Unlock()
+		for _, c := range due {
+			sem <- struct{}{}
+			go func(c *Check) {
+				defer func() { <-sem }()
+				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				r := checks.Run(cctx, c.Spec)
+				cancel()
+				r.Runner = Server
+				m.record(r)
+				m.mu.Lock()
+				delete(m.running, c.ID)
+				m.mu.Unlock()
+			}(c)
+		}
+	}
+}
+
+func (m *Monitor) seriesFor(k key) *tsdb.Series {
+	if s := m.series[k]; s != nil {
+		return s
+	}
+	h := sha256.Sum256([]byte(k.check + "\x00" + k.runner))
+	s, err := tsdb.Open(filepath.Join(m.cfg.DataDir, "series", hex.EncodeToString(h[:12])+".ts"))
+	if err != nil {
+		m.cfg.Log.Warn("series not opened", "check", k.check, "err", err)
+		return nil
+	}
+	m.series[k] = s
+	return s
+}
+
+func (m *Monitor) record(r checks.Result) {
+	k := key{r.Check, r.Runner}
+	m.mu.Lock()
+	m.last[k] = r
+	s := m.seriesFor(k)
+	m.mu.Unlock()
+	if s != nil {
+		if err := s.Add(tsdb.Sample{Time: r.Time, OK: r.Received > 0, Min: r.Min, Med: r.Med, Max: r.Max, Loss: r.Loss}); err != nil {
+			m.cfg.Log.Warn("series write failed", "check", r.Check, "err", err)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// probes
+
+// ProbeName returns the probe a bearer token belongs to.
+func (m *Monitor) ProbeName(token string) string {
+	for name, t := range m.cfg.Probes {
+		if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(t)) == 1 {
+			return name
+		}
+	}
+	return ""
+}
+
+// ProbeTasks lists what a probe should measure.
+func (m *Monitor) ProbeTasks(probe string) []checks.Spec {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.probes[probe] = time.Now()
+	var out []checks.Spec
+	for _, c := range m.checks {
+		if c.Runner == Probe {
+			out = append(out, c.Spec)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// ProbeResults stores a probe's results (only for probe checks; times are clamped).
+func (m *Monitor) ProbeResults(probe string, rs []checks.Result) int {
+	now := time.Now()
+	m.mu.Lock()
+	m.probes[probe] = now
+	valid := make([]checks.Result, 0, len(rs))
+	for _, r := range rs {
+		c := m.checks[r.Check]
+		if c == nil || c.Runner != Probe {
+			continue
+		}
+		if r.Time.After(now) || r.Time.Before(now.Add(-time.Hour)) {
+			r.Time = now
+		}
+		r.Runner = probe
+		valid = append(valid, r)
+	}
+	m.mu.Unlock()
+	for _, r := range valid {
+		m.record(r)
+	}
+	return len(valid)
+}
+
+// ---------------------------------------------------------------------------
+// status
+
+// CheckStatus is what the UI shows per check and runner.
+type CheckStatus struct {
+	Check
+	By    string         `json:"by"` // "server" or the probe's name
+	State string         `json:"state"`
+	Last  *checks.Result `json:"last,omitempty"`
+}
+
+// Status is the whole picture.
+type Status struct {
+	Checks   []CheckStatus        `json:"checks"`
+	Nodes    map[string]string    `json:"nodes"`
+	Services map[string]string    `json:"services"`
+	Probes   map[string]time.Time `json:"probes"`
+}
+
+var rank = map[string]int{Unknown: 0, Offline: 1, Up: 2, Degraded: 3, Down: 4}
+
+func state(c *Check, r *checks.Result, now time.Time) string {
+	if c.peer && !c.online {
+		return Offline
+	}
+	if r == nil || now.Sub(r.Time) > time.Duration(3*c.Interval+30)*time.Second {
+		return Unknown
+	}
+	switch {
+	case r.Received == 0:
+		return Down
+	case r.Loss > 0:
+		return Degraded
+	case !r.CertExpiry.IsZero() && r.CertExpiry.Sub(now) < 14*24*time.Hour:
+		return Degraded
+	}
+	return Up
+}
+
+func (m *Monitor) Status() Status {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	now := time.Now()
+	st := Status{Nodes: map[string]string{}, Services: map[string]string{}, Probes: map[string]time.Time{}}
+	for p, t := range m.probes {
+		st.Probes[p] = t
+	}
+	worse := func(mp map[string]string, id, s string) {
+		if id == "" {
+			return
+		}
+		if cur, ok := mp[id]; !ok || rank[s] > rank[cur] {
+			mp[id] = s
+		}
+	}
+	for _, c := range m.checks {
+		var runners []string
+		if c.Runner == Probe {
+			for p := range m.cfg.Probes {
+				runners = append(runners, p)
+			}
+			sort.Strings(runners)
+		} else {
+			runners = []string{Server}
+		}
+		for _, by := range runners {
+			cs := CheckStatus{Check: *c, By: by}
+			if r, ok := m.last[key{c.ID, by}]; ok {
+				rr := r
+				cs.Last = &rr
+			}
+			cs.State = state(c, cs.Last, now)
+			st.Checks = append(st.Checks, cs)
+			worse(st.Nodes, c.Node, cs.State)
+			worse(st.Services, c.Service, cs.State)
+		}
+	}
+	sort.Slice(st.Checks, func(i, j int) bool {
+		a, b := st.Checks[i], st.Checks[j]
+		if rank[a.State] != rank[b.State] {
+			return rank[a.State] > rank[b.State]
+		}
+		return a.Name < b.Name
+	})
+	return st
+}
+
+// Series returns the stored points of one check as measured by one runner.
+func (m *Monitor) Series(check, by string, from, to time.Time) ([]tsdb.Point, time.Duration, error) {
+	m.mu.Lock()
+	if _, ok := m.checks[check]; !ok {
+		m.mu.Unlock()
+		return nil, 0, fmt.Errorf("unknown check")
+	}
+	if _, isProbe := m.cfg.Probes[by]; by != Server && !isProbe {
+		m.mu.Unlock()
+		return nil, 0, fmt.Errorf("unknown runner")
+	}
+	s := m.seriesFor(key{check, by})
+	m.mu.Unlock()
+	if s == nil {
+		return nil, 0, fmt.Errorf("no series")
+	}
+	return s.Read(from, to)
+}

@@ -22,6 +22,20 @@ type Overlay struct {
 	// Extend adds to boxes netmap generates itself (Proxmox nodes and guests), keyed by their
 	// name (or VMID): extra label/sub/note, an address, endpoints, chips, children, hidden.
 	Extend map[string]*Box `yaml:"extend"`
+	// Checks are extra measurements beyond what netmap derives from the map itself
+	// (e.g. a site's public address, public DNS resolvers).
+	Checks []Check `yaml:"checks"`
+}
+
+// Check is one extra measurement.
+type Check struct {
+	Name     string `yaml:"name"`
+	Kind     string `yaml:"kind"`   // ping | tcp | http
+	Target   string `yaml:"target"` // host/IP, or URL for http
+	Port     int    `yaml:"port"`
+	Box      string `yaml:"box"`      // box the result belongs to (optional)
+	Runner   string `yaml:"runner"`   // server (default) | probe
+	Interval int    `yaml:"interval"` // seconds, default 60
 }
 
 // Box is one rectangle on the map. With children it is a container that lays them out in a
@@ -59,6 +73,9 @@ type Box struct {
 	Chips bool `yaml:"chips"`
 	// Hidden drops the box (useful in extend: for guests you don't want on the map).
 	Hidden bool `yaml:"hidden"`
+	// Monitor: false switches off the checks netmap would derive for this box (e.g. a peer
+	// that blocks all inbound traffic by design).
+	Monitor *bool `yaml:"monitor"`
 	// Status is set by netmap for generated boxes (e.g. "stopped"); not read from YAML.
 	Status string `yaml:"-"`
 	// Gap is the space between this box's children in pixels (default 10).
@@ -146,6 +163,23 @@ func (o *Overlay) validate() error {
 	if o.Map != nil {
 		if err := walk(o.Map, "map"); err != nil {
 			return err
+		}
+	}
+	for i, c := range o.Checks {
+		if c.Name == "" || c.Target == "" {
+			return fmt.Errorf("overlay: checks[%d] needs name and target", i)
+		}
+		switch c.Kind {
+		case "ping", "http":
+		case "tcp":
+			if c.Port <= 0 {
+				return fmt.Errorf("overlay: check %q (tcp) needs a port", c.Name)
+			}
+		default:
+			return fmt.Errorf("overlay: check %q: kind must be ping, tcp or http", c.Name)
+		}
+		if c.Runner != "" && c.Runner != "server" && c.Runner != "probe" {
+			return fmt.Errorf("overlay: check %q: runner must be server or probe", c.Name)
 		}
 	}
 	for k, e := range o.Extend {

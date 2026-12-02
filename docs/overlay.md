@@ -21,6 +21,7 @@ links: [[a, b], …]         # underlay lines (a box with 3+ links becomes a bus
 services: {…}              # reverse-proxy paths
 flows: [ … ]               # traffic NetBird doesn't describe
 extend: {…}                # additions to boxes netmap generates (Proxmox nodes and guests)
+checks: [ … ]              # extra measurements (see Monitoring)
 ```
 
 ## Boxes
@@ -40,6 +41,7 @@ extend: {…}                # additions to boxes netmap generates (Proxmox node
 | `proxmox` | Name of a `NETMAP_PROXMOX` cluster: this box becomes the cluster – its nodes (each with the guests pinned to it) and an *HA guests* area, read live. A cluster with one node and no HA is drawn as that node. |
 | `chips` | `true`: add a small box for every port that reverse-proxy services or port policies reach on this box (e.g. one per container on a Docker host), named after the service (`wiki :3000`). Explicit `endpoints` win. |
 | `hidden` | `true`: leave the box out (mostly used in `extend`). |
+| `monitor` | `false`: no checks for this box (e.g. a peer that blocks inbound traffic by design). |
 | `w`, `h` | Minimum size in pixels. |
 | `grow` | `false` stops the box from taking spare width in a row. |
 | `gap` | Space between the children in pixels (default 10) – e.g. room between rows for underlay lines. |
@@ -118,3 +120,21 @@ extend:
 ```
 
 Any box field works (`label`, `sub`, `note`, `address`, `endpoints`, `chips`, `children`, `hidden`, …).
+
+## Checks
+
+Extra measurements on top of what netmap derives from the map:
+
+```yaml
+checks:
+  - name: Site B public address
+    kind: ping              # ping | tcp | http
+    target: site-b.example.com
+    box: site-b-router      # whose status dot it colours (optional)
+  - name: Site C public (ICMP blocked)
+    kind: tcp
+    target: site-c.example.com
+    port: 443
+    runner: probe           # server (default) | probe
+    interval: 60            # seconds
+```

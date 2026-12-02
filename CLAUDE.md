@@ -27,6 +27,8 @@ overlay (sites, hosts, placement, non-NetBird flows), lays the boxes out and ser
 - `internal/model`: `Build(snapshot, overlay, proxmox)` (`generated.go`: Proxmox expansion, `extend`, service chips) → the JSON model the browser draws; problems become `Findings`.
 - `internal/server`: sync loop (API every interval, overlay mtime every 3 s), last snapshot persisted to
   `$NETMAP_DATA/snapshot.json`, `/api/model`, `POST /api/sync` (needs `X-Netmap: 1`), `X-Netmap-Key` check.
+- `internal/checks` (ping/TCP/HTTP, no root), `internal/tsdb` (round-robin series files), `internal/monitor` (derive
+  checks from the model, run the server's, probe tasks/results, states), `internal/probe` (`netmap probe`).
 - `web/static`: `index.html`, `app.css`, `app.js` – path computation for policies/routes/services happens here.
 - `docs/overlay.md` (overlay reference), `docs/roadmap.md` (monitoring plan: checks, probes, storage).
 

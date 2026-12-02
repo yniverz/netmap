@@ -1,0 +1,169 @@
+// Package probe is `netmap probe`: it fetches its checks from a netmap server, runs them and
+// sends the results back. It only makes outbound HTTPS requests.
+package probe
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yniverz/netmap/internal/checks"
+)
+
+type Probe struct {
+	Server string // base URL of the netmap server
+	Token  string
+	Log    *slog.Logger
+	HTTP   *http.Client
+
+	mu      sync.Mutex
+	tasks   map[string]checks.Spec
+	next    map[string]time.Time
+	running map[string]bool
+	buf     []checks.Result
+}
+
+func (p *Probe) do(ctx context.Context, method, path string, body any, out any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(p.Server, "/")+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s %s: HTTP %d %s", method, path, resp.StatusCode, strings.TrimSpace(string(b[:min(len(b), 200)])))
+	}
+	if out != nil {
+		return json.Unmarshal(b, out)
+	}
+	return nil
+}
+
+func (p *Probe) refresh(ctx context.Context) error {
+	var resp struct {
+		Probe  string        `json:"probe"`
+		Checks []checks.Spec `json:"checks"`
+	}
+	if err := p.do(ctx, http.MethodGet, "/api/probe/tasks", nil, &resp); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fresh := map[string]checks.Spec{}
+	for _, c := range resp.Checks {
+		if c.Interval < 10 {
+			c.Interval = 60
+		}
+		fresh[c.ID] = c
+		if _, ok := p.next[c.ID]; !ok {
+			p.next[c.ID] = time.Now().Add(time.Duration(rand.IntN(c.Interval)) * time.Second)
+		}
+	}
+	p.tasks = fresh
+	return nil
+}
+
+func (p *Probe) flush(ctx context.Context) error {
+	p.mu.Lock()
+	batch := p.buf
+	if len(batch) > 1000 {
+		batch = batch[:1000]
+	}
+	p.mu.Unlock()
+	if len(batch) == 0 {
+		return nil
+	}
+	if err := p.do(ctx, http.MethodPost, "/api/probe/results", batch, nil); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.buf = p.buf[len(batch):]
+	p.mu.Unlock()
+	return nil
+}
+
+// Run works until ctx ends.
+func (p *Probe) Run(ctx context.Context) {
+	if p.HTTP == nil {
+		p.HTTP = &http.Client{Timeout: 30 * time.Second}
+	}
+	if p.Log == nil {
+		p.Log = slog.Default()
+	}
+	p.tasks, p.next, p.running = map[string]checks.Spec{}, map[string]time.Time{}, map[string]bool{}
+	sem := make(chan struct{}, 16)
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	var lastRefresh, lastFlush time.Time
+	for {
+		now := time.Now()
+		if now.Sub(lastRefresh) >= 60*time.Second {
+			if err := p.refresh(ctx); err != nil {
+				p.Log.Warn("fetching tasks failed", "err", err)
+			} else {
+				p.mu.Lock()
+				p.Log.Info("tasks", "checks", len(p.tasks))
+				p.mu.Unlock()
+			}
+			lastRefresh = now
+		}
+		if now.Sub(lastFlush) >= 15*time.Second {
+			if err := p.flush(ctx); err != nil {
+				p.Log.Warn("sending results failed (kept for the next try)", "err", err)
+			}
+			lastFlush = now
+		}
+		p.mu.Lock()
+		var due []checks.Spec
+		for id, c := range p.tasks {
+			if !p.running[id] && !now.Before(p.next[id]) {
+				p.running[id] = true
+				p.next[id] = now.Add(time.Duration(c.Interval) * time.Second)
+				due = append(due, c)
+			}
+		}
+		p.mu.Unlock()
+		for _, c := range due {
+			sem <- struct{}{}
+			go func(c checks.Spec) {
+				defer func() { <-sem }()
+				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				r := checks.Run(cctx, c)
+				cancel()
+				p.mu.Lock()
+				if len(p.buf) < 20000 { // server away for long: drop the newest rather than grow forever
+					p.buf = append(p.buf, r)
+				}
+				delete(p.running, c.ID)
+				p.mu.Unlock()
+			}(c)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}

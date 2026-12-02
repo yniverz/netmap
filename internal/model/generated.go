@@ -75,6 +75,9 @@ func apply(x, e *overlay.Box) {
 	x.Endpoints = append(x.Endpoints, e.Endpoints...)
 	x.Chips = x.Chips || e.Chips
 	x.Hidden = x.Hidden || e.Hidden
+	if e.Monitor != nil {
+		x.Monitor = e.Monitor
+	}
 	x.Children = append(x.Children, e.Children...)
 }
 
@@ -405,6 +408,9 @@ func (b *builder) chips() {
 			label += " :" + strconv.Itoa(r.port)
 			id := b.uniqueID(nid + "-" + strconv.Itoa(r.port))
 			n := &Node{ID: id, Kind: "service", Label: label, Note: strings.Join(r.note, "\n"), In: nid}
+			if r.proto != "udp" { // a TCP check can't test a UDP port
+				n.Endpoint = k
+			}
 			b.nodes[id] = n
 			b.m.Nodes = append(b.m.Nodes, n)
 			b.endpoint[k] = id

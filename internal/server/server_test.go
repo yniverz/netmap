@@ -3,8 +3,11 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/yniverz/netmap/internal/monitor"
 )
 
 func TestProxyKey(t *testing.T) {
@@ -54,5 +57,35 @@ func TestSyncNeedsHeader(t *testing.T) {
 	s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/api/sync", nil))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("sync without X-Netmap header: %d", w.Code)
+	}
+}
+
+func TestProbeEndpoints(t *testing.T) {
+	mon := monitor.New(monitor.Config{DataDir: t.TempDir(), Probes: map[string]string{"p1": "0123456789abcdef0123456789"}})
+	s := New(Config{ProxyKey: "k", Monitor: mon, Web: fstest.MapFS{}})
+	h := s.Handler()
+	call := func(method, path, bearer, body string) int {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if bearer != "" {
+			r.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := call("GET", "/api/probe/tasks", "", ""); c != 401 {
+		t.Errorf("no token: %d", c)
+	}
+	if c := call("GET", "/api/probe/tasks", "wrong-token-wrong-token-xx", ""); c != 401 {
+		t.Errorf("wrong token: %d", c)
+	}
+	if c := call("GET", "/api/probe/tasks", "0123456789abcdef0123456789", ""); c != 200 {
+		t.Errorf("probe token (no proxy key needed): %d", c)
+	}
+	if c := call("POST", "/api/probe/results", "0123456789abcdef0123456789", "[]"); c != 200 {
+		t.Errorf("results: %d", c)
+	}
+	if c := call("GET", "/api/status", "0123456789abcdef0123456789", ""); c != 403 {
+		t.Errorf("a probe token must not open the rest of the API: %d", c)
 	}
 }

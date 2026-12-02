@@ -1,0 +1,272 @@
+// Package checks runs single measurements: ICMP ping bursts (SmokePing style), TCP connects and
+// HTTP(S) requests. It needs no root: ping uses unprivileged ICMP sockets (Linux: the process's
+// group must be in net.ipv4.ping_group_range, or it needs CAP_NET_RAW).
+package checks
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/net/icmp"
+	"golang.org/x/net/ipv4"
+)
+
+// Kinds of checks.
+const (
+	Ping = "ping"
+	TCP  = "tcp"
+	HTTP = "http"
+)
+
+// Spec says what to measure.
+type Spec struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Target   string `json:"target"`         // host or IP (ping, tcp), URL (http)
+	Port     int    `json:"port,omitempty"` // tcp
+	Count    int    `json:"count,omitempty"`
+	Interval int    `json:"interval"` // seconds
+}
+
+// Result is one measurement. Times are milliseconds.
+type Result struct {
+	Check      string    `json:"check"`
+	Runner     string    `json:"runner"`
+	Time       time.Time `json:"time"`
+	Sent       int       `json:"sent"`
+	Received   int       `json:"received"`
+	Min        float64   `json:"min"`
+	Med        float64   `json:"med"`
+	Max        float64   `json:"max"`
+	Loss       float64   `json:"loss"`
+	Status     int       `json:"status,omitempty"`
+	CertExpiry time.Time `json:"cert_expiry,omitzero"`
+	Error      string    `json:"error,omitempty"`
+}
+
+// Run executes one measurement.
+func Run(ctx context.Context, s Spec) Result {
+	r := Result{Check: s.ID, Time: time.Now().UTC()}
+	var rtts []time.Duration
+	var err error
+	switch s.Kind {
+	case Ping:
+		n := s.Count
+		if n <= 0 {
+			n = 5
+		}
+		r.Sent = n
+		rtts, err = ping(ctx, s.Target, n)
+	case TCP:
+		n := s.Count
+		if n <= 0 {
+			n = 3
+		}
+		r.Sent = n
+		rtts, err = tcp(ctx, s.Target, s.Port, n)
+	case HTTP:
+		r.Sent = 1
+		var d time.Duration
+		d, r.Status, r.CertExpiry, err = httpCheck(ctx, s.Target)
+		if err == nil {
+			rtts = []time.Duration{d}
+		}
+	default:
+		err = fmt.Errorf("unknown check kind %q", s.Kind)
+	}
+	r.Received = len(rtts)
+	if r.Sent > 0 {
+		r.Loss = float64(r.Sent-r.Received) / float64(r.Sent)
+	}
+	if len(rtts) > 0 {
+		sort.Slice(rtts, func(i, j int) bool { return rtts[i] < rtts[j] })
+		ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+		r.Min, r.Max = ms(rtts[0]), ms(rtts[len(rtts)-1])
+		if len(rtts)%2 == 1 {
+			r.Med = ms(rtts[len(rtts)/2])
+		} else {
+			r.Med = (ms(rtts[len(rtts)/2-1]) + ms(rtts[len(rtts)/2])) / 2
+		}
+	}
+	if err != nil {
+		r.Error = err.Error()
+		if r.Received == 0 {
+			r.Loss = 1
+		}
+	}
+	return r
+}
+
+func resolve4(ctx context.Context, host string) (net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return v4, nil
+		}
+		return nil, errors.New("IPv6 is not supported yet")
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("%s has no IPv4 address", host)
+	}
+	return ips[0], nil
+}
+
+// ping sends n echo requests 200 ms apart and collects the replies (1 s timeout after the last).
+func ping(ctx context.Context, host string, n int) ([]time.Duration, error) {
+	dst, err := resolve4(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := icmp.ListenPacket("udp4", "0.0.0.0") // unprivileged ICMP socket
+	var addr net.Addr = &net.UDPAddr{IP: dst}
+	if err != nil {
+		var err2 error
+		conn, err2 = icmp.ListenPacket("ip4:icmp", "0.0.0.0") // needs CAP_NET_RAW
+		if err2 != nil {
+			return nil, fmt.Errorf("no ICMP socket (%v; %v) – allow it with net.ipv4.ping_group_range", err, err2)
+		}
+		addr = &net.IPAddr{IP: dst}
+	}
+	defer conn.Close()
+	id := os.Getpid() & 0xffff // the kernel replaces it for unprivileged sockets; we match on seq
+	base := rand.IntN(0x8000)
+	var mu sync.Mutex // sent is shared by the sender and the reader goroutine
+	sent := make(map[int]time.Time, n)
+	var rtts []time.Duration
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 1500)
+		for {
+			mu.Lock()
+			got := len(rtts)
+			mu.Unlock()
+			if got >= n {
+				return
+			}
+			_, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			now := time.Now()
+			m, err := icmp.ParseMessage(1, buf)
+			if err != nil || m.Type != ipv4.ICMPTypeEchoReply {
+				continue
+			}
+			e, ok := m.Body.(*icmp.Echo)
+			if !ok {
+				continue
+			}
+			if fh, _, _ := net.SplitHostPort(from.String()); fh != "" && fh != dst.String() {
+				continue
+			} else if fh == "" && from.String() != dst.String() {
+				continue
+			}
+			mu.Lock()
+			if t, ok := sent[e.Seq]; ok {
+				rtts = append(rtts, now.Sub(t))
+				delete(sent, e.Seq)
+			}
+			mu.Unlock()
+		}
+	}()
+	var lastErr error
+	for i := 0; i < n; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		seq := (base + i) & 0xffff
+		msg := icmp.Message{Type: ipv4.ICMPTypeEcho, Body: &icmp.Echo{ID: id, Seq: seq, Data: []byte("netmap-ping-0123456789abcdef")}}
+		b, _ := msg.Marshal(nil)
+		mu.Lock()
+		sent[seq] = time.Now()
+		mu.Unlock()
+		if _, err := conn.WriteTo(b, addr); err != nil {
+			lastErr = err
+		}
+		if i < n-1 {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	<-done
+	if len(rtts) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	if len(rtts) == 0 {
+		return nil, errors.New("no reply")
+	}
+	return rtts, nil
+}
+
+func tcp(ctx context.Context, host string, port, n int) ([]time.Duration, error) {
+	if port <= 0 {
+		return nil, errors.New("tcp check needs a port")
+	}
+	var rtts []time.Duration
+	var lastErr error
+	d := net.Dialer{Timeout: 3 * time.Second}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	for i := 0; i < n; i++ {
+		start := time.Now()
+		c, err := d.DialContext(ctx, "tcp4", addr)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		rtts = append(rtts, time.Since(start))
+		c.Close()
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(rtts) == 0 {
+		return nil, lastErr
+	}
+	return rtts, nil
+}
+
+var httpClient = &http.Client{
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport: &http.Transport{
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+		DisableKeepAlives: true,
+		Proxy:             nil,
+	},
+}
+
+// httpCheck requests the URL once (no redirects followed). Up = a response below 500.
+func httpCheck(ctx context.Context, url string) (time.Duration, int, time.Time, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, 0, time.Time{}, err
+	}
+	req.Header.Set("User-Agent", "netmap-check")
+	start := time.Now()
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return 0, 0, time.Time{}, err
+	}
+	d := time.Since(start)
+	resp.Body.Close()
+	var exp time.Time
+	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		exp = resp.TLS.PeerCertificates[0].NotAfter
+	}
+	if resp.StatusCode >= 500 {
+		return d, resp.StatusCode, exp, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return d, resp.StatusCode, exp, nil
+}

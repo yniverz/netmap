@@ -127,6 +127,7 @@ function buildTabs() {
     { id: 'physical', label: 'Physical', items: () => D.containers.filter(c => c.kind !== 'plain').map(c => ({ id: c.id, label: c.label, sub: c.kind + (c.sub ? ' · ' + c.sub : '') })) },
     { id: 'flows', label: 'Flows', items: () => D.flows.map(f => ({ id: f.name, label: f.name, sub: f.note || '' })) },
     { id: 'findings', label: 'Findings', items: () => D.findings.map((f, i) => ({ id: String(i), label: f.text, sub: f.level, level: f.level })) },
+    { id: 'status', label: 'Status', items: () => (MON?.checks || []).map(c => ({ id: c.id + '|' + c.by, label: c.name, sub: checkSub(c), level: c.state, lvClass: STATE_CLASS[c.state] })) },
   ];
   TAB = Object.fromEntries(TABS.map(t => [t.id, t]));
 }
@@ -184,6 +185,7 @@ function compute() {
     if (tab === 'physical') { mark(id, c); D.nodes.forEach(n => within(n.id, id) && mark(n.id, c)); D.containers.forEach(x => within(x.id, id) && mark(x.id, c)); }
     if (tab === 'flows' && o) o.segs.forEach(s => S.add(key, s[0], s[1], s[2], '*'));
     if (tab === 'findings') { const f = D.findings[+id]; if (f && f.ref) { mark(f.ref, c); } }
+    if (tab === 'status') { const ck = statusCheck(id); if (ck?.node) mark(ck.node, c); }
   });
   const segs = S.list();
   segs.forEach(s => { const c = colorFor(s.item); mark(s.a, c); mark(s.b, c); });
@@ -229,11 +231,11 @@ function renderStatic() {
       el('text', { x: n.x + n.w / 2, y: mid - 3, 'text-anchor': 'middle', class: 'n-title', fill: tc }, g).textContent = n.label;
       el('text', { x: n.x + n.w / 2, y: mid + 12, 'text-anchor': 'middle', class: 'n-sub', fill: 'var(--muted)' }, g).textContent = n.sub;
     }
-    if (n.kind === 'peer' && !n.missing) el('circle', { cx: n.x + n.w - 7, cy: n.y + 7, r: 3.5, fill: n.connected ? 'var(--on)' : 'var(--off)' }, g);
+    const dot = el('circle', { cx: n.x + n.w - 7, cy: n.y + (n.layout === 'top' ? 9 : 7), r: 3.5, fill: 'none' }, g);
     el('title', {}, g).textContent = n.label + (n.ip ? ' · ' + n.ip : '') + (n.kind === 'peer' && !n.missing ? (n.connected ? ' · online' : ' · offline') : '') + (n.note ? '\n' + n.note : '');
     g.addEventListener('click', e => { e.stopPropagation(); showDetail({ type: 'node', id: n.id }); });
     g.addEventListener('dblclick', e => { e.stopPropagation(); if (n.kind === 'peer' && !n.missing) { state.tab = 'peers'; if (!state.sel.peers.includes(n.id)) toggle('peers', n.id); state.detail = null; update(); } });
-    nodeEls[n.id] = { g, r, fill, stroke };
+    nodeEls[n.id] = { g, r, fill, stroke, dot };
   });
 }
 
@@ -348,11 +350,11 @@ function update() {
 // ---------- sidebar ----------
 function renderTabs() {
   $('#tabs').innerHTML = TABS.map(t => {
-    const n = state.sel[t.id].length, w = t.id === 'findings' ? D.findings.filter(f => f.level === 'warn').length : 0;
+    const n = state.sel[t.id].length, w = t.id === 'findings' ? D.findings.filter(f => f.level === 'warn').length : t.id === 'status' ? (MON?.checks || []).filter(c => c.state === 'down').length : 0;
     return `<button data-t="${t.id}" class="${t.id === state.tab ? 'on' : ''}">${t.label}${n ? `<span class="n">${n}</span>` : ''}${w ? `<span class="w">${w}</span>` : ''}</button>`;
   }).join('');
 }
-const HINTS = { peers: 'Select peers: everything each may reach. They become the focus for other tabs.', groups: 'Select groups: highlights their peers and resources and sets the focus.', policies: 'Select policies: draws the allowed paths. Focus peers are emphasised.', networks: 'Routing peers and the resources they serve.', routes: 'Who gets the route and where its traffic goes.', services: 'Public path to the proxy, the hops to the target, plus mesh-direct from focus peers.', zones: 'Highlights the targets of each record.', physical: 'Sites and hosts; selected ones set the focus.', flows: 'Traffic described in the overlay (outside NetBird).', findings: 'Things worth a look. Select one to highlight what it is about.' };
+const HINTS = { peers: 'Select peers: everything each may reach. They become the focus for other tabs.', groups: 'Select groups: highlights their peers and resources and sets the focus.', policies: 'Select policies: draws the allowed paths. Focus peers are emphasised.', networks: 'Routing peers and the resources they serve.', routes: 'Who gets the route and where its traffic goes.', services: 'Public path to the proxy, the hops to the target, plus mesh-direct from focus peers.', zones: 'Highlights the targets of each record.', physical: 'Sites and hosts; selected ones set the focus.', flows: 'Traffic described in the overlay (outside NetBird).', findings: 'Things worth a look. Select one to highlight what it is about.', status: 'Every check, problems first. Select one to see it on the map and its graph.' };
 function renderList(F) {
   const t = TAB[state.tab]; const q = state.q.toLowerCase();
   let items = t.items().filter(i => !q || (i.label + ' ' + i.sub).toLowerCase().includes(q));
@@ -361,7 +363,7 @@ function renderList(F) {
   $('#list').innerHTML = items.map(i => {
     const on = state.sel[state.tab].includes(i.id), c = on ? colorFor(state.tab + ':' + i.id) : '';
     const r = rel[i.id];
-    const right = i.level ? `<span class="lv ${esc(i.level)}">${esc(i.level)}</span>` : r ? `<span class="b" title="focus peers involved">${r}</span>` : '<span></span>';
+    const right = i.level ? `<span class="lv ${esc(i.lvClass || i.level)}">${esc(i.level)}</span>` : r ? `<span class="b" title="focus peers involved">${r}</span>` : '<span></span>';
     return `<div class="item ${i.off ? 'off' : ''} ${r === 0 ? 'dimmed' : ''}" data-id="${esc(i.id)}" style="${on ? `border-left-color:${c};background:${hexA(c, .08)}` : ''}">
       <span class="sw" style="${on ? `background:${c};border-color:${c}` : ''}"></span>
       <span><div class="l" title="${esc(i.label)}">${esc(i.label)}</div>${i.level ? '' : `<div class="s">${esc(i.sub)}</div>`}</span>${right}</div>`;
@@ -424,6 +426,7 @@ function nodeHtml(id) {
   if (sv.length) h += `<div class="k">Services</div><div class="chips">${sv.map(s => chip('services', s.id, s.domain)).join('')}</div>`;
   const zr = D.zones.flatMap(z => z.records.filter(r => r.node === n.id).map(r => [z, r]));
   if (zr.length) h += `<div class="k">DNS records</div>` + zr.map(([z, r]) => `<div class="rule"><b>${esc(r.name)}</b> <span class="mono">${esc(r.type)} ${esc(r.content)}</span> · ${chip('zones', z.id, z.name)}</div>`).join('');
+  h += monitorHtml(c => c.node === n.id);
   const fl = D.flows.filter(f => f.segs.some(s => s[0] === n.id || s[1] === n.id));
   if (fl.length) h += `<div class="k">Flows</div><div class="chips">${fl.map(f => chip('flows', f.name)).join('')}</div>`;
   return h;
@@ -482,6 +485,7 @@ function itemHtml(tab, id) {
     });
     if (o.note) h += `<div class="warn">${esc(o.note)}</div>`;
     if (!D.entry.proxy) h += `<div class="warn">Set services.proxy in the overlay to draw the hops from the proxy.</div>`;
+    h += monitorHtml(c => c.service === o.id);
   }
   if (tab === 'zones') {
     h += `<h2>${esc(o.name)}</h2><div class="muted">${o.enabled ? '' : 'disabled · '}distribution ${(o.dist || []).map(groupChip).join(' ')}</div><div class="k">Records</div>`;
@@ -503,7 +507,8 @@ function showDetail(d, silent) {
       (warn ? `<p>${chip('findings', '__tab', warn + ' finding' + (warn > 1 ? 's' : '') + ' need a look')}</p>` : '');
     return;
   }
-  box.innerHTML = d.type === 'node' ? nodeHtml(d.id) : d.tab === 'findings' ? findingHtml(d.id) : itemHtml(d.tab, d.id);
+  box.innerHTML = d.type === 'node' ? nodeHtml(d.id) : d.tab === 'findings' ? findingHtml(d.id) : d.tab === 'status' ? statusHtml(d.id) : itemHtml(d.tab, d.id);
+  loadGraphs();
 }
 function findingHtml(id) {
   const f = D.findings[+id]; if (!f) return '';
@@ -524,6 +529,8 @@ $('#clearAll').addEventListener('click', () => { TABS.forEach(t => state.sel[t.i
 ['#optAnim', '#optFocusOnly', '#optPhys'].forEach(s => $(s).addEventListener('change', () => { $('#L-under').style.display = $('#optPhys').checked ? '' : 'none'; update(); }));
 $('#crumbs').addEventListener('click', e => { const b = e.target.closest('button[data-x]'); if (!b) return; const i = b.dataset.x.indexOf('|'); const t = b.dataset.x.slice(0, i), id = b.dataset.x.slice(i + 1); state.sel[t] = state.sel[t].filter(x => x !== id); state.detail = null; update(); });
 $('#detail').addEventListener('click', e => {
+  const rg = e.target.closest('[data-range]');
+  if (rg) { graphRange = rg.dataset.range; if (state.detail) showDetail(state.detail, true); else update(); return; }
   const g = e.target.closest('[data-go]'), nd = e.target.closest('[data-node]');
   if (g) {
     const i = g.dataset.go.indexOf('|'); const t = g.dataset.go.slice(0, i), id = g.dataset.go.slice(i + 1);
@@ -572,6 +579,87 @@ function renderStatus() {
   st.title = STATUS.error || '';
 }
 let firstLoad = true, lastJSON = '';
+
+// ---------- monitoring ----------
+let MON = null;
+const STATE_COLOR = { up: 'var(--on)', degraded: 'var(--warn)', down: 'var(--bad)', offline: 'var(--off)', unknown: 'none' };
+const STATE_CLASS = { up: 'ok', degraded: 'warn', down: 'bad', offline: 'info', unknown: 'info' };
+const statusCheck = id => { const i = id.lastIndexOf('|'); return (MON?.checks || []).find(c => c.id === id.slice(0, i) && c.by === id.slice(i + 1)); };
+const fmtMs = v => v >= 100 ? Math.round(v) + ' ms' : v.toFixed(1) + ' ms';
+function checkSub(c) {
+  const l = c.last, parts = [c.state, c.kind + (c.kind === 'tcp' ? ' :' + c.port : ''), 'by ' + c.by];
+  if (l && l.received) parts.push(fmtMs(l.med));
+  if (l && l.loss > 0 && l.loss < 1) parts.push(Math.round(l.loss * 100) + '% loss');
+  if (l && l.error && !l.received) parts.push(l.error.slice(0, 60));
+  return parts.join(' · ');
+}
+function applyStatus() {
+  if (!D) return;
+  for (const id in nodeEls) {
+    const { dot } = nodeEls[id], n = nodes[id]; if (!dot) continue;
+    let st = MON?.nodes?.[id];
+    if (!st && n.kind === 'peer' && !n.missing) st = n.connected ? 'up' : 'offline';
+    dot.setAttribute('fill', STATE_COLOR[st] || 'none');
+    dot.setAttribute('stroke', st === 'unknown' ? 'var(--off)' : 'none');
+    dot.setAttribute('stroke-width', st === 'unknown' ? 1 : 0);
+  }
+}
+let graphRange = '1d';
+const graphCache = {};
+function monitorHtml(filter) {
+  const cs = (MON?.checks || []).filter(filter);
+  if (!cs.length) return '';
+  let h = `<div class="k">Monitoring</div><div class="chips">${['3h', '1d', '7d', '30d', '180d', '1y', '5y'].map(r => `<span class="chip${r === graphRange ? ' on' : ''}" data-range="${r}">${r}</span>`).join('')}</div>`;
+  cs.forEach(c => {
+    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b> · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))}</div>`;
+    if (c.last?.cert_expiry) h += `<div class="rule">certificate valid until ${esc(c.last.cert_expiry.slice(0, 10))}</div>`;
+    h += `<div class="graph" data-check="${esc(c.id)}" data-by="${esc(c.by)}"></div>`;
+  });
+  return h;
+}
+function statusHtml(id) {
+  const c = statusCheck(id); if (!c) return '';
+  return `<h2>${esc(c.name)}</h2><div class="muted">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''} · every ${c.interval} s · by ${esc(c.by)}</div>` +
+    (c.node ? `<div class="k">On the map</div><div class="chips">${nodeChip(c.node)}</div>` : '') +
+    (c.service ? `<div class="k">Service</div><div class="chips">${chip('services', c.service, D.services.find(s => s.id === c.service)?.domain)}</div>` : '') +
+    monitorHtml(x => x.id === c.id && x.by === c.by);
+}
+async function loadGraphs() {
+  for (const div of document.querySelectorAll('#detail .graph')) {
+    const k = div.dataset.check + '|' + div.dataset.by + '|' + graphRange;
+    let g = graphCache[k];
+    if (!g || Date.now() - g.at > 60000) {
+      try {
+        const r = await fetch(`api/series?check=${encodeURIComponent(div.dataset.check)}&by=${encodeURIComponent(div.dataset.by)}&range=${graphRange}`, { cache: 'no-store' });
+        g = graphCache[k] = { at: Date.now(), data: r.ok ? await r.json() : null };
+      } catch (e) { g = { data: null }; }
+    }
+    div.innerHTML = graphSVG(g.data);
+  }
+}
+// SmokePing-style: grey band = min..max, dot = median coloured by loss, red column = total loss.
+function graphSVG(d) {
+  if (!d || !d.points || !d.points.length) return '<div class="muted">no data yet</div>';
+  const W = 290, H = 110, L = 34, B = 16, pts = d.points, step = d.step * 1000;
+  const t1 = Date.now(), t0 = t1 - ({ '3h': 3, '1d': 24, '7d': 168, '30d': 720, '180d': 4320, '1y': 8760, '5y': 43800 }[graphRange] * 3600e3);
+  const meds = pts.filter(p => p.ok).map(p => p.med).sort((a, b) => a - b);
+  const p95 = meds.length ? meds[Math.floor(meds.length * 0.95)] : 1;
+  const ymax = Math.max(1, Math.min(Math.max(...pts.filter(p => p.ok).map(p => p.max), 1), p95 * 3)) * 1.1;
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 4);
+  const bw = Math.max(1, (W - L) * step / (t1 - t0));
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" class="gsvg">`;
+  for (let i = 0; i <= 2; i++) { const v = ymax * i / 2, yy = y(v); s += `<line x1="${L}" x2="${W}" y1="${yy}" y2="${yy}" class="ggrid"/><text x="${L - 4}" y="${yy + 3}" text-anchor="end" class="gtext">${v >= 10 ? Math.round(v) : v.toFixed(1)}</text>`; }
+  s += `<text x="${L}" y="${H - 3}" class="gtext">${new Date(t0).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</text><text x="${W}" y="${H - 3}" text-anchor="end" class="gtext">now · ms</text>`;
+  pts.forEach(p => {
+    const t = Date.parse(p.t), xx = x(t);
+    if (xx < L) return;
+    if (!p.ok) { s += `<rect x="${xx}" y="4" width="${bw}" height="${H - B - 4}" class="gdown"/>`; return; }
+    s += `<rect x="${xx}" y="${y(p.max)}" width="${bw}" height="${Math.max(1, y(p.min) - y(p.max))}" class="gband"/>`;
+    const col = p.loss === 0 ? 'var(--on)' : p.loss < 0.2 ? 'var(--warn)' : 'var(--bad)';
+    s += `<rect x="${xx}" y="${y(p.med) - 1}" width="${Math.max(bw, 1.5)}" height="2" fill="${col}"/>`;
+  });
+  return s + '</svg>';
+}
 function apply(resp) {
   STATUS = resp.status; renderStatus();
   if (!resp.model) { $('#empty').hidden = false; $('#empty').textContent = STATUS?.error ? 'Could not read NetBird: ' + STATUS.error : 'Waiting for the first sync…'; return; }
@@ -583,19 +671,21 @@ function apply(resp) {
   TABS.forEach(t => { const valid = new Set(t.items().map(i => i.id)); state.sel[t.id] = (state.sel[t.id] || []).filter(id => valid.has(id)); });
   document.title = D.meta.title; $('#title').textContent = D.meta.title;
   renderStatic();
+  applyStatus();
   if (firstLoad) { fit(); firstLoad = false; }
   update();
 }
 async function load() {
   try { const r = await fetch('api/model', { cache: 'no-store' }); if (r.ok) apply(await r.json()); else { STATUS = { ok: false, error: 'HTTP ' + r.status }; renderStatus(); } }
   catch (e) { STATUS = { ok: false, error: String(e) }; renderStatus(); }
+  try { const r = await fetch('api/status', { cache: 'no-store' }); if (r.ok) { MON = await r.json(); applyStatus(); if (D) { renderTabs(); if (state.tab === 'status') renderList(focusPeers()); } } } catch (e) { }
 }
 $('#syncBtn').addEventListener('click', async () => {
   const b = $('#syncBtn'); b.disabled = true; b.textContent = 'Syncing…';
   try { const r = await fetch('api/sync', { method: 'POST', headers: { 'X-Netmap': '1' } }); if (r.ok) apply(await r.json()); }
   finally { b.disabled = false; b.textContent = 'Sync'; }
 });
-TABS = []; ['peers', 'groups', 'policies', 'networks', 'routes', 'services', 'zones', 'physical', 'flows', 'findings'].forEach(t => state.sel[t] = []);
+TABS = []; ['peers', 'groups', 'policies', 'networks', 'routes', 'services', 'zones', 'physical', 'flows', 'findings', 'status'].forEach(t => state.sel[t] = []);
 load();
 setInterval(load, 30000);
 setInterval(renderStatus, 10000);
