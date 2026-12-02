@@ -538,7 +538,17 @@ let vb = { x: 0, y: 0, w: 100, h: 100 };
 const setVB = () => map.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
 function fit() { vb = { x: 0, y: 0, w: D.meta.w, h: D.meta.h }; setVB(); }
 function zoom(f, cx, cy) { cx ??= vb.x + vb.w / 2; cy ??= vb.y + vb.h / 2; vb = { x: cx - (cx - vb.x) * f, y: cy - (cy - vb.y) * f, w: vb.w * f, h: vb.h * f }; setVB(); }
-map.addEventListener('wheel', e => { e.preventDefault(); const pt = map.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const p = pt.matrixTransform(map.getScreenCTM().inverse()); zoom(e.deltaY > 0 ? 1.12 : 1 / 1.12, p.x, p.y); }, { passive: false });
+// Zoom proportional to the scroll distance: a trackpad sends many small events, a mouse wheel a few
+// big ones, so both feel the same. Pinch (ctrlKey on macOS) sends tiny deltas and gets more weight.
+map.addEventListener('wheel', e => {
+  e.preventDefault();
+  let dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+  const k = e.ctrlKey ? 0.006 : 0.0012;
+  const f = Math.min(1.25, Math.max(0.8, Math.exp(dy * k)));
+  const pt = map.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const p = pt.matrixTransform(map.getScreenCTM().inverse());
+  zoom(f, p.x, p.y);
+}, { passive: false });
 let drag = null;
 map.addEventListener('pointerdown', e => { if (e.button) return; drag = { x: e.clientX, y: e.clientY, vb: { ...vb }, moved: false }; });
 window.addEventListener('pointermove', e => {
