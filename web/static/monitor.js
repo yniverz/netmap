@@ -13,6 +13,7 @@ const KIND_LABEL = { down: 'down', up: 'up', latency: 'latency high', latency_ok
 const KIND_ICON = { down: '🔴', up: '🟢', latency: '🟠', latency_ok: '🟢', loss: '🟠', loss_ok: '🟢', route: '🛣', cert: '🔐', offline: '⚪', online: '🟢' };
 const RANGES = ['3h', '1d', '7d', '30d', '180d', '1y', '5y'];
 const RANGE_H = { '3h': 3, '1d': 24, '7d': 168, '30d': 720, '180d': 4320, '1y': 8760, '5y': 43800 };
+const RANK = { down: 4, degraded: 3, up: 2, offline: 1, unknown: 0 };
 const PALETTE = ['#378ADD', '#D85A30', '#639922', '#7F77DD', '#BA7517', '#D4537E', '#0F6E56', '#993C1D'];
 
 let OV = null, SET = null;
@@ -25,16 +26,26 @@ const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
 
 // ---------- routing ----------
 function route() {
-  const h = location.hash.slice(1);
+  const [h, query = ''] = location.hash.slice(1).split('?');
   const [tab, ...rest] = h.split('/');
   st.tab = ['overview', 'checks', 'events', 'settings'].includes(tab) ? tab : 'overview';
-  if (st.tab === 'checks' && rest.length) st.sel = decodeURIComponent(rest.join('/'));
+  if (st.tab === 'checks') {
+    if (rest.length) st.sel = decodeURIComponent(rest.join('/'));
+    // the state filter lives in the URL: #checks?state=degraded (plain #checks = no filter)
+    const sf = new URLSearchParams(query).get('state');
+    st.states = new Set(sf ? sf.split(',').filter(x => RANK[x] != null) : []);
+  }
   document.querySelectorAll('#mtabs a').forEach(a => a.classList.toggle('on', a.dataset.t === st.tab));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + st.tab));
   render();
 }
 window.addEventListener('hashchange', route);
-function openCheck(k) { location.hash = 'checks/' + encodeURIComponent(k); }
+const stateQuery = () => st.states.size ? '?state=' + [...st.states].join(',') : '';
+function openCheck(k) { location.hash = 'checks/' + encodeURIComponent(k) + stateQuery(); }
+function syncHash() { // keep the URL in step with the filter without re-routing
+  const base = 'checks' + (st.sel ? '/' + encodeURIComponent(st.sel) : '');
+  history.replaceState(null, '', '#' + base + stateQuery());
+}
 
 // ---------- loading ----------
 async function load() {
@@ -63,7 +74,7 @@ function renderOverview() {
     `<div class="tile"><div class="v ${n.last_error ? 'bad' : n.via ? 'ok' : 'muted'}" style="font-size:15px;padding:6px 0">${n.via ? esc(n.via) : 'no alerts'}</div><div class="l">${n.last_error ? 'last send failed' : n.last_ok ? 'last sent ' + ago(n.last_ok) + ' ago' : n.via ? 'nothing sent yet' : 'set NETMAP_TELEGRAM_*'}</div></div></div>`;
   h += '<h3>Open problems</h3>';
   h += problems.length ? `<div class="card"><table class="t"><tr><th>check</th><th>state</th><th>alerts</th><th>since</th><th>now</th></tr>` + problems.map(x =>
-    `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(x.by)}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}</td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
+    `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(x.by)}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}<div class="muted" style="font-size:12px">${esc(x.reason || '')}</div></td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
     : '<div class="card muted">Nothing wrong right now.</div>';
   h += '<h3>Latest events</h3><div class="card">' + ((OV.events || []).length ? OV.events.map(evRow).join('') : '<span class="muted">No events yet.</span>') + '</div>';
   const slow = OV.checks.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
@@ -79,8 +90,10 @@ function evRow(e) {
 function renderChecks() {
   const counts = {};
   OV.checks.forEach(c => counts[c.state] = (counts[c.state] || 0) + 1);
-  $('#cstates').innerHTML = ['down', 'degraded', 'up', 'offline', 'unknown'].filter(s => counts[s]).map(s =>
-    `<button data-s="${s}" class="${st.states.has(s) ? 'on' : ''}"><span class="dot ${s}"></span> ${s} ${counts[s]}</button>`).join('') +
+  const filtered = st.states.size || st.q || st.group;
+  $('#cstates').innerHTML = ['down', 'degraded', 'up', 'offline', 'unknown'].filter(s => counts[s] || st.states.has(s)).map(s =>
+    `<button data-s="${s}" class="${st.states.has(s) ? 'on' : ''}"><span class="dot ${s}"></span> ${s} ${counts[s] || 0}</button>`).join('') +
+    (filtered ? `<button data-clear-filters="1" class="clearf">× clear filters</button>` : '') +
     (st.compare.size ? `<button data-clear-compare="1">clear compare (${st.compare.size})</button>` : '') +
     `<span class="fold"><button data-fold="open" title="open all folders">expand</button><button data-fold="close" title="close all folders">collapse</button></span>`;
   const q = st.q.toLowerCase();
@@ -93,9 +106,9 @@ function renderChecks() {
   const crow = c => {
     const k = keyOf(c);
     const sub = [c.kind + (c.port ? ' :' + c.port : ''), c.by, c.last?.received ? fmtMs(c.last.med) : (c.last?.error || '').slice(0, 30), c.last?.loss > 0 && c.last.loss < 1 ? Math.round(c.last.loss * 100) + '% loss' : '', c.avail?.['1d'] >= 0 ? pct(c.avail['1d']) + ' 24h' : ''].filter(Boolean).join(' · ');
-    return `<div class="crow ${k === st.sel ? 'sel' : ''}" data-k="${esc(k)}"><span class="dot ${c.state}" title="${esc(c.state)}"></span><span><div class="n">${esc(c.name)}${c.muted_until ? ' 🔕' : ''}</div><div class="s">${esc(sub)}</div></span>${sparkSVG(c.spark, 110, 24)}</div>`;
+    return `<div class="crow ${k === st.sel ? 'sel' : ''}" data-k="${esc(k)}"><span class="dot ${c.state}" title="${esc(c.state + (c.reason ? ': ' + c.reason : ''))}"></span><span><div class="n">${esc(c.name)}${c.muted_until ? ' 🔕' : ''}</div><div class="s">${esc(sub)}</div></span>${sparkSVG(c.spark, 110, 24)}</div>`;
   };
-  if (!rows.length) { $('#crows').innerHTML = '<div class="muted" style="padding:12px">No checks match.</div>'; return; }
+  if (!rows.length) { $('#crows').innerHTML = `<div class="muted" style="padding:12px">No checks match${filtered ? ` the filter${st.states.size ? ' (state: ' + esc([...st.states].join(', ')) + ')' : ''}. <button class="btn" data-clear-filters="1">clear filters</button>` : '.'}</div>`; return; }
   // folders from the map: site › host (derived on the server, no configuration)
   const tree = new Map();
   rows.forEach(c => {
@@ -184,9 +197,10 @@ function updateDetailHead(c) {
   const l = c.last || {};
   el.innerHTML = `<h2><span class="dot ${c.state}"></span> ${esc(c.name)}</h2>
     <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./">on the map</a>` : ''}</div>
-    <div class="badges"><span class="badge ${c.state}">${esc(c.state)}</span>${(c.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join('')}${c.muted_until ? `<span class="badge">muted until ${when(c.muted_until)}</span>` : ''}${c.since ? `<span class="badge down">down for ${ago(c.since)}</span>` : ''}</div>
+    <div class="badges"><span class="badge ${c.state}">${esc(c.state)}</span>${(c.alerts || []).filter(a => a !== c.state).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join('')}${c.muted_until ? `<span class="badge">muted until ${when(c.muted_until)}</span>` : ''}${c.since ? `<span class="badge down">down for ${ago(c.since)}</span>` : ''}</div>
     <div class="avail"><div>now<b>${l.received ? fmtMs(l.med) : '–'}</b></div><div>normal (24 h)<b>${fmtMs(c.baseline)}</b></div><div>loss<b>${l.sent ? Math.round(l.loss * 100) + '%' : '–'}</b></div>${['1d', '7d', '30d'].map(r => `<div>uptime ${r}<b>${pct(c.avail?.[r])}</b></div>`).join('')}${l.cert_expiry ? `<div>certificate<b>${esc(l.cert_expiry.slice(0, 10))}</b></div>` : ''}${c.route_hops ? `<div>route<b>${c.route_hops} hops</b></div>` : ''}</div>
-    ${l.error ? `<div class="muted">last error: ${esc(l.error)}</div>` : ''}`;
+    ${c.reason ? `<div class="reason ${c.state}"><b>${esc(c.state)}:</b> ${esc(c.reason)}</div>` : ''}
+    ${l.error && !(c.reason || '').includes(l.error) ? `<div class="muted">last error: ${esc(l.error)}</div>` : ''}`;
 }
 function axes(W, H, L, B, t0, t1, ymax, unit) {
   let s = '';
@@ -344,9 +358,10 @@ document.addEventListener('click', async e => {
   if (gh) { st.open[gh.dataset.g] = !gh.classList.contains('open'); saveOpen(); renderChecks(); return; }
   if (e.target.closest('[data-fold]')) { const v = e.target.closest('[data-fold]').dataset.fold === 'open'; document.querySelectorAll('#crows [data-g]').forEach(g => st.open[g.dataset.g] = v); if (v) (OV.checks || []).forEach(c => { const [a, b] = c.group || ['Other']; st.open[a] = true; if (b) st.open[a + '›' + b] = true; }); saveOpen(); renderChecks(); return; }
   const tile = e.target.closest('.tile[data-state]');
-  if (tile) { st.states = new Set([tile.dataset.state]); location.hash = 'checks'; return; }
+  if (tile) { location.hash = 'checks?state=' + tile.dataset.state; return; }
   const sb = e.target.closest('#cstates [data-s]');
-  if (sb) { const s = sb.dataset.s; st.states.has(s) ? st.states.delete(s) : st.states.add(s); renderChecks(); return; }
+  if (sb) { const s = sb.dataset.s; st.states.has(s) ? st.states.delete(s) : st.states.add(s); syncHash(); renderChecks(); return; }
+  if (e.target.closest('[data-clear-filters]')) { st.states.clear(); st.q = ''; st.group = ''; $('#cq').value = ''; $('#cgroup').value = ''; syncHash(); renderChecks(); return; }
   if (e.target.closest('[data-clear-compare]')) { st.compare.clear(); renderChecks(); renderCompare(); return; }
   const rg = e.target.closest('[data-range]');
   if (rg) { st.range = rg.dataset.range; renderDetail(); return; }

@@ -611,7 +611,7 @@ function monitorHtml(filter) {
   if (!cs.length) return '';
   let h = `<div class="k">Monitoring</div><div class="chips">${['3h', '1d', '7d', '30d', '180d', '1y', '5y'].map(r => `<span class="chip${r === graphRange ? ' on' : ''}" data-range="${r}">${r}</span>`).join('')}</div>`;
   cs.forEach(c => {
-    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b> · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))}</div>`;
+    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b> · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))}${c.state !== 'up' && c.reason ? `<div class="muted" style="font-size:12px">${esc(c.reason)}</div>` : ''}</div>`;
     if (c.last?.cert_expiry) h += `<div class="rule">certificate valid until ${esc(c.last.cert_expiry.slice(0, 10))}</div>`;
     h += `<div class="graph" data-check="${esc(c.id)}" data-by="${esc(c.by)}"></div>`;
   });

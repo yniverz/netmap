@@ -428,6 +428,7 @@ type CheckStatus struct {
 	RouteHops  int            `json:"route_hops,omitempty"`
 	RouteMoved time.Time      `json:"route_changed,omitzero"`
 	Muted      time.Time      `json:"muted_until,omitzero"`
+	Reason     string         `json:"reason,omitempty"` // the state in words
 }
 
 // Status is the whole picture.
@@ -452,10 +453,77 @@ func state(c *Check, r *checks.Result, a *alertState, now time.Time) string {
 	if a != nil && a.Down {
 		return Down
 	}
-	if r.Received == 0 || r.Loss > 0 || (a != nil && (a.LatHigh || a.LossHigh || a.CertWarned)) {
+	// one lost echo in a burst is normal noise (it shows in the chart); degraded means a rule fired or
+	// the last check got no answer at all (but not often enough yet for "down")
+	if r.Received == 0 || (a != nil && (a.LatHigh || a.LossHigh || a.CertWarned)) {
 		return Degraded
 	}
 	return Up
+}
+
+// reason explains the state in words (shown next to it in the monitoring view).
+func reason(c *Check, r *checks.Result, a *alertState, s *Settings, now time.Time) string {
+	if c.peer && !c.online {
+		return "NetBird reports this peer offline – not checked as an outage"
+	}
+	if r == nil {
+		return "not measured yet"
+	}
+	if age := now.Sub(r.Time); age > time.Duration(3*c.Interval+30)*time.Second {
+		return "no result for " + fmtDur(age)
+	}
+	var why []string
+	if a != nil && a.Down {
+		msg := "no answer"
+		if r.Error != "" {
+			msg += " (" + r.Error + ")"
+		}
+		if !a.DownSince.IsZero() {
+			msg += " for " + fmtDur(now.Sub(a.DownSince))
+		}
+		why = append(why, msg)
+	} else if r.Received == 0 {
+		fails := 1
+		if a != nil && a.Fails > 0 {
+			fails = a.Fails
+		}
+		e := r.Error
+		if e == "" {
+			e = "no answer"
+		}
+		why = append(why, fmt.Sprintf("last check failed (%s) – %d of %d failures before down", e, fails, s.DownAfter))
+	}
+	if a != nil && a.LatHigh {
+		why = append(why, fmt.Sprintf("latency %s, normal %s (alert above ×%.1f and +%s)", fmtMs(median(a.recent[max(0, len(a.recent)-3):])), fmtMs(a.baseline), s.LatencyFactor, fmtMs(latMargin(c, s))))
+	}
+	if a != nil && a.LossHigh {
+		var sum float64
+		for _, l := range a.recentLoss {
+			sum += l
+		}
+		why = append(why, fmt.Sprintf("packet loss %.0f%% over the last %d checks (alert from %.0f%%)", sum/float64(max(1, len(a.recentLoss)))*100, len(a.recentLoss), s.LossPercent))
+	}
+	if a != nil && a.CertWarned && !r.CertExpiry.IsZero() {
+		why = append(why, "certificate expires "+r.CertExpiry.Format("2006-01-02"))
+	}
+	if len(why) == 0 {
+		msg := "all fine"
+		if r.Sent > 1 && r.Received < r.Sent {
+			msg += fmt.Sprintf(" – %d of %d echoes lost in the last check (normal noise unless it keeps up)", r.Sent-r.Received, r.Sent)
+		}
+		return msg
+	}
+	return strings.Join(why, "; ")
+}
+
+func latMargin(c *Check, s *Settings) float64 {
+	if cs := s.Checks[c.ID]; cs != nil && cs.LatencyMinMs > 0 {
+		return cs.LatencyMinMs
+	}
+	if c.Kind == checks.HTTP {
+		return s.LatencyMinMsHTTP
+	}
+	return s.LatencyMinMs
 }
 
 func alertList(c *Check, a *alertState, now time.Time) []string {
@@ -517,6 +585,7 @@ func (m *Monitor) Status() Status {
 			}
 			a := m.alerts[key{c.ID, by}]
 			cs.State = state(c, cs.Last, a, now)
+			cs.Reason = reason(c, cs.Last, a, m.settings, now)
 			cs.Alerts = alertList(c, a, now)
 			if a != nil {
 				if a.Down {

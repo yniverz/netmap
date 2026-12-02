@@ -231,3 +231,24 @@ func TestLatencyHTTPMargin(t *testing.T) {
 		t.Errorf("HTTPS +140 ms: expected latency, got %q", k)
 	}
 }
+
+func TestOneLostEchoIsNotDegraded(t *testing.T) {
+	m, _ := newTest(t)
+	now := time.Now()
+	m.record(checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Received: 4, Loss: 0.2, Min: 9, Med: 10, Max: 12})
+	var cs *CheckStatus
+	for _, c := range m.Status().Checks {
+		if c.ID == "ping:a" {
+			cs = &c
+		}
+	}
+	if cs == nil || cs.State != Up || !strings.Contains(cs.Reason, "1 of 5 echoes lost") {
+		t.Fatalf("got %+v", cs)
+	}
+	m.record(checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Error: "timeout", Loss: 1})
+	for _, c := range m.Status().Checks {
+		if c.ID == "ping:a" && (c.State != Degraded || !strings.Contains(c.Reason, "1 of 3 failures before down")) {
+			t.Fatalf("after a failed check: %s / %q", c.State, c.Reason)
+		}
+	}
+}

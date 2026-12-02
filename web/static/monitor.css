@@ -32,6 +32,7 @@ table.t tr.click:hover td{background:var(--chip)}
 .cfilter input,.cfilter select,.sform input,.sform select{border:1px solid var(--border2);background:var(--bg);color:var(--text);border-radius:6px;padding:5px 8px;font-size:13px}
 .cstates{display:flex;gap:4px;padding:6px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap}
 .cstates button{border:1px solid var(--border);background:transparent;color:var(--muted);border-radius:999px;padding:1px 9px;font-size:12px;cursor:pointer}
+.cstates button.clearf{color:var(--text);border-color:var(--border2)}
 .cstates button.on{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
 .crows{overflow:auto;flex:1}
 .crow{display:grid;grid-template-columns:10px minmax(0,1fr) 110px;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border);cursor:pointer;border-left:3px solid transparent}
@@ -59,6 +60,9 @@ table.t tr.click:hover td{background:var(--chip)}
 .badges{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
 .badge{font-size:11px;border-radius:999px;padding:1px 8px;background:var(--chip);color:var(--muted)}
 .badge.down{color:var(--bad)}.badge.degraded,.badge.warn{color:var(--warn)}.badge.up{color:var(--on)}
+.reason{font-size:13px;margin:4px 0 2px;color:var(--muted)}
+.reason b{font-weight:600;color:var(--text)}
+.reason.down b{color:var(--bad)}.reason.degraded b{color:var(--warn)}.reason.up b{color:var(--on)}
 .avail{display:flex;gap:18px;margin:8px 0}
 .avail div{font-size:12px;color:var(--muted)}
 .avail b{display:block;font-size:18px;color:var(--text);font-weight:600}

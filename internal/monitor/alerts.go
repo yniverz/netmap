@@ -322,13 +322,7 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		a.LatHigh, a.latCount = false, 0 // no normal level (yet): nothing to compare against
 	}
 	if base > 0 {
-		minMs := s.LatencyMinMs
-		if c.Kind == checks.HTTP {
-			minMs = s.LatencyMinMsHTTP // a web request's time swings far more than a ping
-		}
-		if cs := s.Checks[c.ID]; cs != nil && cs.LatencyMinMs > 0 {
-			minMs = cs.LatencyMinMs
-		}
+		minMs := latMargin(c, s) // HTTPS checks get a wider margin: a web request swings far more than a ping
 		limit := max(base*s.LatencyFactor, base+minMs)
 		cur := median(a.recent[max(0, len(a.recent)-3):])
 		if cur > limit {
