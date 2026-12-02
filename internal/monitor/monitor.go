@@ -46,8 +46,11 @@ type Check struct {
 	Node    string `json:"node,omitempty"`
 	Service string `json:"service,omitempty"`
 	Trace   bool   `json:"trace,omitempty"` // traceroute companion of a ping check
-	peer    bool
-	online  bool
+	// Group is where the target sits, derived from the map: [site, host] for map boxes, ["Web services",
+	// parent domain] for reverse-proxy services, ["Internet"] for extra checks without a box.
+	Group  []string `json:"group,omitempty"`
+	peer   bool
+	online bool
 }
 
 // Config for the monitor.
@@ -183,10 +186,22 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 				Name: c.Name, Runner: r, Node: c.Box})
 		}
 	}
+	place := placer(md)
+	for _, c := range out {
+		switch {
+		case c.Service != "":
+			c.Group = []string{"Web services", parentDomain(c.Name)}
+		case c.Node != "":
+			c.Group = place(c.Node)
+		}
+		if len(c.Group) == 0 {
+			c.Group = []string{"Internet"}
+		}
+	}
 	for id, c := range out {
 		if c.Kind == checks.Ping {
 			t := &Check{Spec: checks.Spec{ID: "trace:" + id, Kind: checks.Trace, Target: c.Target, Interval: 600}, Name: c.Name,
-				Runner: c.Runner, Node: c.Node, Trace: true}
+				Runner: c.Runner, Node: c.Node, Trace: true, Group: c.Group}
 			out[t.ID] = t
 		}
 	}
@@ -550,4 +565,66 @@ func (m *Monitor) Series(check, by string, from, to time.Time) ([]tsdb.Point, ti
 		return nil, 0, fmt.Errorf("no series")
 	}
 	return s.Read(from, to)
+}
+
+// placer returns a function giving the map location of a node: the outermost labelled box (usually a
+// site) and the innermost host box inside it (or the innermost labelled box at all).
+func placer(md *model.Model) func(id string) []string {
+	conts := map[string]*model.Container{}
+	for i := range md.Containers {
+		conts[md.Containers[i].ID] = &md.Containers[i]
+	}
+	nodes := map[string]*model.Node{}
+	for _, n := range md.Nodes {
+		nodes[n.ID] = n
+	}
+	label := func(c *model.Container) string { return c.Label }
+	return func(id string) []string {
+		var chain []*model.Container // innermost first
+		in := ""
+		if n := nodes[id]; n != nil {
+			in = n.In
+		} else if c := conts[id]; c != nil {
+			if c.Label != "" {
+				chain = append(chain, c)
+			}
+			in = c.In
+		}
+		for seen := 0; in != "" && seen < 64; seen++ {
+			if c := conts[in]; c != nil {
+				if c.Label != "" { // unlabelled boxes only arrange things
+					chain = append(chain, c)
+				}
+				in = c.In
+			} else if n := nodes[in]; n != nil {
+				in = n.In
+			} else {
+				break
+			}
+		}
+		if len(chain) == 0 {
+			return nil
+		}
+		top := chain[len(chain)-1]
+		out := []string{label(top)}
+		inner := chain[:len(chain)-1]
+		for _, c := range inner {
+			if c.Kind == "host" {
+				return append(out, label(c))
+			}
+		}
+		if len(inner) > 0 {
+			out = append(out, label(inner[0]))
+		}
+		return out
+	}
+}
+
+// parentDomain: "ai.example.com" -> "example.com", "example.com" stays.
+func parentDomain(d string) string {
+	parts := strings.Split(strings.TrimSuffix(d, "."), ".")
+	if len(parts) <= 2 {
+		return d
+	}
+	return strings.Join(parts[1:], ".")
 }

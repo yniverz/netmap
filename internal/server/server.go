@@ -289,6 +289,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/monitor/settings", s.handleSettings)
 	mux.HandleFunc("POST /api/monitor/mute", s.handleMute)
 	mux.HandleFunc("POST /api/monitor/test", s.handleTestNotify)
+	mux.HandleFunc("GET /monitor", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, s.cfg.Web, "monitor.html") // the monitoring view under a clean path
+	})
 	mux.Handle("GET /", http.FileServerFS(s.cfg.Web))
 	return s.auth(securityHeaders(mux))
 }

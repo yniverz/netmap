@@ -147,9 +147,11 @@ peers going offline (an offline peer is not reported as down). Every alert is ke
 bundled into one message. All thresholds, the kinds to send and per-check overrides (mute for a while, never/always
 notify, own latency threshold) are set in the monitoring view.
 
-**The monitoring view** (`/monitor.html`, linked from the map) is separate from the topology: an overview of open
-problems and recent events, a filterable list of every check with sparklines and 24 h uptime, and per check large
-latency (SmokePing-style) and loss charts from 3 hours to 5 years, uptime for 1/7/30 days, a comparison of several
+**The monitoring view** (`/monitor`, linked from the map) is separate from the topology: an overview of open
+problems and recent events, a filterable list of every check with sparklines and 24 h uptime – in folders taken
+from the map (site › host, web services by domain, extra checks under "Internet"; nothing to configure) – and per
+check large latency charts drawn like SmokePing (the spread of all pings as grey smoke, the median coloured by packet
+loss, plus median/min/max/std dev/loss figures) and loss charts from 3 hours to 5 years, uptime for 1/7/30 days, a comparison of several
 checks, the current route and its history, its events and its settings.
 
 **Who checks what:** addresses inside `NETMAP_LOCAL_NETS` and public addresses are checked by netmap itself.

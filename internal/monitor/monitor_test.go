@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,5 +95,29 @@ func TestMeshLocal(t *testing.T) {
 	}
 	if _, ok := m.checks["ping:far"]; ok {
 		t.Error("unreachable address without probes should not be checked")
+	}
+}
+
+func TestGroups(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir(), LocalNets: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}})
+	md := &model.Model{
+		Containers: []model.Container{{ID: "root"}, {ID: "s", Kind: "site", Label: "Site A", In: "root"}, {ID: "row", In: "s"},
+			{ID: "h", Kind: "host", Label: "server1", In: "row"}},
+		Nodes: []*model.Node{{ID: "vm", Kind: "device", Label: "vm", Address: "10.0.0.5", In: "h"},
+			{ID: "gw", Kind: "device", Label: "gw", Address: "10.0.0.1", In: "s"}},
+		Services: []model.Service{{ID: "svc1", Domain: "app.example.com", Enabled: true}},
+	}
+	m.Derive(md, &overlay.Overlay{Checks: []overlay.Check{{Name: "dns", Kind: "ping", Target: "192.0.2.53"}}})
+	want := map[string]string{"ping:vm": "Site A/server1", "trace:ping:vm": "Site A/server1", "ping:gw": "Site A",
+		"svc:app.example.com": "Web services/example.com", "extra:dns": "Internet"}
+	for id, w := range want {
+		c := m.checks[id]
+		if c == nil {
+			t.Errorf("%s missing", id)
+			continue
+		}
+		if g := strings.Join(c.Group, "/"); g != w {
+			t.Errorf("%s: group %q, want %q", id, g, w)
+		}
 	}
 }

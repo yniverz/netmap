@@ -150,7 +150,7 @@ func TestNotifyBatchAndMute(t *testing.T) {
 		t.Fatalf("pending = %d, want 1 (latency_ok off by default, the third muted)", len(batch))
 	}
 	m.notifier.Send(context.Background(), m.formatEvents(batch))
-	if len(fn.msgs) != 1 || !strings.Contains(fn.msgs[0], "Site A is down") || !strings.Contains(fn.msgs[0], "monitor.html") {
+	if len(fn.msgs) != 1 || !strings.Contains(fn.msgs[0], "Site A is down") || !strings.Contains(fn.msgs[0], "/monitor\"") {
 		t.Errorf("message = %q", fn.msgs)
 	}
 	st := m.Settings()

@@ -16,7 +16,9 @@ const RANGE_H = { '3h': 3, '1d': 24, '7d': 168, '30d': 720, '180d': 4320, '1y': 
 const PALETTE = ['#378ADD', '#D85A30', '#639922', '#7F77DD', '#BA7517', '#D4537E', '#0F6E56', '#993C1D'];
 
 let OV = null, SET = null;
-const st = { tab: 'overview', sel: null, range: '1d', compare: new Set(), q: '', group: '', sort: 'state', states: new Set(), evKind: '', evProblem: false };
+function loadOpen() { try { return JSON.parse(localStorage.getItem('netmap.monitor.open') || '{}') || {}; } catch (e) { return {}; } }
+function saveOpen() { try { localStorage.setItem('netmap.monitor.open', JSON.stringify(st.open)); } catch (e) { } }
+const st = { open: loadOpen(), tab: 'overview', sel: null, range: '1d', compare: new Set(), q: '', group: '', sort: 'state', states: new Set(), evKind: '', evProblem: false };
 const keyOf = c => c.id + '|' + c.by;
 const groupOf = id => id.split(':')[0];
 const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
@@ -63,7 +65,7 @@ function renderOverview() {
   h += problems.length ? `<div class="card"><table class="t"><tr><th>check</th><th>state</th><th>alerts</th><th>since</th><th>now</th></tr>` + problems.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(x.by)}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}</td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
     : '<div class="card muted">Nothing wrong right now.</div>';
-  h += '<h3>Latest events</h3><div class="card">' + (OV.events.length ? OV.events.map(evRow).join('') : '<span class="muted">No events yet.</span>') + '</div>';
+  h += '<h3>Latest events</h3><div class="card">' + ((OV.events || []).length ? OV.events.map(evRow).join('') : '<span class="muted">No events yet.</span>') + '</div>';
   const slow = OV.checks.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
   h += '<h3>Highest latency now</h3><div class="card"><table class="t">' + slow.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td>${esc(x.name)}</td><td class="mono">${fmtMs(x.last.med)}</td><td>${x.baseline ? '<span class="muted">normal ' + fmtMs(x.baseline) + '</span>' : ''}</td><td>${sparkSVG(x.spark, 120, 22)}</td></tr>`).join('') + '</table></div>';
@@ -79,7 +81,8 @@ function renderChecks() {
   OV.checks.forEach(c => counts[c.state] = (counts[c.state] || 0) + 1);
   $('#cstates').innerHTML = ['down', 'degraded', 'up', 'offline', 'unknown'].filter(s => counts[s]).map(s =>
     `<button data-s="${s}" class="${st.states.has(s) ? 'on' : ''}"><span class="dot ${s}"></span> ${s} ${counts[s]}</button>`).join('') +
-    (st.compare.size ? `<button data-clear-compare="1">clear compare (${st.compare.size})</button>` : '');
+    (st.compare.size ? `<button data-clear-compare="1">clear compare (${st.compare.size})</button>` : '') +
+    `<span class="fold"><button data-fold="open" title="open all folders">expand</button><button data-fold="close" title="close all folders">collapse</button></span>`;
   const q = st.q.toLowerCase();
   let rows = OV.checks.filter(c => (!q || (c.name + ' ' + c.target).toLowerCase().includes(q)) && (!st.group || groupOf(c.id) === st.group) && (!st.states.size || st.states.has(c.state)));
   const rank = { down: 4, degraded: 3, up: 2, offline: 1, unknown: 0 };
@@ -87,11 +90,43 @@ function renderChecks() {
   const sorts = { state: (a, b) => rank[b.state] - rank[a.state] || a.name.localeCompare(b.name), name: (a, b) => a.name.localeCompare(b.name),
     lat: (a, b) => lat(b) - lat(a), loss: (a, b) => loss(b) - loss(a), avail: (a, b) => (a.avail?.['1d'] ?? 2) - (b.avail?.['1d'] ?? 2) };
   rows.sort(sorts[st.sort]);
-  $('#crows').innerHTML = rows.map(c => {
+  const crow = c => {
     const k = keyOf(c);
     const sub = [c.kind + (c.port ? ' :' + c.port : ''), c.by, c.last?.received ? fmtMs(c.last.med) : (c.last?.error || '').slice(0, 30), c.last?.loss > 0 && c.last.loss < 1 ? Math.round(c.last.loss * 100) + '% loss' : '', c.avail?.['1d'] >= 0 ? pct(c.avail['1d']) + ' 24h' : ''].filter(Boolean).join(' · ');
     return `<div class="crow ${k === st.sel ? 'sel' : ''}" data-k="${esc(k)}"><span class="dot ${c.state}" title="${esc(c.state)}"></span><span><div class="n">${esc(c.name)}${c.muted_until ? ' 🔕' : ''}</div><div class="s">${esc(sub)}</div></span>${sparkSVG(c.spark, 110, 24)}</div>`;
-  }).join('') || '<div class="muted" style="padding:12px">No checks match.</div>';
+  };
+  if (!rows.length) { $('#crows').innerHTML = '<div class="muted" style="padding:12px">No checks match.</div>'; return; }
+  // folders from the map: site › host (derived on the server, no configuration)
+  const tree = new Map();
+  rows.forEach(c => {
+    const [g1 = 'Other', g2 = ''] = c.group || [];
+    if (!tree.has(g1)) tree.set(g1, new Map());
+    const sub = tree.get(g1);
+    if (!sub.has(g2)) sub.set(g2, []);
+    sub.get(g2).push(c);
+  });
+  const worst = list => list.reduce((w, c) => rank[c.state] > rank[w] ? c.state : w, 'unknown');
+  const summary = list => {
+    const n = {}; list.forEach(c => n[c.state] = (n[c.state] || 0) + 1);
+    return ['down', 'degraded', 'up', 'offline', 'unknown'].filter(x => n[x]).map(x => `<span class="gs ${x}"><span class="dot ${x}"></span>${n[x]}</span>`).join('');
+  };
+  const isOpen = (key, list) => key in st.open ? st.open[key] : !!(q || st.states.size || list.some(c => keyOf(c) === st.sel || c.state === 'down' || c.state === 'degraded'));
+  const tail = g => g === 'Web services' || g === 'Internet' || g === 'Other';
+  const order = (a, b) => st.sort === 'state' ? rank[worst(b[1])] - rank[worst(a[1])] || tail(a[0]) - tail(b[0]) || a[0].localeCompare(b[0]) : tail(a[0]) - tail(b[0]) || a[0].localeCompare(b[0]);
+  let h = '';
+  [...tree].map(([g1, sub]) => [g1, [...sub.values()].flat(), sub]).sort(order).forEach(([g1, all, sub]) => {
+    const k1 = g1, o1 = isOpen(k1, all);
+    h += `<div class="ghead l1 ${o1 ? 'open' : ''}" data-g="${esc(k1)}"><span class="caret">▸</span><span class="gn">${esc(g1)}</span><span class="gc">${summary(all)}</span></div>`;
+    if (!o1) return;
+    const subs = [...sub].sort((a, b) => (b[0] === '') - (a[0] === '') || order(a, b));
+    subs.forEach(([g2, list]) => {
+      if (!g2 || subs.length === 1 && list.length < 4) { h += list.map(crow).join(''); return; }
+      const k2 = g1 + '›' + g2, o2 = isOpen(k2, list);
+      h += `<div class="ghead l2 ${o2 ? 'open' : ''}" data-g="${esc(k2)}"><span class="caret">▸</span><span class="gn">${esc(g2)}</span><span class="gc">${summary(list)}</span></div>`;
+      if (o2) h += `<div class="gbody">${list.map(crow).join('')}</div>`;
+    });
+  });
+  $('#crows').innerHTML = h;
 }
 function sparkSVG(sp, W, H) {
   if (!sp || !sp.length) return '';
@@ -117,13 +152,13 @@ async function renderDetail(refresh) {
   const box = $('#cdetail');
   const c = st.sel && findCheck(st.sel);
   if (!c) { box.innerHTML = '<p class="muted">Pick a check on the left. Alt+click further checks to compare them.</p>'; return; }
-  if (refresh && box.dataset.k === st.sel && box.dataset.range === st.range) { updateDetailHead(c); return; }
-  box.dataset.k = st.sel; box.dataset.range = st.range;
+  if (refresh && box.dataset.shown === st.sel && box.dataset.shownRange === st.range) { updateDetailHead(c); return; }
+  box.dataset.shown = st.sel; box.dataset.shownRange = st.range;
   const cs = SET?.checks?.[c.id] || {};
   let h = `<div id="dhead"></div>`;
   h += `<div class="ranges">${RANGES.map(r => `<button data-range="${r}" class="${r === st.range ? 'on' : ''}">${r}</button>`).join('')}</div>`;
   h += `<h3>Latency</h3><div class="chart" id="ch-lat"><div class="muted" style="padding:10px">loading…</div></div>`;
-  h += `<div class="legend2"><span><i style="background:var(--line)"></i>min–max</span><span><i style="background:var(--on)"></i>median, no loss</span><span><i style="background:var(--warn)"></i>some loss</span><span><i style="background:var(--bad)"></i>heavy / total loss</span></div>`;
+  h += `<div id="ch-stats"></div><div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${LOSS_STEPS.map(([, c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span></div>`;
   h += `<h3>Packet loss</h3><div class="chart" id="ch-loss"></div>`;
   h += `<h3>Compare</h3><div id="cmp"></div>`;
   if (c.kind === 'ping') h += `<h3>Route</h3><div id="route" class="card"><span class="muted">loading…</span></div>`;
@@ -131,13 +166,14 @@ async function renderDetail(refresh) {
   h += `<h3>Settings for this check</h3><div class="card"><div class="toggles2">
     <span>Mute notifications:</span>${[[60, '1 h'], [480, '8 h'], [1440, '1 day'], [10080, '7 days'], [0, 'unmute']].map(([m, l]) => `<button class="btn" data-mute="${m}">${l}</button>`).join('')}</div>
     <div class="toggles2"><label>Notifications <select id="cs-notify"><option value="">default</option><option value="true" ${cs.notify === true ? 'selected' : ''}>always</option><option value="false" ${cs.notify === false ? 'selected' : ''}>never</option></select></label>
-    <label>Latency alert at least <input id="cs-lat" type="number" min="0" step="1" style="width:70px" value="${cs.latency_min_ms || ''}" placeholder="${SET?.latency_min_ms ?? ''}"> ms above normal</label>
+    <label>Latency alert at least <input id="cs-lat" type="number" min="0" step="1" style="width:70px" value="${cs.latency_min_ms || ''}" placeholder="${(c.kind === 'http' ? SET?.latency_min_ms_http : SET?.latency_min_ms) ?? ''}"> ms above normal</label>
     <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div></div>`;
   box.innerHTML = h;
   updateDetailHead(c);
   const d = await series(st.sel, st.range);
-  if (box.dataset.k !== keyOf(c)) return;
+  if (box.dataset.shown !== keyOf(c)) return;
   $('#ch-lat').innerHTML = latencySVG(d, 760, 190);
+  $('#ch-stats').innerHTML = latencyStats(d);
   $('#ch-loss').innerHTML = lossSVG(d, 760, 60);
   renderCompare();
   if (c.kind === 'ping') api(`monitor/route?check=${encodeURIComponent(c.id)}&by=${encodeURIComponent(c.by)}`).then(renderRoute).catch(() => $('#route').innerHTML = '<span class="muted">no route data</span>');
@@ -158,23 +194,61 @@ function axes(W, H, L, B, t0, t1, ymax, unit) {
   for (let i = 0; i <= 4; i++) { const t = t0 + (t1 - t0) * i / 4, x = L + (W - L) * i / 4; s += `<text x="${x}" y="${H - 3}" text-anchor="${i === 0 ? 'start' : i === 4 ? 'end' : 'middle'}" class="gtext">${new Date(t).toLocaleString([], (t1 - t0) > 3 * 864e5 ? { month: 'short', day: '2-digit' } : { hour: '2-digit', minute: '2-digit' })}</text>`; }
   return s + `<text x="${L + 2}" y="10" class="gtext">${unit}</text>`;
 }
+// SmokePing-style: per display bucket, every value of the points in it (min / median / max of each
+// minute) is stacked as grey "smoke" (darker towards the middle), the median is a line coloured by loss.
+const LOSS_STEPS = [[0, '#26c000', '0'], [0.05, '#00b8ff', '≤ 5%'], [0.1, '#0059ff', '≤ 10%'], [0.2, '#7e00ff', '≤ 20%'], [0.5, '#dd00ff', '≤ 50%'], [1, '#ff0000', '> 50%']];
+const lossColor = l => (LOSS_STEPS.find(([m]) => l <= m) || LOSS_STEPS[LOSS_STEPS.length - 1])[1];
+function buckets(d, W, L) {
+  const t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5, step = d.step || 60;
+  // at least 5 source points per bucket (real spread), and no thinner than ~2.5 px
+  const want = (t1 - t0) / 1000 / ((W - L) / 2.5);
+  const bs = Math.max(5 * step, Math.ceil(want / step) * step), out = new Map();
+  d.points.forEach(p => {
+    const t = Date.parse(p.t), k = Math.floor(t / 1000 / bs) * bs;
+    let b = out.get(k);
+    if (!b) out.set(k, b = { t: k * 1000, vals: [], meds: [], n: 0, lost: 0, pts: 0 });
+    b.pts++;
+    const n = p.n || 1;
+    b.n += n; b.lost += p.loss * n;
+    if (p.ok) { b.vals.push(p.min, p.med, p.max); b.meds.push(p.med); }
+  });
+  const list = [...out.values()].sort((a, b) => a.t - b.t);
+  list.forEach(b => { b.vals.sort((x, y) => x - y); b.meds.sort((x, y) => x - y); b.med = b.meds.length ? b.meds[Math.floor(b.meds.length / 2)] : null; b.loss = b.n ? b.lost / b.n : 1; });
+  return { list, bs, t0, t1 };
+}
 function latencySVG(d, W, H) {
   if (!d || !d.points?.length) return '<div class="muted" style="padding:10px">No data in this range yet.</div>';
-  const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5, pts = d.points;
-  const meds = pts.filter(p => p.ok).map(p => p.med).sort((a, b) => a - b);
+  const L = 38, B = 16, { list, bs, t0, t1 } = buckets(d, W, L);
+  const meds = list.filter(b => b.med != null).map(b => b.med).sort((a, b) => a - b);
   const p95 = meds.length ? meds[Math.floor(meds.length * 0.95)] : 1;
-  const ymax = Math.max(1, Math.min(Math.max(1, ...pts.filter(p => p.ok).map(p => p.max)), p95 * 3)) * 1.1;
+  const top = Math.max(1, ...list.map(b => b.vals[b.vals.length - 1] || 0));
+  const ymax = Math.max(1, Math.min(top, p95 * 3)) * 1.1;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
-  const bw = Math.max(1, (W - L) * d.step * 1000 / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms');
-  pts.forEach(p => {
-    const xx = x(Date.parse(p.t)); if (xx < L) return;
-    if (!p.ok) { s += `<rect x="${xx}" y="6" width="${bw}" height="${H - B - 6}" class="gdown"><title>${when(p.t)}: no answer</title></rect>`; return; }
-    s += `<rect x="${xx}" y="${y(p.max)}" width="${bw}" height="${Math.max(1, y(p.min) - y(p.max))}" class="gband"/>`;
-    const col = p.loss === 0 ? 'var(--on)' : p.loss < 0.2 ? 'var(--warn)' : 'var(--bad)';
-    s += `<rect x="${xx}" y="${y(p.med) - 1}" width="${Math.max(bw, 1.5)}" height="2.2" fill="${col}"><title>${when(p.t)}: ${fmtMs(p.med)} (min ${fmtMs(p.min)}, max ${fmtMs(p.max)}, loss ${Math.round(p.loss * 100)}%)</title></rect>`;
+  const bw = Math.max(1, (W - L) * bs * 1000 / (t1 - t0));
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms'), line = '';
+  list.forEach(b => {
+    const xx = x(b.t); if (xx + bw < L) return;
+    const x0 = Math.max(L, xx), w = Math.min(bw, xx + bw - x0);
+    if (b.med == null) { s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" class="gdown"><title>${when(b.t)}: no answer</title></rect>`; return; }
+    const v = b.vals, layers = Math.floor(v.length / 2);
+    for (let i = 0; i < layers; i++) {
+      const lo = v[i], hi = v[v.length - 1 - i];
+      s += `<rect x="${x0}" y="${y(hi)}" width="${w}" height="${Math.max(0.6, y(lo) - y(hi))}" class="gsmoke" style="opacity:${(0.75 / layers).toFixed(3)}"/>`;
+    }
+    line += `<rect x="${x0}" y="${y(b.med) - 1}" width="${Math.max(w, 1.2)}" height="2" fill="${lossColor(b.loss)}"/>`;
+    s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" fill="transparent"><title>${when(b.t)} (${Math.round(bs / 60)} min): median ${fmtMs(b.med)}, ${fmtMs(v[0])} – ${fmtMs(v[v.length - 1])}, loss ${Math.round(b.loss * 100)}%</title></rect>`;
   });
-  return s + '</svg>';
+  return s + line + '</svg>';
+}
+function latencyStats(d) {
+  if (!d || !d.points?.length) return '';
+  const ok = d.points.filter(p => p.ok);
+  if (!ok.length) return '';
+  const m = ok.map(p => p.med), avg = m.reduce((a, b) => a + b, 0) / m.length;
+  const sd = Math.sqrt(m.reduce((a, b) => a + (b - avg) ** 2, 0) / m.length);
+  let n = 0, lost = 0; d.points.forEach(p => { const k = p.n || 1; n += k; lost += p.loss * k; });
+  const sorted = [...m].sort((a, b) => a - b);
+  return `<div class="lstats"><span>median avg <b>${fmtMs(avg)}</b></span><span>min <b>${fmtMs(sorted[0])}</b></span><span>max <b>${fmtMs(sorted[sorted.length - 1])}</b></span><span>std dev <b>${fmtMs(sd)}</b></span><span>loss avg <b>${n ? (lost / n * 100).toFixed(2) : '–'}%</b></span></div>`;
 }
 function lossSVG(d, W, H) {
   if (!d || !d.points?.length) return '';
@@ -266,6 +340,9 @@ document.addEventListener('click', async e => {
     if (st.tab === 'checks' && e.altKey) { st.compare.has(k.dataset.k) ? st.compare.delete(k.dataset.k) : st.compare.add(k.dataset.k); renderChecks(); renderCompare(); return; }
     openCheck(k.dataset.k); return;
   }
+  const gh = e.target.closest('[data-g]');
+  if (gh) { st.open[gh.dataset.g] = !gh.classList.contains('open'); saveOpen(); renderChecks(); return; }
+  if (e.target.closest('[data-fold]')) { const v = e.target.closest('[data-fold]').dataset.fold === 'open'; document.querySelectorAll('#crows [data-g]').forEach(g => st.open[g.dataset.g] = v); if (v) (OV.checks || []).forEach(c => { const [a, b] = c.group || ['Other']; st.open[a] = true; if (b) st.open[a + '›' + b] = true; }); saveOpen(); renderChecks(); return; }
   const tile = e.target.closest('.tile[data-state]');
   if (tile) { st.states = new Set([tile.dataset.state]); location.hash = 'checks'; return; }
   const sb = e.target.closest('#cstates [data-s]');

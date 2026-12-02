@@ -80,7 +80,7 @@ func (m *Monitor) formatEvents(es []Event) string {
 		fmt.Fprintf(&b, "… and %d more\n", len(es)-len(shown))
 	}
 	if m.cfg.PublicURL != "" {
-		fmt.Fprintf(&b, "<a href=\"%s\">open the monitoring view</a>", html.EscapeString(strings.TrimRight(m.cfg.PublicURL, "/")+"/monitor.html"))
+		fmt.Fprintf(&b, "<a href=\"%s\">open the monitoring view</a>", html.EscapeString(strings.TrimRight(m.cfg.PublicURL, "/")+"/monitor"))
 	}
 	return b.String()
 }
