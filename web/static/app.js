@@ -201,7 +201,8 @@ function renderStatic() {
     if (c.kind === 'plain') return;
     const g = el('g', { class: 'node', 'data-id': c.id }, LC);
     const r = el('rect', { x: c.x, y: c.y, width: c.w, height: c.h, rx: c.kind === 'site' ? 12 : 8,
-      fill: c.kind === 'site' ? 'none' : 'var(--host-fill)', stroke: 'var(--border2)', 'stroke-width': 1, 'stroke-dasharray': c.kind === 'site' ? '5 4' : '' }, g);
+      fill: c.kind === 'site' ? 'none' : c.kind === 'lan' ? 'var(--lan-fill)' : 'var(--host-fill)', stroke: c.kind === 'lan' ? 'var(--lan-stroke)' : 'var(--border2)', 'stroke-width': 1,
+      'stroke-dasharray': c.kind === 'site' ? '5 4' : c.kind === 'lan' ? '2 3' : '' }, g);
     if (c.label) el('text', { x: c.x + 12, y: c.y + 17, class: 'c-title' }, g).textContent = c.label;
     if (c.sub) el('text', { x: c.x + c.w - 12, y: c.y + 17, class: 'c-sub', 'text-anchor': 'end' }, g).textContent = c.sub;
     if (c.note) el('title', {}, g).textContent = c.note;
@@ -314,7 +315,7 @@ function update() {
     if (active && !c) op = n.kind === 'peer' ? 0.5 : (n.layout === 'top' ? 0.6 : 0.25);
     g.style.opacity = op;
   }
-  for (const id in contEls) { const { r } = contEls[id], c = hl.get(id); r.setAttribute('stroke', c || 'var(--border2)'); r.setAttribute('stroke-width', c ? 2 : 1); }
+  for (const id in contEls) { const { r } = contEls[id], c = hl.get(id); r.setAttribute('stroke', c || (conts[id].kind === 'lan' ? 'var(--lan-stroke)' : 'var(--border2)')); r.setAttribute('stroke-width', c ? 2 : 1); }
   const LR = $('#L-rings'); LR.innerHTML = '';
   if (!isFocusTab(state.tab)) F.forEach(id => { const b = nodes[id]; if (b) el('rect', { x: b.x - 4, y: b.y - 4, width: b.w + 8, height: b.h + 8, rx: 8, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }, LR); });
   const LS = $('#L-segs'); LS.innerHTML = ''; const defs = $('#defs'); defs.innerHTML = '';

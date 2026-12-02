@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yniverz/netmap/internal/netbird"
+	"github.com/yniverz/netmap/internal/overlay"
 	"github.com/yniverz/netmap/internal/server"
 	"github.com/yniverz/netmap/web"
 )
@@ -49,6 +50,21 @@ func main() {
 			os.Exit(healthcheck())
 		case "version", "--version", "-v":
 			fmt.Println(version)
+			return
+		case "validate":
+			if len(os.Args) != 3 {
+				fmt.Fprintln(os.Stderr, "usage: netmap validate <overlay.yaml>")
+				os.Exit(2)
+			}
+			b, err := os.ReadFile(os.Args[2])
+			if err == nil {
+				_, err = overlay.Parse(b)
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Println("overlay ok")
 			return
 		}
 	}

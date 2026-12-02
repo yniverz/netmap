@@ -30,11 +30,11 @@ flows: [ … ]               # traffic NetBird doesn't describe
 | `label`, `sub`, `note` | Title, second line, tooltip/detail text. |
 | `children` | Boxes inside this one. |
 | `dir` | `column` (default) or `row` – how the children are arranged. |
-| `style` | For boxes with children: `site` (dashed outline), `host` (solid), `plain` (invisible). A box with children and no label is `plain`. |
+| `style` | For boxes with children: `site` (dashed outline), `host` (solid), `lan` (tinted dotted area – a LAN/VLAN or any logical group, e.g. the guests of an HA cluster that can run on any node), `plain` (invisible). A box with children and no label is `plain`. |
 | `kind` | For leaves: `device` (default), `service` (small chip), `external` (dashed), `subnet` (dashed, transparent), `router`, `proxy` (the NetBird proxy's embedded peer). |
 | `peer` | The NetBird peer with this **name**. The box shows its mesh IP, groups and online state. A peer box may have children (e.g. services running on it). |
 | `address` | NetBird resources with this address (`10.0.0.5` or `10.0.0.5/32`) are drawn here; DNS records and service targets with this host point here. |
-| `resources` | NetBird resources (by name or address) this box stands for, e.g. two subnet resources on one "LAN" box. |
+| `resources` | NetBird resources (by name or address) this box stands for. Works on containers too: give a site `resources: [site-lan]` and a nested `style: lan` area `resources: [servers-vlan]`, and policy paths end at that area; peers whose LAN address lies in the subnet are auto-placed inside it. |
 | `endpoints` | `"host:port"` or `"host"` – reverse-proxy targets **and policy ports** that land here. More specific than `address`, so one container on a Docker host can get its own chip: a policy "UDP 10000 to 10.0.0.5" then points at the box with endpoint `10.0.0.5:10000` instead of the whole host. Port 0 in NetBird means the protocol default (443/80). Rules without ports ("all") keep pointing at the host. |
 | `w`, `h` | Minimum size in pixels. |
 | `grow` | `false` stops the box from taking spare width in a row. |
@@ -93,3 +93,7 @@ Hop styles: `mesh` (solid, animated), `lan` (dashed), `public` (dotted), `tunnel
 internet) is drawn as a **bus**: one horizontal line in the free band below its row, with vertical drops to every
 linked box – the classic network-diagram look. Give that band some room with `gap` on the container holding the
 rows. Other links are drawn straight.
+
+## Checking an overlay
+
+`netmap validate overlay.yaml` parses the file with the same strict rules the server uses and prints the first error.

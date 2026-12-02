@@ -676,8 +676,11 @@ func (b *builder) placeByRule(p *netbird.Peer) (target string, net bool, reason 
 					continue
 				}
 				why := fmt.Sprintf("its address %s is in %s (%s)", ip.Addr(), r.Name, r.Address)
+				_, isNode := b.nodes[r.Node]
 				if r.Node == "" { // subnet not on the map either: join the network's auto box
 					target, net, bestBits, reason = mn.ID, true, pre.Bits(), why
+				} else if b.items[r.Node] != nil && !isNode { // the subnet is an area (container): go inside
+					target, net, bestBits, reason = r.Node, false, pre.Bits(), why
 				} else if s := b.siteOf(r.Node); s != "" {
 					target, net, bestBits, reason = s, false, pre.Bits(), why
 				}

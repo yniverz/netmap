@@ -219,6 +219,47 @@ func TestPolicyPortsHitEndpoints(t *testing.T) {
 	t.Fatal("policy missing")
 }
 
+func TestLanAreaHoldsSubnet(t *testing.T) {
+	snap := &netbird.Snapshot{}
+	snap.Peers = []netbird.Peer{{ID: "p", Name: "box", NetworkAddresses: []struct {
+		NetIP string `json:"net_ip"`
+	}{{NetIP: "10.0.4.9/24"}}}}
+	snap.Networks = []netbird.Network{{ID: "n", Name: "N", ResourceList: []netbird.NetworkResource{
+		{ID: "wide", Name: "lan", Address: "10.0.0.0/16", Type: "subnet", Enabled: true},
+		{ID: "srv", Name: "servers", Address: "10.0.4.0/24", Type: "subnet", Enabled: true}}}}
+	ov, err := overlay.Parse([]byte(`
+map:
+  id: site
+  label: Site
+  style: site
+  resources: [lan]
+  children:
+    - {id: router, label: Router, kind: router}
+    - id: srv-area
+      label: servers
+      style: lan
+      resources: [servers]
+      children:
+        - {id: x, label: X}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Build(snap, ov)
+	res := map[string]string{}
+	for _, r := range m.Networks[0].Resources {
+		res[r.ID] = r.Node
+	}
+	if res["wide"] != "site" || res["srv"] != "srv-area" {
+		t.Fatalf("subnets should map to the site and the LAN area: %v", res)
+	}
+	for _, n := range m.Nodes {
+		if n.Label == "box" && n.In != "srv-area" {
+			t.Fatalf("peer in 10.0.4.0/24 should go into the LAN area, got %q", n.In)
+		}
+	}
+}
+
 func TestBuildWithoutOverlay(t *testing.T) {
 	snap, _ := fixture(t)
 	m := Build(snap, nil)

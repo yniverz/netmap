@@ -27,11 +27,11 @@ map:
           label: Home
           sub: 10.10.0.0/16
           style: site
+          resources: [home-lan]        # the site itself stands for this subnet resource
           children:
             - dir: row
               children:
-                - {id: router, label: Router, kind: router, address: 10.10.0.1}
-                - {id: home-lan, label: home LAN, sub: 10.10.0.0/16, kind: subnet, resources: [home-lan]}
+                - {id: router, label: Router, kind: router, address: 10.10.0.1, grow: false}
             - id: hv1
               label: hypervisor-1
               sub: 10.10.0.10
