@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -273,6 +274,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/series", s.handleSeries)
 	mux.HandleFunc("GET /api/probe/tasks", s.handleProbeTasks)
 	mux.HandleFunc("POST /api/probe/results", s.handleProbeResults)
+	mux.HandleFunc("POST /api/probe/routes", s.handleProbeRoutes)
+	mux.HandleFunc("GET /api/monitor/overview", s.monitorGet(func(r *http.Request) any { return s.cfg.Monitor.Overview() }))
+	mux.HandleFunc("GET /api/monitor/events", s.monitorGet(func(r *http.Request) any {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
+		return s.cfg.Monitor.Events(q.Get("check"), limit, before)
+	}))
+	mux.HandleFunc("GET /api/monitor/route", s.monitorGet(func(r *http.Request) any {
+		return s.cfg.Monitor.Route(r.URL.Query().Get("check"), r.URL.Query().Get("by"))
+	}))
+	mux.HandleFunc("GET /api/monitor/settings", s.monitorGet(func(r *http.Request) any { return s.cfg.Monitor.Settings() }))
+	mux.HandleFunc("PUT /api/monitor/settings", s.handleSettings)
+	mux.HandleFunc("POST /api/monitor/mute", s.handleMute)
+	mux.HandleFunc("POST /api/monitor/test", s.handleTestNotify)
 	mux.Handle("GET /", http.FileServerFS(s.cfg.Web))
 	return s.auth(securityHeaders(mux))
 }
@@ -393,6 +409,88 @@ func (s *Server) handleProbeTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONResp(w, map[string]any{"probe": name, "checks": s.cfg.Monitor.ProbeTasks(name)})
+}
+
+func (s *Server) monitorGet(f func(*http.Request) any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Monitor == nil {
+			http.Error(w, "monitoring is off", http.StatusNotFound)
+			return
+		}
+		writeJSONResp(w, f(r))
+	}
+}
+
+// monitorWrite guards changing requests: monitoring on + the X-Netmap header (CSRF).
+func (s *Server) monitorWrite(w http.ResponseWriter, r *http.Request) bool {
+	if s.cfg.Monitor == nil {
+		http.Error(w, "monitoring is off", http.StatusNotFound)
+		return false
+	}
+	if r.Header.Get("X-Netmap") != "1" {
+		http.Error(w, "missing X-Netmap header", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if !s.monitorWrite(w, r) {
+		return
+	}
+	var st monitor.Settings
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&st); err != nil {
+		http.Error(w, "bad settings", http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.Monitor.SetSettings(st); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSONResp(w, s.cfg.Monitor.Settings())
+}
+
+func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
+	if !s.monitorWrite(w, r) {
+		return
+	}
+	var req struct {
+		Check   string `json:"check"`
+		Minutes int    `json:"minutes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Check == "" || req.Minutes < 0 || req.Minutes > 525600 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.Monitor.Mute(req.Check, time.Duration(req.Minutes)*time.Minute); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSONResp(w, s.cfg.Monitor.Settings())
+}
+
+func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
+	if !s.monitorWrite(w, r) {
+		return
+	}
+	if err := s.cfg.Monitor.TestNotify(r.Context()); err != nil {
+		writeJSONResp(w, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONResp(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleProbeRoutes(w http.ResponseWriter, r *http.Request) {
+	name := s.probeAuth(w, r)
+	if name == "" {
+		return
+	}
+	var rs []checks.Route
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&rs); err != nil {
+		http.Error(w, "bad routes", http.StatusBadRequest)
+		return
+	}
+	writeJSONResp(w, map[string]int{"accepted": s.cfg.Monitor.ProbeRoutes(name, rs)})
 }
 
 func (s *Server) handleProbeResults(w http.ResponseWriter, r *http.Request) {

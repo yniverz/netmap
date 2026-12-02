@@ -1,8 +1,9 @@
 # Roadmap
 
 **Done in 0.3.0:** checks derived from the map, SmokePing-style ping bursts, TCP and HTTPS checks, round-robin
-storage (1 min / 5 min / 1 h / 1 day), status dots, graphs, the Status view, and probe mode. **Next:** traceroute
-history, alerts, latency colours on the lines, probe release binaries.
+storage (1 min / 5 min / 1 h / 1 day), status dots, graphs, the Status view, and probe mode. **Done in 0.4.0:** traceroute + route history,
+alerts (down/up, latency jumps, loss, route changes, certificates, peers offline) with an event log and Telegram, and
+the separate monitoring view. **Next:** latency colours on the map's lines, probe release binaries, more notifiers.
 
 netmap 0.1 draws what is *configured*. The next steps add what is *happening*, on the same map, so it can
 replace a separate latency monitor (SmokePing-style) and a separate uptime checker.

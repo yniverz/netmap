@@ -30,8 +30,14 @@ func TestDeriveAndProbe(t *testing.T) {
 	m.Derive(md, ov)
 	want := map[string]string{"ping:nas": Server, "ping:far": Probe, "ping:vps": Server, "peer:gw": Probe,
 		"peer:laptop": Probe, "tcp:chip": Server, "svc:wiki.example.com": Server, "extra:site-b-public": Server}
-	if len(m.checks) != len(want) {
-		t.Errorf("checks = %d, want %d: %v", len(m.checks), len(want), keys(m.checks))
+	plain := 0
+	for _, c := range m.checks {
+		if !c.Trace {
+			plain++
+		}
+	}
+	if plain != len(want) || m.checks["trace:ping:vps"] == nil {
+		t.Errorf("checks = %d (+traces), want %d: %v", plain, len(want), keys(m.checks))
 	}
 	for id, r := range want {
 		if c := m.checks[id]; c == nil || c.Runner != r {
@@ -42,16 +48,18 @@ func TestDeriveAndProbe(t *testing.T) {
 		t.Fatal("probe token check")
 	}
 	tasks := m.ProbeTasks("p1")
-	if len(tasks) != 3 {
+	if len(tasks) != 6 { // 3 checks + their traceroutes
 		t.Fatalf("probe tasks = %v", tasks)
 	}
 	now := time.Now()
 	n := m.ProbeResults("p1", []checks.Result{
 		{Check: "peer:gw", Time: now, Sent: 5, Received: 5, Min: 1, Med: 2, Max: 3},
 		{Check: "ping:far", Time: now.Add(48 * time.Hour), Sent: 5, Received: 0, Loss: 1},
+		{Check: "ping:far", Time: now, Sent: 5, Received: 0, Loss: 1},
+		{Check: "ping:far", Time: now, Sent: 5, Received: 0, Loss: 1},
 		{Check: "ping:nas", Time: now, Sent: 5, Received: 5}, // a server check – ignored
 	})
-	if n != 2 {
+	if n != 4 {
 		t.Fatalf("accepted %d results", n)
 	}
 	st := m.Status()

@@ -184,14 +184,24 @@ func (s *Series) Read(from, to time.Time) ([]Point, time.Duration, error) {
 	if last-first > t.Slots {
 		first = last - t.Slots + 1
 	}
-	buf := make([]byte, slotSize)
-	var out []Point
-	for idx := first; idx <= last; idx++ {
-		if _, err := s.f.ReadAt(buf, s.offs[ti]+(idx%t.Slots)*slotSize); err != nil {
+	// read the ring in at most two contiguous chunks instead of one syscall per slot
+	n := last - first + 1
+	buf := make([]byte, n*slotSize)
+	start := first % t.Slots
+	head := min(n, t.Slots-start)
+	if _, err := s.f.ReadAt(buf[:head*slotSize], s.offs[ti]+start*slotSize); err != nil {
+		return nil, 0, err
+	}
+	if head < n {
+		if _, err := s.f.ReadAt(buf[head*slotSize:], s.offs[ti]); err != nil {
 			return nil, 0, err
 		}
+	}
+	var out []Point
+	for i := int64(0); i < n; i++ {
+		idx := first + i
 		var sl slot
-		sl.decode(buf)
+		sl.decode(buf[i*slotSize:])
 		if int64(sl.start) != idx || sl.n == 0 {
 			continue
 		}
@@ -202,4 +212,22 @@ func (s *Series) Read(from, to time.Time) ([]Point, time.Duration, error) {
 		out = append(out, p)
 	}
 	return out, time.Duration(t.Period) * time.Second, nil
+}
+
+// Availability is the share of samples with at least one reply between from and now, plus the
+// number of samples it is based on.
+func (s *Series) Availability(from, to time.Time) (float64, int, error) {
+	pts, _, err := s.Read(from, to)
+	if err != nil {
+		return 0, 0, err
+	}
+	var n, ok int
+	for _, p := range pts {
+		n += p.N
+		ok += p.NOK
+	}
+	if n == 0 {
+		return 0, 0, nil
+	}
+	return float64(ok) / float64(n), n, nil
 }

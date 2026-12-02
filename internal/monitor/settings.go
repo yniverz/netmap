@@ -1,0 +1,154 @@
+package monitor
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Settings are the alerting rules, editable in the monitoring view and kept in
+// $NETMAP_DATA/monitor-settings.json.
+type Settings struct {
+	DownAfter      int     `json:"down_after"`      // consecutive failed checks before "down" (Kuma: retries)
+	UpAfter        int     `json:"up_after"`        // consecutive good checks before "up" again
+	LatencyFactor  float64 `json:"latency_factor"`  // alert when the median exceeds normal × factor …
+	LatencyMinMs   float64 `json:"latency_min_ms"`  // … and normal + this many ms (ignores tiny absolute jumps)
+	LatencyMinutes int     `json:"latency_minutes"` // … for this many measurements in a row
+	LossPercent    float64 `json:"loss_percent"`    // alert when the loss over the last 5 measurements is at least this
+	RouteConfirm   int     `json:"route_confirm"`   // a new route must be seen this many times in a row
+	CertDays       int     `json:"cert_days"`       // warn this many days before a certificate expires
+	// Notify says which event kinds are sent to Telegram.
+	Notify map[string]bool           `json:"notify"`
+	Checks map[string]*CheckSettings `json:"checks"`
+}
+
+// CheckSettings override the defaults for one check (key: check id).
+type CheckSettings struct {
+	MuteUntil    time.Time `json:"mute_until,omitzero"` // no notifications until then (events are still logged)
+	Notify       *bool     `json:"notify,omitempty"`    // false = never notify for this check, true = always
+	LatencyMinMs float64   `json:"latency_min_ms,omitempty"`
+	Note         string    `json:"note,omitempty"`
+}
+
+// Event kinds.
+const (
+	EvDown      = "down"
+	EvUp        = "up"
+	EvLatency   = "latency"
+	EvLatencyOK = "latency_ok"
+	EvLoss      = "loss"
+	EvLossOK    = "loss_ok"
+	EvRoute     = "route"
+	EvCert      = "cert"
+	EvOffline   = "offline"
+	EvOnline    = "online"
+)
+
+func defaultSettings() *Settings {
+	return &Settings{DownAfter: 3, UpAfter: 2, LatencyFactor: 2, LatencyMinMs: 20, LatencyMinutes: 3, LossPercent: 20,
+		RouteConfirm: 2, CertDays: 14,
+		Notify: map[string]bool{EvDown: true, EvUp: true, EvLatency: true, EvLatencyOK: false, EvLoss: true, EvLossOK: false,
+			EvRoute: true, EvCert: true, EvOffline: false, EvOnline: false},
+		Checks: map[string]*CheckSettings{}}
+}
+
+// sanitize keeps values in sane ranges (the file and the API are both inputs).
+func (s *Settings) sanitize() {
+	d := defaultSettings()
+	clampI := func(v *int, lo, hi, def int) {
+		if *v < lo || *v > hi {
+			*v = def
+		}
+	}
+	clampF := func(v *float64, lo, hi, def float64) {
+		if *v < lo || *v > hi {
+			*v = def
+		}
+	}
+	clampI(&s.DownAfter, 1, 60, d.DownAfter)
+	clampI(&s.UpAfter, 1, 60, d.UpAfter)
+	clampF(&s.LatencyFactor, 1.1, 50, d.LatencyFactor)
+	clampF(&s.LatencyMinMs, 0, 10000, d.LatencyMinMs)
+	clampI(&s.LatencyMinutes, 1, 60, d.LatencyMinutes)
+	clampF(&s.LossPercent, 1, 100, d.LossPercent)
+	clampI(&s.RouteConfirm, 1, 20, d.RouteConfirm)
+	clampI(&s.CertDays, 0, 365, d.CertDays)
+	if s.Notify == nil {
+		s.Notify = d.Notify
+	}
+	for k, v := range d.Notify {
+		if _, ok := s.Notify[k]; !ok {
+			s.Notify[k] = v
+		}
+	}
+	if s.Checks == nil {
+		s.Checks = map[string]*CheckSettings{}
+	}
+	for k, c := range s.Checks {
+		if c == nil {
+			delete(s.Checks, k)
+		}
+	}
+}
+
+func (m *Monitor) settingsPath() string { return filepath.Join(m.cfg.DataDir, "monitor-settings.json") }
+
+func (m *Monitor) loadSettings() {
+	s := defaultSettings()
+	if b, err := os.ReadFile(m.settingsPath()); err == nil {
+		_ = json.Unmarshal(b, s)
+	}
+	s.sanitize()
+	m.settings = s
+}
+
+// Settings returns a copy of the current settings.
+func (m *Monitor) Settings() Settings {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	b, _ := json.Marshal(m.settings)
+	var c Settings
+	_ = json.Unmarshal(b, &c)
+	return c
+}
+
+// SetSettings replaces the settings (after sanitising) and saves them.
+func (m *Monitor) SetSettings(s Settings) error {
+	s.sanitize()
+	m.mu.Lock()
+	m.settings = &s
+	m.mu.Unlock()
+	return m.saveSettings()
+}
+
+func (m *Monitor) saveSettings() error {
+	m.mu.RLock()
+	b, err := json.MarshalIndent(m.settings, "", " ")
+	m.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	tmp := m.settingsPath() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.settingsPath())
+}
+
+// Mute silences notifications of one check for d (0 = unmute).
+func (m *Monitor) Mute(check string, d time.Duration) error {
+	m.mu.Lock()
+	cs := m.settings.Checks[check]
+	if cs == nil {
+		cs = &CheckSettings{}
+		m.settings.Checks[check] = cs
+	}
+	if d <= 0 {
+		cs.MuteUntil = time.Time{}
+	} else {
+		cs.MuteUntil = time.Now().Add(d).UTC()
+	}
+	m.mu.Unlock()
+	return m.saveSettings()
+}

@@ -49,3 +49,23 @@ func TestPingLoopback(t *testing.T) {
 		t.Errorf("ping: %+v", r)
 	}
 }
+
+func TestTraceLive(t *testing.T) {
+	r := RunTrace(context.Background(), Spec{ID: "t", Kind: Trace, Target: "1.1.1.1"})
+	if len(r.Hops) == 0 {
+		t.Skipf("no traceroute possible here: %s", r.Error)
+	}
+	t.Logf("reached=%v hops=%d first=%+v", r.Reached, len(r.Hops), r.Hops[0])
+}
+
+func TestSameRoute(t *testing.T) {
+	a := Route{Reached: true, Hops: []Hop{{TTL: 1, IP: "10.0.0.1"}, {TTL: 2}, {TTL: 3, IP: "1.1.1.1"}}}
+	b := Route{Reached: true, Hops: []Hop{{TTL: 1, IP: "10.0.0.1"}, {TTL: 2, IP: "192.0.2.1"}, {TTL: 3, IP: "1.1.1.1"}}}
+	c := Route{Reached: true, Hops: []Hop{{TTL: 1, IP: "10.0.0.1"}, {TTL: 2, IP: "192.0.2.9"}, {TTL: 3, IP: "1.1.1.1"}}}
+	if !SameRoute(a, b) {
+		t.Error("a silent hop is a wildcard")
+	}
+	if SameRoute(b, c) {
+		t.Error("a different hop is a different route")
+	}
+}

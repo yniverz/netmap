@@ -76,6 +76,9 @@ target).
 | `NETMAP_MONITOR` | `on` | `off` disables the checks |
 | `NETMAP_LOCAL_NETS` | – | CIDRs netmap reaches itself (LANs, and the mesh range if it is a NetBird peer), e.g. `10.10.0.0/16,100.64.0.0/16` |
 | `NETMAP_PROBES` / `_FILE` | – | probes allowed to report: `name=token;name2=token2` (tokens ≥ 24 characters) |
+| `NETMAP_TELEGRAM_TOKEN` / `_FILE` | – | Telegram bot token for alerts (like Uptime Kuma's Telegram notification) |
+| `NETMAP_TELEGRAM_CHAT` | – | chat ID the bot writes to |
+| `NETMAP_PUBLIC_URL` | – | netmap's address, for the link in alert messages |
 | `NETMAP_LISTEN` | `:8080` | listen address |
 | `NETMAP_DATA` | `/data` (image) | keeps `snapshot.json`, the last NetBird read (no secrets) |
 
@@ -130,6 +133,22 @@ netmap checks what it draws – no separate monitoring configuration:
 Pings are SmokePing-style bursts (5 echoes every minute) stored as min / median / max / loss in fixed-size
 round-robin files: 1 min for 2 days, 5 min for 180 days, 1 h for 5 years, 1 day for 20 years (~2.5 MB per check).
 Each box gets a status dot; the details panel shows the graphs; the *Status* tab lists every check, problems first.
+
+Every pinged target is also **traced every 10 minutes** (ICMP with rising TTL, hop names via reverse DNS). The route
+history keeps only changes; a new route has to be seen twice in a row before it counts (load-balanced paths would
+flap otherwise). Traceroute needs a raw ICMP socket – give the container `cap_add: [NET_RAW]`.
+
+**Alerts** – Kuma-style down/up with retries (down after 3 failed checks, up after 2 good ones), latency jumps
+against each check's own normal level (median of the last 24 h: alert above 2× normal and +20 ms for 3 minutes),
+packet loss (≥ 20 % over 5 measurements), confirmed route changes, certificates expiring within 14 days, NetBird
+peers going offline. Every alert is kept in an event log; each kind can be sent to **Telegram**, several events are
+bundled into one message. All thresholds, the kinds to send and per-check overrides (mute for a while, never/always
+notify, own latency threshold) are set in the monitoring view.
+
+**The monitoring view** (`/monitor.html`, linked from the map) is separate from the topology: an overview of open
+problems and recent events, a filterable list of every check with sparklines and 24 h uptime, and per check large
+latency (SmokePing-style) and loss charts from 3 hours to 5 years, uptime for 1/7/30 days, a comparison of several
+checks, the current route and its history, its events and its settings.
 
 **Who checks what:** addresses inside `NETMAP_LOCAL_NETS` and public addresses are checked by netmap itself.
 Everything else goes to **probes**: the same binary in probe mode, placed in another network. A probe fetches its

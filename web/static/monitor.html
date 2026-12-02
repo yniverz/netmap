@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>netmap · monitoring</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="monitor.css">
+</head>
+<body class="mon">
+<header>
+  <h1><a href="./" class="home">netmap</a> <span class="crumb2">monitoring</span></h1>
+  <nav class="mtabs" id="mtabs">
+    <a href="#overview" data-t="overview">Overview</a>
+    <a href="#checks" data-t="checks">Checks</a>
+    <a href="#events" data-t="events">Events</a>
+    <a href="#settings" data-t="settings">Settings</a>
+  </nav>
+  <span class="status" id="mstatus"></span>
+  <a class="ghost btnlink" href="./">Map</a>
+</header>
+<main class="mmain">
+  <section id="v-overview" class="view"></section>
+  <section id="v-checks" class="view split">
+    <div class="clist">
+      <div class="cfilter">
+        <input id="cq" placeholder="Filter checks" autocomplete="off">
+        <select id="cgroup">
+          <option value="">all kinds</option>
+          <option value="peer">NetBird peers</option>
+          <option value="ping">hosts (ping)</option>
+          <option value="tcp">ports (TCP)</option>
+          <option value="svc">services (HTTPS)</option>
+          <option value="extra">extra checks</option>
+        </select>
+        <select id="csort">
+          <option value="state">problems first</option>
+          <option value="name">name</option>
+          <option value="lat">latency</option>
+          <option value="loss">loss</option>
+          <option value="avail">availability</option>
+        </select>
+      </div>
+      <div class="cstates" id="cstates"></div>
+      <div id="crows" class="crows"></div>
+    </div>
+    <div class="cdetail" id="cdetail"></div>
+  </section>
+  <section id="v-events" class="view"></section>
+  <section id="v-settings" class="view"></section>
+</main>
+<script src="monitor.js"></script>
+</body>
+</html>

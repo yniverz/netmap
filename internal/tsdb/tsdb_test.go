@@ -69,3 +69,25 @@ func TestBadFile(t *testing.T) {
 		t.Fatal("should refuse a foreign file")
 	}
 }
+
+func TestWrapReadAndAvailability(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "w.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now().Truncate(time.Minute)
+	// 10 minutes ending now: 8 OK, 2 total loss – crosses whatever ring position "now" has
+	for i := 0; i < 10; i++ {
+		ok := i != 3 && i != 7
+		s.Add(Sample{Time: now.Add(-time.Duration(9-i) * time.Minute), OK: ok, Min: 1, Med: 2, Max: 3, Loss: map[bool]float64{true: 0, false: 1}[ok]})
+	}
+	pts, _, _ := s.Read(now.Add(-time.Hour), now.Add(time.Minute))
+	if len(pts) != 10 {
+		t.Fatalf("points = %d", len(pts))
+	}
+	a, n, _ := s.Availability(now.Add(-time.Hour), now.Add(time.Minute))
+	if n != 10 || a != 0.8 {
+		t.Errorf("availability = %v over %d", a, n)
+	}
+}

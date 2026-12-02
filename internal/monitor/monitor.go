@@ -45,6 +45,7 @@ type Check struct {
 	Runner  string `json:"runner"`
 	Node    string `json:"node,omitempty"`
 	Service string `json:"service,omitempty"`
+	Trace   bool   `json:"trace,omitempty"` // traceroute companion of a ping check
 	peer    bool
 	online  bool
 }
@@ -55,6 +56,8 @@ type Config struct {
 	LocalNets []netip.Prefix    // reachable directly from the server
 	Probes    map[string]string // probe name -> token
 	Log       *slog.Logger
+	Notifier  Notifier // optional (Telegram)
+	PublicURL string   // for links in notifications
 }
 
 type key struct{ check, runner string }
@@ -70,14 +73,33 @@ type Monitor struct {
 	running map[string]bool
 	series  map[key]*tsdb.Series
 	probes  map[string]time.Time // last contact
+
+	settings           *Settings
+	alerts             map[key]*alertState
+	events             []Event
+	lastEventID        int64
+	eventsSinceCompact int
+	stateDirty         bool
+	routes             map[key][]RouteEntry
+	notifier           Notifier
+	pending            []Event
+	notifyOK           time.Time
+	notifyErr          string
+	notifyErrAt        time.Time
+	avail              map[key]*availCache
 }
 
 func New(cfg Config) *Monitor {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	return &Monitor{cfg: cfg, checks: map[string]*Check{}, last: map[key]checks.Result{}, nextRun: map[string]time.Time{},
-		running: map[string]bool{}, series: map[key]*tsdb.Series{}, probes: map[string]time.Time{}}
+	m := &Monitor{cfg: cfg, checks: map[string]*Check{}, last: map[key]checks.Result{}, nextRun: map[string]time.Time{},
+		running: map[string]bool{}, series: map[key]*tsdb.Series{}, probes: map[string]time.Time{},
+		alerts: map[key]*alertState{}, routes: map[key][]RouteEntry{}, notifier: cfg.Notifier, avail: map[key]*availCache{}}
+	m.loadSettings()
+	m.loadEvents()
+	m.loadState()
+	return m
 }
 
 // HasProbes says whether any probe is configured.
@@ -161,7 +183,19 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 				Name: c.Name, Runner: r, Node: c.Box})
 		}
 	}
+	for id, c := range out {
+		if c.Kind == checks.Ping {
+			t := &Check{Spec: checks.Spec{ID: "trace:" + id, Kind: checks.Trace, Target: c.Target, Interval: 600}, Name: c.Name,
+				Runner: c.Runner, Node: c.Node, Trace: true}
+			out[t.ID] = t
+		}
+	}
 	m.mu.Lock()
+	for _, c := range out {
+		if c.peer {
+			m.peerOnline(c, c.online)
+		}
+	}
 	m.checks = out
 	now := time.Now()
 	for id := range out {
@@ -196,6 +230,26 @@ func slug(s string) string {
 
 // Run executes the server's checks until ctx ends.
 func (m *Monitor) Run(ctx context.Context) {
+	go m.runNotifier(ctx)
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				m.saveState()
+				return
+			case <-t.C:
+				m.mu.Lock()
+				dirty := m.stateDirty
+				m.stateDirty = false
+				m.mu.Unlock()
+				if dirty {
+					m.saveState()
+				}
+			}
+		}
+	}()
 	sem := make(chan struct{}, 16)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
@@ -221,10 +275,16 @@ func (m *Monitor) Run(ctx context.Context) {
 			go func(c *Check) {
 				defer func() { <-sem }()
 				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				r := checks.Run(cctx, c.Spec)
+				if c.Kind == checks.Trace {
+					rt := checks.RunTrace(cctx, c.Spec)
+					rt.Runner = Server
+					m.recordRoute(c, rt)
+				} else {
+					r := checks.Run(cctx, c.Spec)
+					r.Runner = Server
+					m.record(r)
+				}
 				cancel()
-				r.Runner = Server
-				m.record(r)
 				m.mu.Lock()
 				delete(m.running, c.ID)
 				m.mu.Unlock()
@@ -252,11 +312,17 @@ func (m *Monitor) record(r checks.Result) {
 	m.mu.Lock()
 	m.last[k] = r
 	s := m.seriesFor(k)
+	c := m.checks[r.Check]
 	m.mu.Unlock()
 	if s != nil {
 		if err := s.Add(tsdb.Sample{Time: r.Time, OK: r.Received > 0, Min: r.Min, Med: r.Med, Max: r.Max, Loss: r.Loss}); err != nil {
 			m.cfg.Log.Warn("series write failed", "check", r.Check, "err", err)
 		}
+	}
+	if c != nil {
+		m.mu.Lock()
+		m.evaluate(c, r)
+		m.mu.Unlock()
 	}
 }
 
@@ -286,6 +352,26 @@ func (m *Monitor) ProbeTasks(probe string) []checks.Spec {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// ProbeRoutes stores a probe's traceroutes.
+func (m *Monitor) ProbeRoutes(probe string, rs []checks.Route) int {
+	n := 0
+	for _, r := range rs {
+		m.mu.RLock()
+		c := m.checks[r.Check]
+		m.mu.RUnlock()
+		if c == nil || !c.Trace || c.Runner != Probe {
+			continue
+		}
+		r.Runner = probe
+		if r.Time.After(time.Now()) || r.Time.Before(time.Now().Add(-time.Hour)) {
+			r.Time = time.Now().UTC()
+		}
+		m.recordRoute(c, r)
+		n++
+	}
+	return n
 }
 
 // ProbeResults stores a probe's results (only for probe checks; times are clamped).
@@ -318,9 +404,15 @@ func (m *Monitor) ProbeResults(probe string, rs []checks.Result) int {
 // CheckStatus is what the UI shows per check and runner.
 type CheckStatus struct {
 	Check
-	By    string         `json:"by"` // "server" or the probe's name
-	State string         `json:"state"`
-	Last  *checks.Result `json:"last,omitempty"`
+	By         string         `json:"by"` // "server" or the probe's name
+	State      string         `json:"state"`
+	Last       *checks.Result `json:"last,omitempty"`
+	Alerts     []string       `json:"alerts,omitempty"`
+	Since      time.Time      `json:"since,omitzero"` // down since
+	Baseline   float64        `json:"baseline,omitempty"`
+	RouteHops  int            `json:"route_hops,omitempty"`
+	RouteMoved time.Time      `json:"route_changed,omitzero"`
+	Muted      time.Time      `json:"muted_until,omitzero"`
 }
 
 // Status is the whole picture.
@@ -333,22 +425,44 @@ type Status struct {
 
 var rank = map[string]int{Unknown: 0, Offline: 1, Up: 2, Degraded: 3, Down: 4}
 
-func state(c *Check, r *checks.Result, now time.Time) string {
+// state uses the alert engine: "down" only once confirmed (down_after), a single failure or an
+// active latency/loss/certificate alert is "degraded".
+func state(c *Check, r *checks.Result, a *alertState, now time.Time) string {
 	if c.peer && !c.online {
 		return Offline
 	}
 	if r == nil || now.Sub(r.Time) > time.Duration(3*c.Interval+30)*time.Second {
 		return Unknown
 	}
-	switch {
-	case r.Received == 0:
+	if a != nil && a.Down {
 		return Down
-	case r.Loss > 0:
-		return Degraded
-	case !r.CertExpiry.IsZero() && r.CertExpiry.Sub(now) < 14*24*time.Hour:
+	}
+	if r.Received == 0 || r.Loss > 0 || (a != nil && (a.LatHigh || a.LossHigh || a.CertWarned)) {
 		return Degraded
 	}
 	return Up
+}
+
+func alertList(a *alertState, now time.Time) []string {
+	if a == nil {
+		return nil
+	}
+	var out []string
+	if a.Down {
+		out = append(out, EvDown)
+	} else if a.Fails > 0 {
+		out = append(out, "failing")
+	}
+	if a.LatHigh {
+		out = append(out, EvLatency)
+	}
+	if a.LossHigh {
+		out = append(out, EvLoss)
+	}
+	if a.CertWarned {
+		out = append(out, EvCert)
+	}
+	return out
 }
 
 func (m *Monitor) Status() Status {
@@ -368,6 +482,9 @@ func (m *Monitor) Status() Status {
 		}
 	}
 	for _, c := range m.checks {
+		if c.Trace {
+			continue
+		}
 		var runners []string
 		if c.Runner == Probe {
 			for p := range m.cfg.Probes {
@@ -383,7 +500,24 @@ func (m *Monitor) Status() Status {
 				rr := r
 				cs.Last = &rr
 			}
-			cs.State = state(c, cs.Last, now)
+			a := m.alerts[key{c.ID, by}]
+			cs.State = state(c, cs.Last, a, now)
+			cs.Alerts = alertList(a, now)
+			if a != nil {
+				if a.Down {
+					cs.Since = a.DownSince
+				}
+				cs.Baseline = a.baseline
+			}
+			if t := m.alerts[key{"trace:" + c.ID, by}]; t != nil {
+				if t.route != nil {
+					cs.RouteHops = len(t.route.Hops)
+				}
+				cs.RouteMoved = t.RouteChange
+			}
+			if s := m.settings.Checks[c.ID]; s != nil && now.Before(s.MuteUntil) {
+				cs.Muted = s.MuteUntil
+			}
 			st.Checks = append(st.Checks, cs)
 			worse(st.Nodes, c.Node, cs.State)
 			worse(st.Services, c.Service, cs.State)

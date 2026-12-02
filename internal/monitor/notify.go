@@ -1,0 +1,160 @@
+package monitor
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Notifier sends a text message somewhere.
+type Notifier interface {
+	Send(ctx context.Context, text string) error
+	Name() string
+}
+
+// Telegram sends through a bot (like Uptime Kuma's Telegram notification).
+type Telegram struct {
+	Token  string
+	ChatID string
+	HTTP   *http.Client
+	api    string // override for tests
+}
+
+func (t *Telegram) Name() string { return "Telegram" }
+
+func (t *Telegram) Send(ctx context.Context, text string) error {
+	api := t.api
+	if api == "" {
+		api = "https://api.telegram.org"
+	}
+	hc := t.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 20 * time.Second}
+	}
+	body, _ := json.Marshal(map[string]any{"chat_id": t.ChatID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api+"/bot"+url.PathEscape(t.Token)+"/sendMessage", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := hc.Do(req)
+	if err != nil {
+		// never let the token (it is in the URL) reach logs
+		return fmt.Errorf("telegram: %s", strings.ReplaceAll(err.Error(), t.Token, "…"))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return fmt.Errorf("telegram: HTTP %d %s", resp.StatusCode, strings.ReplaceAll(string(b), t.Token, "…"))
+	}
+	return nil
+}
+
+var icons = map[string]string{EvDown: "🔴", EvUp: "🟢", EvLatency: "🟠", EvLatencyOK: "🟢", EvLoss: "🟠", EvLossOK: "🟢",
+	EvRoute: "🛣", EvCert: "🔐", EvOffline: "⚪", EvOnline: "🟢"}
+
+func (m *Monitor) formatEvents(es []Event) string {
+	var b strings.Builder
+	if len(es) > 1 {
+		fmt.Fprintf(&b, "<b>netmap: %d events</b>\n", len(es))
+	}
+	shown := es
+	if len(shown) > 15 {
+		shown = shown[:15]
+	}
+	for _, e := range shown {
+		by := ""
+		if e.By != Server && e.By != "netbird" {
+			by = " <i>(from " + html.EscapeString(e.By) + ")</i>"
+		}
+		fmt.Fprintf(&b, "%s %s%s\n", icons[e.Kind], html.EscapeString(e.Message), by)
+	}
+	if len(es) > len(shown) {
+		fmt.Fprintf(&b, "… and %d more\n", len(es)-len(shown))
+	}
+	if m.cfg.PublicURL != "" {
+		fmt.Fprintf(&b, "<a href=\"%s\">open the monitoring view</a>", html.EscapeString(strings.TrimRight(m.cfg.PublicURL, "/")+"/monitor.html"))
+	}
+	return b.String()
+}
+
+// runNotifier sends queued events every 20 s as one message (retries keep at most 500).
+func (m *Monitor) runNotifier(ctx context.Context) {
+	if m.notifier == nil {
+		return
+	}
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		m.mu.Lock()
+		batch := m.pending
+		m.pending = nil
+		m.mu.Unlock()
+		if len(batch) == 0 {
+			continue
+		}
+		sctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := m.notifier.Send(sctx, m.formatEvents(batch))
+		cancel()
+		m.mu.Lock()
+		if err != nil {
+			m.cfg.Log.Warn("notification failed, will retry", "via", m.notifier.Name(), "err", err)
+			m.pending = append(batch, m.pending...)
+			if len(m.pending) > 500 {
+				m.pending = m.pending[len(m.pending)-500:]
+			}
+			m.notifyErr, m.notifyErrAt = err.Error(), time.Now()
+		} else {
+			m.notifyOK = time.Now()
+			m.notifyErr = ""
+		}
+		m.mu.Unlock()
+	}
+}
+
+// TestNotify sends a test message right away.
+func (m *Monitor) TestNotify(ctx context.Context) error {
+	if m.notifier == nil {
+		return fmt.Errorf("no notifier configured (set NETMAP_TELEGRAM_TOKEN and NETMAP_TELEGRAM_CHAT)")
+	}
+	err := m.notifier.Send(ctx, "✅ netmap test message – notifications work.")
+	m.mu.Lock()
+	if err != nil {
+		m.notifyErr, m.notifyErrAt = err.Error(), time.Now()
+	} else {
+		m.notifyOK, m.notifyErr = time.Now(), ""
+	}
+	m.mu.Unlock()
+	return err
+}
+
+// NotifyStatus says how notifications are doing.
+type NotifyStatus struct {
+	Via       string    `json:"via,omitempty"`
+	LastOK    time.Time `json:"last_ok,omitzero"`
+	LastError string    `json:"last_error,omitempty"`
+	ErrorAt   time.Time `json:"error_at,omitzero"`
+	Pending   int       `json:"pending"`
+}
+
+func (m *Monitor) NotifyStatus() NotifyStatus {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s := NotifyStatus{LastOK: m.notifyOK, LastError: m.notifyErr, ErrorAt: m.notifyErrAt, Pending: len(m.pending)}
+	if m.notifier != nil {
+		s.Via = m.notifier.Name()
+	}
+	return s
+}

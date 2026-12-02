@@ -12,6 +12,13 @@ services:
       # only accept requests carrying this value in X-Netmap-Key (set it in your reverse proxy)
       # NETMAP_PROXY_KEY: change-me
       # NETMAP_SYNC_INTERVAL: 60s
+      # alerts to Telegram:
+      # NETMAP_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_token
+      # NETMAP_TELEGRAM_CHAT: "123456789"
+      # NETMAP_PUBLIC_URL: https://netmap.example.com
+    cap_add: [NET_RAW]            # traceroute
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"   # ping without root
     volumes:
       - data:/data
       - ./overlay.yaml:/config/overlay.yaml:ro

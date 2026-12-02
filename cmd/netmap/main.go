@@ -160,7 +160,21 @@ func run(log *slog.Logger) error {
 			}
 			probes[strings.TrimSpace(name)] = strings.TrimSpace(tok)
 		}
-		mon = monitor.New(monitor.Config{DataDir: data, LocalNets: nets, Probes: probes, Log: log})
+		var notifier monitor.Notifier
+		tgToken, err := secret("NETMAP_TELEGRAM_TOKEN")
+		if err != nil {
+			return err
+		}
+		if tgToken != "" {
+			chat := env("NETMAP_TELEGRAM_CHAT", "")
+			if chat == "" {
+				return errors.New("NETMAP_TELEGRAM_CHAT is required with NETMAP_TELEGRAM_TOKEN")
+			}
+			notifier = &monitor.Telegram{Token: tgToken, ChatID: chat}
+			log.Info("notifications via Telegram")
+		}
+		mon = monitor.New(monitor.Config{DataDir: data, LocalNets: nets, Probes: probes, Log: log, Notifier: notifier,
+			PublicURL: env("NETMAP_PUBLIC_URL", "")})
 		log.Info("monitoring on", "local_nets", env("NETMAP_LOCAL_NETS", "-"), "probes", len(probes))
 	}
 	webFS, err := fs.Sub(web.Files, "static")

@@ -1,0 +1,181 @@
+package monitor
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/model"
+	"github.com/yniverz/netmap/internal/tsdb"
+)
+
+type fakeNotifier struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (f *fakeNotifier) Name() string { return "fake" }
+func (f *fakeNotifier) Send(_ context.Context, s string) error {
+	f.mu.Lock()
+	f.msgs = append(f.msgs, s)
+	f.mu.Unlock()
+	return nil
+}
+
+func newTest(t *testing.T) (*Monitor, *fakeNotifier) {
+	fn := &fakeNotifier{}
+	m := New(Config{DataDir: t.TempDir(), Notifier: fn, PublicURL: "https://netmap.example.com"})
+	m.Derive(&model.Model{Nodes: []*model.Node{{ID: "a", Kind: "external", Label: "Site A", Address: "203.0.113.5"}}}, nil)
+	return m, fn
+}
+
+func kinds(m *Monitor) string {
+	var k []string
+	for _, e := range m.Events("", 100, 0) {
+		k = append([]string{e.Kind}, k...)
+	}
+	return strings.Join(k, ",")
+}
+
+func TestDownUpDebounce(t *testing.T) {
+	m, _ := newTest(t)
+	now := time.Now()
+	res := func(ok bool) checks.Result {
+		r := checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5}
+		if ok {
+			r.Received, r.Med, r.Min, r.Max = 5, 10, 9, 11
+		} else {
+			r.Loss = 1
+		}
+		return r
+	}
+	m.record(res(false))
+	m.record(res(false))
+	if kinds(m) != "" {
+		t.Fatalf("two failures must not alert yet: %s", kinds(m))
+	}
+	if st := m.Status(); st.Checks[0].State != Degraded {
+		t.Errorf("unconfirmed failure = degraded, got %s", st.Checks[0].State)
+	}
+	m.record(res(false))
+	m.record(res(true))
+	m.record(res(true))
+	if kinds(m) != "down,up" {
+		t.Fatalf("events = %s", kinds(m))
+	}
+	if e := m.Events("", 1, 0)[0]; !strings.Contains(e.Message, "up again") {
+		t.Errorf("up message: %q", e.Message)
+	}
+	// restart keeps the event log
+	m2 := New(Config{DataDir: m.cfg.DataDir})
+	if len(m2.Events("", 10, 0)) != 2 {
+		t.Error("events should survive a restart")
+	}
+}
+
+func TestLatencyJump(t *testing.T) {
+	m, _ := newTest(t)
+	k := key{"ping:a", Server}
+	m.mu.Lock()
+	s := m.seriesFor(k)
+	m.mu.Unlock()
+	now := time.Now()
+	for i := 30; i < 600; i += 5 { // normal: ~10 ms over the last 10 h
+		s.Add(tsdb.Sample{Time: now.Add(-time.Duration(i) * time.Minute), OK: true, Min: 9, Med: 10, Max: 12})
+	}
+	for i := 0; i < 4; i++ {
+		m.record(checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Received: 5, Min: 60, Med: 80, Max: 90})
+	}
+	if !strings.Contains(kinds(m), "latency") {
+		t.Fatalf("expected a latency event, got %q", kinds(m))
+	}
+	if e := m.Events("", 1, 0)[0]; !strings.Contains(e.Message, "normal 10.0 ms") {
+		t.Errorf("message: %q", e.Message)
+	}
+	for i := 0; i < 4; i++ {
+		m.record(checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Received: 5, Min: 9, Med: 11, Max: 12})
+	}
+	if !strings.HasSuffix(kinds(m), "latency,latency_ok") {
+		t.Errorf("expected recovery, got %q", kinds(m))
+	}
+}
+
+func TestRouteChangeConfirmed(t *testing.T) {
+	m, _ := newTest(t)
+	c := m.checks["trace:ping:a"]
+	if c == nil {
+		t.Fatal("no trace companion")
+	}
+	r := func(hop string) checks.Route {
+		return checks.Route{Check: c.ID, Runner: Server, Time: time.Now(), Reached: true,
+			Hops: []checks.Hop{{TTL: 1, IP: "10.0.0.1"}, {TTL: 2, IP: hop}, {TTL: 3, IP: "203.0.113.5"}}}
+	}
+	m.recordRoute(c, r("192.0.2.1"))
+	m.recordRoute(c, r("192.0.2.1"))
+	m.recordRoute(c, r("192.0.2.9")) // once: maybe load balancing
+	m.recordRoute(c, r("192.0.2.1"))
+	if kinds(m) != "" {
+		t.Fatalf("a single deviation must not alert: %s", kinds(m))
+	}
+	m.recordRoute(c, r("192.0.2.9"))
+	m.recordRoute(c, r("192.0.2.9"))
+	if kinds(m) != "route" {
+		t.Fatalf("events = %s", kinds(m))
+	}
+	info := m.Route("ping:a", Server)
+	if len(info.History) != 2 || info.Current.Hops[1].IP != "192.0.2.9" {
+		t.Errorf("history = %+v", info)
+	}
+}
+
+func TestNotifyBatchAndMute(t *testing.T) {
+	m, fn := newTest(t)
+	m.mu.Lock()
+	m.appendEvent(Event{Check: "ping:a", By: Server, Name: "Site A", Kind: EvDown, Problem: true, Message: "Site A is down"})
+	m.appendEvent(Event{Check: "ping:a", By: Server, Name: "Site A", Kind: EvLatencyOK, Message: "fine"}) // not notified by default
+	m.mu.Unlock()
+	m.Mute("ping:a", time.Hour)
+	m.mu.Lock()
+	m.appendEvent(Event{Check: "ping:a", By: Server, Name: "Site A", Kind: EvDown, Problem: true, Message: "muted"})
+	batch := m.pending
+	m.pending = nil
+	m.mu.Unlock()
+	if len(batch) != 1 {
+		t.Fatalf("pending = %d, want 1 (latency_ok off by default, the third muted)", len(batch))
+	}
+	m.notifier.Send(context.Background(), m.formatEvents(batch))
+	if len(fn.msgs) != 1 || !strings.Contains(fn.msgs[0], "Site A is down") || !strings.Contains(fn.msgs[0], "monitor.html") {
+		t.Errorf("message = %q", fn.msgs)
+	}
+	st := m.Settings()
+	if st.Checks["ping:a"] == nil || st.Checks["ping:a"].MuteUntil.IsZero() {
+		t.Error("mute should be saved in the settings")
+	}
+}
+
+func TestTelegramSendHidesToken(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.Path
+		if strings.Contains(r.URL.Path, "bad") {
+			http.Error(w, `{"ok":false,"description":"Unauthorized"}`, 401)
+			return
+		}
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	tg := &Telegram{Token: "123:good", ChatID: "42", api: srv.URL}
+	if err := tg.Send(context.Background(), "hi"); err != nil || got != "/bot123:good/sendMessage" {
+		t.Fatalf("send: %v path=%s", err, got)
+	}
+	bad := &Telegram{Token: "123:bad-secret", ChatID: "42", api: srv.URL}
+	err := bad.Send(context.Background(), "hi")
+	if err == nil || strings.Contains(err.Error(), "bad-secret") {
+		t.Errorf("error must not contain the token: %v", err)
+	}
+}

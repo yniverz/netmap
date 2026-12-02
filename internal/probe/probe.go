@@ -29,6 +29,7 @@ type Probe struct {
 	next    map[string]time.Time
 	running map[string]bool
 	buf     []checks.Result
+	routes  []checks.Route
 }
 
 func (p *Probe) do(ctx context.Context, method, path string, body any, out any) error {
@@ -86,6 +87,17 @@ func (p *Probe) refresh(ctx context.Context) error {
 }
 
 func (p *Probe) flush(ctx context.Context) error {
+	p.mu.Lock()
+	routes := p.routes
+	p.mu.Unlock()
+	if len(routes) > 0 {
+		if err := p.do(ctx, http.MethodPost, "/api/probe/routes", routes, nil); err != nil {
+			return err
+		}
+		p.mu.Lock()
+		p.routes = p.routes[len(routes):]
+		p.mu.Unlock()
+	}
 	p.mu.Lock()
 	batch := p.buf
 	if len(batch) > 1000 {
@@ -150,10 +162,21 @@ func (p *Probe) Run(ctx context.Context) {
 			go func(c checks.Spec) {
 				defer func() { <-sem }()
 				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				r := checks.Run(cctx, c)
+				var r checks.Result
+				var rt checks.Route
+				if c.Kind == checks.Trace {
+					rt = checks.RunTrace(cctx, c)
+				} else {
+					r = checks.Run(cctx, c)
+				}
 				cancel()
 				p.mu.Lock()
-				if len(p.buf) < 20000 { // server away for long: drop the newest rather than grow forever
+				switch {
+				case c.Kind == checks.Trace:
+					if len(p.routes) < 2000 {
+						p.routes = append(p.routes, rt)
+					}
+				case len(p.buf) < 20000: // server away for long: drop the newest rather than grow forever
 					p.buf = append(p.buf, r)
 				}
 				delete(p.running, c.ID)
