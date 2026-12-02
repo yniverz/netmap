@@ -100,7 +100,10 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 .gsmoke{fill:var(--text);background:var(--text)}
 .lstats{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:12px;color:var(--muted);margin:2px 0 4px}
 .lstats b{color:var(--text);font-weight:600;font-family:var(--mono);font-size:12px}
-.gmark{fill:var(--accent);opacity:.16;background:var(--accent)}
+.gmark{opacity:.2;fill:var(--warn);background:var(--warn)}
+.gmark.k-down{fill:var(--bad);background:var(--bad)}
+.gmark.k-route{fill:var(--accent);background:var(--accent);opacity:.6}
+.gmark.sel{opacity:.32;stroke:var(--accent);stroke-width:1.5;outline:1.5px solid var(--accent)}
 .linkbtn{border:0;background:none;color:var(--accent);cursor:pointer;font-size:12px;padding:0 2px}
 .gdown{fill:var(--bad);opacity:.25;background:var(--bad)}
 .gloss{fill:var(--bad);opacity:.6}
@@ -115,3 +118,10 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 @media (max-width:1000px){body.mon{overflow:auto}.mmain{height:auto;overflow:visible}.view.split.on{grid-template-columns:1fr}.clist{max-height:50vh}}
 .states-help div{font-size:13px;padding:4px 0;line-height:1.45}
 .states-help .dot{margin-right:6px}
+.xbtn{float:right;border:1px solid var(--border2);background:transparent;color:var(--muted);border-radius:6px;width:26px;height:26px;font-size:16px;line-height:1;cursor:pointer}
+.xbtn:hover{color:var(--text);border-color:var(--text)}
+.gcard{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px 4px;margin-bottom:12px;cursor:pointer}
+.gcard:hover{border-color:var(--border2)}
+.gcard .gtitle{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;margin-bottom:6px}
+.gcard .gtitle .grow{flex:1}
+.gcard .chart{margin:0 0 6px}

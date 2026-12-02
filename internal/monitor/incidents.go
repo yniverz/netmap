@@ -131,6 +131,9 @@ func (m *Monitor) stillActive(check, by, kind string) bool {
 	if kind == EvOffline {
 		return c.peer && !c.online
 	}
+	if c.peer && !c.online {
+		return false // an offline peer is not an outage; a down from before it left is over
+	}
 	a := m.alerts[key{check, by}]
 	if a == nil {
 		return false

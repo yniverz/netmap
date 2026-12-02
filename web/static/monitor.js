@@ -34,7 +34,7 @@ function route() {
   const [tab, ...rest] = h.split('/');
   st.tab = tab === 'events' ? 'incidents' : ['overview', 'checks', 'incidents', 'settings'].includes(tab) ? tab : 'overview';
   if (st.tab === 'checks') {
-    if (rest.length) st.sel = decodeURIComponent(rest.join('/'));
+    st.sel = rest.length ? decodeURIComponent(rest.join('/')) : null;
     // the state filter lives in the URL: #checks?state=degraded (plain #checks = no filter)
     const sf = new URLSearchParams(query).get('state');
     st.states = new Set(sf ? sf.split(',').filter(x => RANK[x] != null) : []);
@@ -49,6 +49,7 @@ function openCheck(k) {
   const h = '#checks/' + encodeURIComponent(k) + stateQuery();
   if (location.hash === h) { st.sel = k; render(); } else location.hash = h;
 }
+function deselect() { st.sel = null; st.mark = null; location.hash = 'checks' + stateQuery(); }
 // the smallest range that shows the incident with a little time before it
 function rangeFor(start) {
   const lead = Date.now() - Date.parse(start);
@@ -72,7 +73,7 @@ async function load() {
 function render(refresh) {
   if (!OV) return;
   if (st.tab === 'overview') renderOverview();
-  if (st.tab === 'checks') { renderChecks(); if (!refresh || st.sel) renderDetail(refresh); }
+  if (st.tab === 'checks') { renderChecks(); if (!refresh || st.sel || !$('#cdetail').innerHTML.trim()) renderDetail(refresh); }
   if (st.tab === 'incidents' && (!refresh || (!st.incLog && !incPast.before))) renderIncidents();
   if (st.tab === 'settings' && !refresh) renderSettings();
 }
@@ -136,6 +137,15 @@ function renderChecks() {
     lat: byLat(1), latdesc: byLat(-1), loss: (a, b) => loss(b) - loss(a), avail: (a, b) => (a.avail?.['1d'] ?? 2) - (b.avail?.['1d'] ?? 2) };
   if (!sorts[st.sort]) st.sort = 'state';
   rows.sort(sorts[st.sort]);
+  // a check selected from elsewhere (incident, gallery, link) opens its folders, even collapsed ones
+  if (st.sel && st.revealed !== st.sel) {
+    const c = findCheck(st.sel);
+    if (c) {
+      const [a = 'Other', b = ''] = c.group || [];
+      st.open[a] = true; if (b) st.open[a + '›' + b] = true; saveOpen();
+      if (!rows.includes(c) && (st.q || st.group || st.states.size)) { st.q = ''; st.group = ''; st.states.clear(); $('#cq').value = ''; $('#cgroup').value = ''; syncHash(); return renderChecks(); }
+    }
+  }
   const crow = c => {
     const k = keyOf(c);
     const sub = [c.kind + (c.port ? ' :' + c.port : ''), c.by, c.last?.received ? fmtMs(c.last.med) : (c.last?.error || '').slice(0, 30), c.last?.loss > 0 && c.last.loss < 1 ? Math.round(c.last.loss * 100) + '% loss' : '', c.avail?.['1d'] >= 0 ? pct(c.avail['1d']) + ' 24h' : ''].filter(Boolean).join(' · ');
@@ -177,6 +187,11 @@ function renderChecks() {
     });
   });
   $('#crows').innerHTML = h;
+  if (st.sel && st.revealed !== st.sel) {
+    st.revealed = st.sel;
+    const row = document.querySelector(`#crows .crow[data-k="${CSS.escape(st.sel)}"]`);
+    if (row) row.scrollIntoView({ block: 'nearest' });
+  }
 }
 function sparkSVG(sp, W, H) {
   if (!sp || !sp.length) return '';
@@ -201,14 +216,14 @@ async function series(k, range) {
 async function renderDetail(refresh) {
   const box = $('#cdetail');
   const c = st.sel && findCheck(st.sel);
-  if (!c) { box.innerHTML = '<p class="muted">Pick a check on the left. Alt+click further checks to compare them.</p>'; return; }
+  if (!c) return renderGallery(box);
   if (refresh && box.dataset.shown === st.sel && box.dataset.shownRange === st.range) { updateDetailHead(c); return; }
   box.dataset.shown = st.sel; box.dataset.shownRange = st.range;
   const cs = SET?.checks?.[c.id] || {};
   let h = `<div id="dhead"></div>`;
   h += `<div class="ranges">${RANGES.map(r => `<button data-range="${r}" class="${r === st.range ? 'on' : ''}">${r}</button>`).join('')}</div>`;
   h += `<h3>Latency</h3><div class="chart" id="ch-lat"><div class="muted" style="padding:10px">loading…</div></div>`;
-  h += `<div id="ch-stats"></div><div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${LOSS_STEPS.map(([, c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span>${st.mark ? `<span><i class="gmark" style="height:9px"></i>selected incident <button class="linkbtn" data-unmark="1">hide</button></span>` : ''}</div>`;
+  h += `<div id="ch-stats"></div><div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${LOSS_STEPS.map(([, c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span><span id="ch-inclegend"></span></div>`;
   h += `<h3>Packet loss</h3><div class="chart" id="ch-loss"></div>`;
   h += `<h3>Compare</h3><div id="cmp"></div>`;
   if (c.kind === 'ping') h += `<h3>Route</h3><div id="route" class="card"><span class="muted">loading…</span></div>`;
@@ -220,19 +235,46 @@ async function renderDetail(refresh) {
     <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div></div>`;
   box.innerHTML = h;
   updateDetailHead(c);
-  const d = await series(st.sel, st.range);
+  const [d, inc] = await Promise.all([series(st.sel, st.range), api(`monitor/incidents?check=${encodeURIComponent(c.id)}&limit=100`).catch(() => null)]);
   if (box.dataset.shown !== keyOf(c)) return;
-  $('#ch-lat').innerHTML = latencySVG(d, 760, 190);
+  const mine = inc ? inc.current.concat(inc.past).filter(i => i.by === c.by || i.by === 'netbird') : [];
+  const marks = mine.map(i => incMark(i, !!st.mark && Math.abs(Date.parse(i.start) - st.mark.t0) < 1000));
+  if (st.mark && !marks.some(m => m.sel)) marks.push({ ...st.mark, sel: true });
+  const t0 = Date.now() - RANGE_H[st.range] * 36e5, inWindow = marks.filter(m => (m.open ? Date.now() : m.t1) >= t0).length;
+  $('#ch-lat').innerHTML = latencySVG(d, 760, 190, { marks });
   $('#ch-stats').innerHTML = latencyStats(d);
-  $('#ch-loss').innerHTML = lossSVG(d, 760, 60);
+  $('#ch-loss').innerHTML = lossSVG(d, 760, 60, { marks });
+  $('#ch-inclegend').innerHTML = (inWindow ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>incidents (${inWindow})</span>` : '') +
+    (st.mark ? ` <span><i class="gmark k-warn sel" style="height:9px"></i>selected <button class="linkbtn" data-unmark="1">clear</button></span>` : '');
+  $('#devents').innerHTML = mine.length ? inc.current.filter(i => mine.includes(i)).map(incRowNow).concat(inc.past.filter(i => mine.includes(i)).map(incRowPast)).join('') : '<span class="muted">No incidents for this check.</span>';
   renderCompare();
   if (c.kind === 'ping') api(`monitor/route?check=${encodeURIComponent(c.id)}&by=${encodeURIComponent(c.by)}`).then(renderRoute).catch(() => $('#route').innerHTML = '<span class="muted">no route data</span>');
-  api(`monitor/incidents?check=${encodeURIComponent(c.id)}&limit=30`).then(r => { const all = r.current.map(incRowNow).concat(r.past.map(incRowPast)); $('#devents').innerHTML = all.length ? all.join('') : '<span class="muted">No incidents for this check.</span>'; });
+}
+// with no check selected: the latest incidents, each in the smallest range that fits it
+async function renderGallery(box) {
+  box.dataset.shown = ''; box.dataset.shownRange = '';
+  const hint = '<p class="muted">Pick a check on the left (click it again to close it). Alt+click further checks to compare them.</p>';
+  box.innerHTML = '<h3>Recent incidents</h3>' + hint + '<p class="muted">loading…</p>';
+  const r = await api('monitor/incidents?limit=60').catch(() => null);
+  if (st.sel || st.tab !== 'checks') return; // something got selected meanwhile
+  const cl = clusters(r ? r.current.concat(r.past).filter(i => i.kind !== 'offline') : []).slice(0, 6);
+  if (!cl.length) { box.innerHTML = '<h3>Recent incidents</h3>' + hint + '<div class="card muted">No incidents yet – nothing to show.</div>'; return; }
+  box.innerHTML = '<h3>Recent incidents</h3>' + hint + cl.map((c, n) => {
+    const i = c[0], range = rangeFor(i.start), open = !i.end && i.kind !== 'route';
+    const span = i.kind === 'route' ? when(i.start) : open ? `since ${when(i.start)} · for ${dur(Date.now() - Date.parse(i.start))}` : `${when(i.start)} · ${dur(Date.parse(i.end) - Date.parse(i.start))}`;
+    return `<div class="gcard" data-k="${esc(incKey(i))}" data-start="${esc(i.start)}"${i.end ? ` data-end="${esc(i.end)}"` : ''}>
+      <div class="gtitle"><span>${INC_ICON[i.kind] || ''}</span><b>${esc(i.name)}</b><span class="badge ${open ? (i.kind === 'down' ? 'down' : 'warn') : ''}">${esc(INC_LABEL[i.kind] || i.kind)}${open ? '' : i.kind === 'route' ? '' : ' · resolved'}</span>${c.length > 1 ? `<span class="muted">+${c.length - 1} other check${c.length > 2 ? 's' : ''} at the same time</span>` : ''}<span class="grow"></span><span class="muted">${esc(span)} · ${range}</span></div>
+      <div class="chart" id="gc-${n}"><div class="muted" style="padding:10px">loading…</div></div></div>`;
+  }).join('');
+  cl.forEach((c, n) => {
+    const i = c[0], range = rangeFor(i.start);
+    series(incKey(i), range).then(d => { const el = $('#gc-' + n); if (el) el.innerHTML = latencySVG(d, 760, 120, { range, marks: [incMark(i, true)] }); });
+  });
 }
 function updateDetailHead(c) {
   const el = $('#dhead'); if (!el) return;
   const l = c.last || {};
-  el.innerHTML = `<h2><span class="dot ${c.state}"></span> ${esc(c.name)}</h2>
+  el.innerHTML = `<h2><span class="dot ${c.state}"></span> ${esc(c.name)}<button class="xbtn" data-deselect="1" title="close (or click the check in the list again)">×</button></h2>
     <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./">on the map</a>` : ''}</div>
     <div class="badges"><span class="badge ${c.state}">${esc(c.state)}</span>${(c.alerts || []).filter(a => a !== c.state).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join('')}${c.muted_until ? `<span class="badge">muted until ${when(c.muted_until)}</span>` : ''}${c.since ? `<span class="badge down">down for ${ago(c.since)}</span>` : ''}</div>
     <div class="avail"><div>now<b>${l.received ? fmtMs(l.med) : '–'}</b></div><div>normal (24 h)<b>${fmtMs(c.baseline)}</b></div><div>loss<b>${l.sent ? Math.round(l.loss * 100) + '%' : '–'}</b></div>${['1d', '7d', '30d'].map(r => `<div>uptime ${r}<b>${pct(c.avail?.[r])}</b></div>`).join('')}${l.cert_expiry ? `<div>certificate<b>${esc(l.cert_expiry.slice(0, 10))}</b></div>` : ''}${c.route_hops ? `<div>route<b>${c.route_hops} hops</b></div>` : ''}</div>
@@ -249,8 +291,8 @@ function axes(W, H, L, B, t0, t1, ymax, unit) {
 // minute) is stacked as grey "smoke" (darker towards the middle), the median is a line coloured by loss.
 const LOSS_STEPS = [[0, '#26c000', '0'], [0.05, '#00b8ff', '≤ 5%'], [0.1, '#0059ff', '≤ 10%'], [0.2, '#7e00ff', '≤ 20%'], [0.5, '#dd00ff', '≤ 50%'], [1, '#ff0000', '> 50%']];
 const lossColor = l => (LOSS_STEPS.find(([m]) => l <= m) || LOSS_STEPS[LOSS_STEPS.length - 1])[1];
-function buckets(d, W, L) {
-  const t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5, step = d.step || 60;
+function buckets(d, W, L, range) {
+  const t1 = Date.now(), t0 = t1 - RANGE_H[range] * 36e5, step = d.step || 60;
   // at least 5 source points per bucket (real spread), and no thinner than ~2.5 px
   const want = (t1 - t0) / 1000 / ((W - L) / 2.5);
   const bs = Math.max(5 * step, Math.ceil(want / step) * step), out = new Map();
@@ -267,23 +309,28 @@ function buckets(d, W, L) {
   list.forEach(b => { b.vals.sort((x, y) => x - y); b.meds.sort((x, y) => x - y); b.med = b.meds.length ? b.meds[Math.floor(b.meds.length / 2)] : null; b.loss = b.n ? b.lost / b.n : 1; });
   return { list, bs, t0, t1 };
 }
-function markSVG(W, H, L, B, t0, t1) {
-  const m = st.mark; if (!m) return '';
+// incident spans: every incident of the check tinted by kind, the selected one outlined
+function markSVG(W, H, L, B, t0, t1, marks) {
   const x = t => L + (t - t0) / (t1 - t0) * (W - L);
-  const a = Math.max(L, x(m.open ? m.t0 : m.t0)), b = Math.min(W, x(m.open ? Date.now() : m.t1));
-  if (b < L || a > W) return '';
-  return `<rect x="${a}" y="2" width="${Math.max(2, b - a)}" height="${H - B - 2}" class="gmark"><title>incident ${when(new Date(m.t0))}${m.open ? ' – now' : ' – ' + when(new Date(m.t1))}</title></rect>`;
+  return (marks || []).map(m => {
+    const a = Math.max(L, x(m.t0)), b = Math.min(W, x(m.open ? Date.now() : m.t1));
+    if (b < L || a > W) return '';
+    const cls = 'gmark ' + (m.kind === 'down' ? 'k-down' : m.kind === 'route' ? 'k-route' : 'k-warn') + (m.sel ? ' sel' : '');
+    const label = `${INC_LABEL[m.kind] || 'incident'}: ${when(new Date(m.t0))}${m.kind === 'route' ? '' : m.open ? ' – now' : ' – ' + when(new Date(m.t1))}`;
+    return `<rect x="${a}" y="2" width="${Math.max(m.kind === 'route' ? 1.5 : 3, b - a)}" height="${H - B - 2}" class="${cls}"><title>${esc(label)}</title></rect>`;
+  }).join('');
 }
-function latencySVG(d, W, H) {
+const incMark = (i, sel) => ({ t0: Date.parse(i.start), t1: i.end ? Date.parse(i.end) : Date.now(), open: !i.end && i.kind !== 'route', kind: i.kind, sel });
+function latencySVG(d, W, H, o = {}) {
   if (!d || !d.points?.length) return '<div class="muted" style="padding:10px">No data in this range yet.</div>';
-  const L = 38, B = 16, { list, bs, t0, t1 } = buckets(d, W, L);
+  const range = o.range || st.range, L = 38, B = 16, { list, bs, t0, t1 } = buckets(d, W, L, range);
   const meds = list.filter(b => b.med != null).map(b => b.med).sort((a, b) => a - b);
   const p95 = meds.length ? meds[Math.floor(meds.length * 0.95)] : 1;
   const top = Math.max(1, ...list.map(b => b.vals[b.vals.length - 1] || 0));
   const ymax = Math.max(1, Math.min(top, p95 * 3)) * 1.1;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
   const bw = Math.max(1, (W - L) * bs * 1000 / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1), line = '';
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1, o.marks), line = '';
   list.forEach(b => {
     const xx = x(b.t); if (xx + bw < L) return;
     const x0 = Math.max(L, xx), w = Math.min(bw, xx + bw - x0);
@@ -308,11 +355,11 @@ function latencyStats(d) {
   const sorted = [...m].sort((a, b) => a - b);
   return `<div class="lstats"><span>median avg <b>${fmtMs(avg)}</b></span><span>min <b>${fmtMs(sorted[0])}</b></span><span>max <b>${fmtMs(sorted[sorted.length - 1])}</b></span><span>std dev <b>${fmtMs(sd)}</b></span><span>loss avg <b>${n ? (lost / n * 100).toFixed(2) : '–'}%</b></span></div>`;
 }
-function lossSVG(d, W, H) {
+function lossSVG(d, W, H, o = {}) {
   if (!d || !d.points?.length) return '';
-  const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5;
+  const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[o.range || st.range] * 36e5;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), bw = Math.max(1, (W - L) * d.step * 1000 / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, 100, '%') + markSVG(W, H, L, B, t0, t1);
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, 100, '%') + markSVG(W, H, L, B, t0, t1, o.marks);
   d.points.forEach(p => { if (p.loss <= 0) return; const xx = x(Date.parse(p.t)); if (xx < L) return; const h = p.loss * (H - B - 6); s += `<rect x="${xx}" y="${H - B - h}" width="${bw}" height="${h}" class="gloss"><title>${when(p.t)}: ${Math.round(p.loss * 100)}% loss</title></rect>`; });
   return s + '</svg>';
 }
@@ -462,6 +509,7 @@ document.addEventListener('click', async e => {
   const k = e.target.closest('[data-k]');
   if (k && !e.target.closest('input')) {
     if (st.tab === 'checks' && e.altKey) { st.compare.has(k.dataset.k) ? st.compare.delete(k.dataset.k) : st.compare.add(k.dataset.k); renderChecks(); renderCompare(); return; }
+    if (st.tab === 'checks' && k.classList.contains('crow') && k.dataset.k === st.sel) { deselect(); return; }
     if (k.dataset.start) {
       // from an incident: smallest range that fits it, its span shaded in the charts
       st.range = rangeFor(k.dataset.start);
@@ -478,6 +526,7 @@ document.addEventListener('click', async e => {
   if (sb) { const s = sb.dataset.s; st.states.has(s) ? st.states.delete(s) : st.states.add(s); syncHash(); renderChecks(); return; }
   if (e.target.closest('[data-clear-filters]')) { st.states.clear(); st.q = ''; st.group = ''; $('#cq').value = ''; $('#cgroup').value = ''; syncHash(); renderChecks(); return; }
   if (e.target.closest('[data-clear-compare]')) { st.compare.clear(); renderChecks(); renderCompare(); return; }
+  if (e.target.closest('[data-deselect]')) { deselect(); return; }
   if (e.target.closest('[data-unmark]')) { st.mark = null; $('#cdetail').dataset.shown = ''; renderDetail(); return; }
   const rg = e.target.closest('[data-range]');
   if (rg) { st.range = rg.dataset.range; renderDetail(); return; }
