@@ -20,14 +20,16 @@ import (
 )
 
 type Config struct {
-	NetBird      *netbird.Client
-	OverlayPath  string
-	DataDir      string
-	SyncInterval time.Duration
-	ProxyKey     string
-	Version      string
-	Web          fs.FS
-	Log          *slog.Logger
+	NetBird     *netbird.Client
+	OverlayPath string
+	// OverlayInline, when set, is the overlay itself (from NETMAP_OVERLAY_YAML) and wins over OverlayPath.
+	OverlayInline string
+	DataDir       string
+	SyncInterval  time.Duration
+	ProxyKey      string
+	Version       string
+	Web           fs.FS
+	Log           *slog.Logger
 }
 
 type Status struct {
@@ -43,13 +45,15 @@ type Status struct {
 type Server struct {
 	cfg Config
 
-	mu        sync.RWMutex
-	snap      *netbird.Snapshot
-	ov        *overlay.Overlay
-	ovMod     time.Time
-	model     *model.Model
-	modelJSON []byte
-	status    Status
+	mu    sync.RWMutex
+	snap  *netbird.Snapshot
+	ov    *overlay.Overlay
+	ovMod time.Time
+	// inline overlay parsed once (it can only change with a restart)
+	ovInlineDone bool
+	model        *model.Model
+	modelJSON    []byte
+	status       Status
 
 	syncMu  sync.Mutex
 	trigger chan chan struct{}
@@ -108,6 +112,21 @@ func (s *Server) persist(snap *netbird.Snapshot) {
 
 // loadOverlay re-reads the overlay when it changed. A broken file keeps the last good one.
 func (s *Server) loadOverlay(force bool) (changed bool) {
+	if s.cfg.OverlayInline != "" {
+		if !force && s.ovInlineDone {
+			return false
+		}
+		s.ovInlineDone = true
+		ov, err := overlay.Parse([]byte(s.cfg.OverlayInline))
+		if err != nil {
+			s.status.OverlayError = err.Error()
+			s.cfg.Log.Warn("overlay from NETMAP_OVERLAY_YAML not loaded", "err", err)
+			return true
+		}
+		s.status.OverlayError = ""
+		s.ov = ov
+		return true
+	}
 	path := s.cfg.OverlayPath
 	if path == "" {
 		return false

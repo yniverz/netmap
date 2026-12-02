@@ -33,6 +33,21 @@ func TestProxyKey(t *testing.T) {
 	}
 }
 
+func TestInlineOverlay(t *testing.T) {
+	s := New(Config{OverlayInline: "title: inline\nmap: {id: a, label: A}\n", OverlayPath: "/does/not/matter", Web: fstest.MapFS{}})
+	if !s.loadOverlay(true) || s.ov.Title != "inline" || s.status.OverlayError != "" {
+		t.Fatalf("inline overlay not used: %+v %q", s.ov, s.status.OverlayError)
+	}
+	if s.loadOverlay(false) {
+		t.Fatal("inline overlay should only load once")
+	}
+	bad := New(Config{OverlayInline: "map: {labl: x}", Web: fstest.MapFS{}})
+	bad.loadOverlay(true)
+	if bad.status.OverlayError == "" {
+		t.Fatal("broken inline overlay should be reported")
+	}
+}
+
 func TestSyncNeedsHeader(t *testing.T) {
 	s := New(Config{Web: fstest.MapFS{}})
 	w := httptest.NewRecorder()

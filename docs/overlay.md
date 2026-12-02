@@ -1,6 +1,16 @@
 # Overlay reference
 
-The overlay is a YAML file. Unknown keys are errors (typos show up as a finding instead of being ignored). A broken
+The overlay is a YAML file (`NETMAP_OVERLAY`), or the same YAML in the environment variable `NETMAP_OVERLAY_YAML`
+– e.g. inline in a compose file:
+
+```yaml
+    environment:
+      NETMAP_OVERLAY_YAML: |
+        title: my network
+        map: …
+```
+
+Unknown keys are errors (typos show up as a finding instead of being ignored). A broken
 file never blanks the map: netmap keeps the last good version and shows the error under *Findings*.
 
 ```yaml

@@ -92,14 +92,15 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	srv := server.New(server.Config{
-		NetBird:      nb,
-		OverlayPath:  env("NETMAP_OVERLAY", data+"/overlay.yaml"),
-		DataDir:      data,
-		SyncInterval: interval,
-		ProxyKey:     proxyKey,
-		Version:      version,
-		Web:          webFS,
-		Log:          log,
+		NetBird:       nb,
+		OverlayPath:   env("NETMAP_OVERLAY", data+"/overlay.yaml"),
+		OverlayInline: os.Getenv("NETMAP_OVERLAY_YAML"),
+		DataDir:       data,
+		SyncInterval:  interval,
+		ProxyKey:      proxyKey,
+		Version:       version,
+		Web:           webFS,
+		Log:           log,
 	})
 	if proxyKey == "" {
 		log.Warn("NETMAP_PROXY_KEY is not set: anyone who can reach this port sees the whole network map")

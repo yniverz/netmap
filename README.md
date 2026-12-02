@@ -66,7 +66,8 @@ target).
 |---|---|---|
 | `NETMAP_NETBIRD_URL` | – | management URL, e.g. `https://netbird.example.com` (required) |
 | `NETMAP_NETBIRD_TOKEN` / `_FILE` | – | personal access token (required; prefer `_FILE`) |
-| `NETMAP_OVERLAY` | `$NETMAP_DATA/overlay.yaml` | overlay file; missing = automatic layout |
+| `NETMAP_OVERLAY` | `$NETMAP_DATA/overlay.yaml` | overlay file; missing = automatic layout; edits apply within seconds |
+| `NETMAP_OVERLAY_YAML` | – | the overlay itself instead of a file (wins over `NETMAP_OVERLAY`), e.g. a multi-line block in a compose file – handy when the stack is managed in a UI like Portainer; changes apply on restart. In compose, write `$` as `$$` |
 | `NETMAP_PROXY_KEY` / `_FILE` | – | require this value in `X-Netmap-Key` |
 | `NETMAP_SYNC_INTERVAL` | `60s` | how often NetBird is read (min. 10s) |
 | `NETMAP_LISTEN` | `:8080` | listen address |
