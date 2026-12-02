@@ -105,17 +105,20 @@ type Network struct {
 }
 
 type Rule struct {
-	Name          string   `json:"name"`
-	Enabled       bool     `json:"enabled"`
-	Action        string   `json:"action"`
-	Src           []string `json:"src"`
-	SrcPeers      []string `json:"src_peers,omitempty"`
-	Dst           []string `json:"dst"`
-	DstPeers      []string `json:"dst_peers,omitempty"`
-	DstRes        []string `json:"dst_res,omitempty"`
-	Proto         string   `json:"proto"`
-	Ports         string   `json:"ports,omitempty"`
-	Bidirectional bool     `json:"bidirectional"`
+	Name     string   `json:"name"`
+	Enabled  bool     `json:"enabled"`
+	Action   string   `json:"action"`
+	Src      []string `json:"src"`
+	SrcPeers []string `json:"src_peers,omitempty"`
+	Dst      []string `json:"dst"`
+	DstPeers []string `json:"dst_peers,omitempty"`
+	DstRes   []string `json:"dst_res,omitempty"`
+	// DstEndpoints: destination (resource id or peer node id) -> boxes whose endpoints match the rule's ports,
+	// e.g. "UDP 10000 to the Docker host" -> the jitsi chip. Empty when the rule has no ports.
+	DstEndpoints  map[string][]string `json:"dst_endpoints,omitempty"`
+	Proto         string              `json:"proto"`
+	Ports         string              `json:"ports,omitempty"`
+	Bidirectional bool                `json:"bidirectional"`
 }
 
 type Policy struct {
@@ -921,6 +924,7 @@ func (b *builder) policies() {
 					mr.DstRes = append(mr.DstRes, dr.ID)
 				}
 			}
+			mr.DstEndpoints = b.ruleEndpoints(r, mr)
 			mp.Rules = append(mp.Rules, mr)
 		}
 		b.m.Policies = append(b.m.Policies, mp)
@@ -931,6 +935,122 @@ func (b *builder) policies() {
 		}
 		return strings.ToLower(b.m.Policies[i].Name) < strings.ToLower(b.m.Policies[j].Name)
 	})
+}
+
+// portMatcher reports whether a port is covered by a rule's ports and port ranges.
+func portMatcher(r netbird.PolicyRule) func(int) bool {
+	var single []int
+	for _, p := range r.Ports {
+		if lo, hi, ok := strings.Cut(p, "-"); ok {
+			a, _ := strconv.Atoi(lo)
+			z, _ := strconv.Atoi(hi)
+			r.PortRanges = append(r.PortRanges, netbird.PortRange{Start: a, End: z})
+		} else if n, err := strconv.Atoi(p); err == nil {
+			single = append(single, n)
+		}
+	}
+	ranges := r.PortRanges
+	return func(port int) bool {
+		for _, n := range single {
+			if n == port {
+				return true
+			}
+		}
+		for _, pr := range ranges {
+			if port >= pr.Start && port <= pr.End {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// ruleEndpoints maps each destination of a rule with ports to the boxes whose endpoints
+// ("host:port" in the overlay) the rule opens.
+func (b *builder) ruleEndpoints(r netbird.PolicyRule, mr Rule) map[string][]string {
+	if len(r.Ports) == 0 && len(r.PortRanges) == 0 {
+		return nil
+	}
+	type ep struct {
+		addr netip.Addr
+		port int
+		node string
+	}
+	var eps []ep
+	for k, node := range b.endpoint {
+		host, port, ok := strings.Cut(k, ":")
+		if !ok {
+			continue
+		}
+		a, err := netip.ParseAddr(host)
+		n, err2 := strconv.Atoi(port)
+		if err == nil && err2 == nil {
+			eps = append(eps, ep{a, n, node})
+		}
+	}
+	if len(eps) == 0 {
+		return nil
+	}
+	match := portMatcher(r)
+	out := map[string][]string{}
+	add := func(key string, pre netip.Prefix) {
+		for _, e := range eps {
+			if pre.Contains(e.addr) && match(e.port) {
+				out[key] = appendUnique(out[key], e.node)
+			}
+		}
+	}
+	resPrefix := func(res *Resource) (netip.Prefix, bool) {
+		if p, err := netip.ParsePrefix(res.Address); err == nil {
+			return p, true
+		}
+		if a, err := netip.ParseAddr(res.Address); err == nil {
+			return netip.PrefixFrom(a, a.BitLen()), true
+		}
+		return netip.Prefix{}, false
+	}
+	for _, g := range mr.Dst {
+		for _, mn := range b.m.Networks {
+			for i := range mn.Resources {
+				res := &mn.Resources[i]
+				for _, rg := range res.Groups {
+					if rg == g {
+						if p, ok := resPrefix(res); ok {
+							add(res.ID, p)
+						}
+					}
+				}
+			}
+		}
+		for _, p := range b.s.Peers {
+			for _, pg := range p.Groups {
+				if pg.Name == g || g == "All" {
+					if a, err := netip.ParseAddr(p.IP); err == nil {
+						add(b.peerNode[p.ID], netip.PrefixFrom(a, a.BitLen()))
+					}
+					break
+				}
+			}
+		}
+	}
+	for _, id := range mr.DstRes {
+		if res := b.resByID[id]; res != nil {
+			if p, ok := resPrefix(res); ok {
+				add(id, p)
+			}
+		}
+	}
+	for _, n := range mr.DstPeers {
+		if nd := b.nodes[n]; nd != nil {
+			if a, err := netip.ParseAddr(nd.IP); err == nil {
+				add(n, netip.PrefixFrom(a, a.BitLen()))
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (b *builder) routes() {

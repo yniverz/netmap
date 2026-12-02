@@ -35,7 +35,7 @@ flows: [ … ]               # traffic NetBird doesn't describe
 | `peer` | The NetBird peer with this **name**. The box shows its mesh IP, groups and online state. A peer box may have children (e.g. services running on it). |
 | `address` | NetBird resources with this address (`10.0.0.5` or `10.0.0.5/32`) are drawn here; DNS records and service targets with this host point here. |
 | `resources` | NetBird resources (by name or address) this box stands for, e.g. two subnet resources on one "LAN" box. |
-| `endpoints` | `"host:port"` or `"host"` – reverse-proxy targets that land here. More specific than `address`, so one container on a Docker host can get its own chip. Port 0 in NetBird means the protocol default (443/80). |
+| `endpoints` | `"host:port"` or `"host"` – reverse-proxy targets **and policy ports** that land here. More specific than `address`, so one container on a Docker host can get its own chip: a policy "UDP 10000 to 10.0.0.5" then points at the box with endpoint `10.0.0.5:10000` instead of the whole host. Port 0 in NetBird means the protocol default (443/80). Rules without ports ("all") keep pointing at the host. |
 | `w`, `h` | Minimum size in pixels. |
 | `grow` | `false` stops the box from taking spare width in a row. |
 

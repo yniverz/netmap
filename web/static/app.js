@@ -44,23 +44,26 @@ class Segs {
   list() { return [...this.m.values()]; }
 }
 function ruleSources(rule) { return [...new Set([...(rule.src || []).flatMap(groupPeers), ...(rule.src_peers || [])])]; }
+// A rule with ports points at the box whose overlay endpoint matches (e.g. UDP 10000 -> the jitsi chip).
 function ruleTargets(rule) {
-  const out = [];
+  const out = [], ep = rule.dst_endpoints || {};
+  const peerT = id => (ep[id] || [id]).forEach(n => out.push({ kind: 'peer', id: n }));
+  const resT = r => ep[r.id] ? ep[r.id].forEach(n => out.push({ kind: 'res', res: r, node: n })) : out.push({ kind: 'res', res: r, node: r.node });
   (rule.dst || []).forEach(g => {
-    groupPeers(g).forEach(id => out.push({ kind: 'peer', id }));
-    groupRes(g).forEach(r => out.push({ kind: 'res', res: r }));
+    groupPeers(g).forEach(id => peerT(id));
+    groupRes(g).forEach(r => resT(r));
     groupRoutes(g).forEach(rt => out.push({ kind: 'route', route: rt }));
   });
-  (rule.dst_peers || []).forEach(id => out.push({ kind: 'peer', id }));
-  (rule.dst_res || []).forEach(id => resById[id] && out.push({ kind: 'res', res: resById[id] }));
+  (rule.dst_peers || []).forEach(id => peerT(id));
+  (rule.dst_res || []).forEach(id => resById[id] && resT(resById[id]));
   return out;
 }
 function addPath(S, item, src, t, bi) {
   if (t.kind === 'peer') { S.add(item, src, t.id, 'mesh', src, bi); return; }
   if (t.kind === 'res') {
     const net = netById[t.res.network]; if (!net) return;
-    if (net.routers.includes(src)) { S.add(item, src, t.res.node, 'lan', src); return; }
-    net.routers.forEach(R => { S.add(item, src, R, 'mesh', src); S.add(item, R, t.res.node, 'lan', src); });
+    if (net.routers.includes(src)) { S.add(item, src, t.node, 'lan', src); return; }
+    net.routers.forEach(R => { S.add(item, src, R, 'mesh', src); S.add(item, R, t.node, 'lan', src); });
     return;
   }
   if (t.kind === 'route') {
@@ -82,7 +85,7 @@ function policySegs(S, item, p, onlySrc) {
     });
   });
 }
-const targetNodesOfRule = r => ruleTargets(r).map(t => t.kind === 'peer' ? t.id : t.kind === 'res' ? t.res.node : null).filter(Boolean);
+const targetNodesOfRule = r => ruleTargets(r).map(t => t.kind === 'peer' ? t.id : t.kind === 'res' ? t.node : null).filter(Boolean);
 function targetHops(t) {
   // returns [[a,b,style]...] from the proxy to the target
   const out = [], P = D.entry.proxy;
@@ -358,8 +361,10 @@ function nodeHtml(id) {
   const rs = resources.filter(r => r.node === n.id);
   if (rs.length) {
     h += `<div class="k">NetBird resources</div>` + rs.map(r => `<div class="rule"><b>${esc(r.name)}</b> <span class="mono">${esc(r.address)}</span> · ${chip('networks', r.network, netById[r.network]?.name)} ${r.groups.map(groupChip).join(' ')}</div>`).join('');
-    const reach = D.policies.filter(p => p.rules.some(r => ruleTargets(r).some(t => t.kind === 'res' && t.res.node === n.id)));
-    h += `<div class="k">Policies reaching it</div><div class="chips">${reach.map(p => chip('policies', p.id, p.name)).join('') || none}</div>`;
+  }
+  if (n.kind !== 'peer') {
+    const reach = policiesOfNode(n.id).inn;
+    if (reach.length || rs.length) h += `<div class="k">Policies reaching it</div><div class="chips">${reach.map(p => chip('policies', p.id, p.name)).join('') || none}</div>`;
   }
   const sv = servicesOfNode(n.id);
   if (sv.length) h += `<div class="k">Services</div><div class="chips">${sv.map(s => chip('services', s.id, s.domain)).join('')}</div>`;
@@ -395,6 +400,8 @@ function itemHtml(tab, id) {
       h += `<div class="rule">from ${(r.src || []).map(groupChip).join(' ')} ${(r.src_peers || []).map(nodeChip).join(' ')}</div>`;
       h += `<div class="rule">to ${(r.dst || []).map(groupChip).join(' ')} ${(r.dst_peers || []).map(nodeChip).join(' ')} ${(r.dst_res || []).map(x => resById[x] ? nodeChip(resById[x].node) : '').join(' ')}</div>`;
       h += `<div class="rule">source peers: ${ruleSources(r).map(nodeChip).join(' ') || none}</div>`;
+      const eps = [...new Set(Object.values(r.dst_endpoints || {}).flat())];
+      if (eps.length) h += `<div class="rule">ports land on: ${eps.map(nodeChip).join(' ')}</div>`;
       const via = new Set(); ruleTargets(r).forEach(t => t.kind === 'res' && netById[t.res.network]?.routers.forEach(R => via.add(R)));
       if (via.size) h += `<div class="rule">via routing peers: ${[...via].map(nodeChip).join(' ')}</div>`;
     });

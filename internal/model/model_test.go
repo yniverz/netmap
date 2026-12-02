@@ -197,6 +197,28 @@ map:
 	}
 }
 
+func TestPolicyPortsHitEndpoints(t *testing.T) {
+	snap, ov := fixture(t)
+	snap.Policies = append(snap.Policies, netbird.Policy{ID: "web", Name: "web", Enabled: true, Rules: []netbird.PolicyRule{
+		{Enabled: true, Protocol: "tcp", PortRanges: []netbird.PortRange{{Start: 440, End: 450}}, Sources: []netbird.GroupRef{{ID: "g-adm", Name: "admins"}}, DestinationResource: &netbird.Resource{ID: "res-srv", Type: "host"}},
+		{Enabled: true, Protocol: "tcp", Ports: []string{"22"}, Sources: []netbird.GroupRef{{ID: "g-adm", Name: "admins"}}, DestinationResource: &netbird.Resource{ID: "res-srv", Type: "host"}},
+	}})
+	m := Build(snap, ov)
+	for _, p := range m.Policies {
+		if p.ID != "web" {
+			continue
+		}
+		if got := p.Rules[0].DstEndpoints["res-srv"]; len(got) != 1 || got[0] != "web" {
+			t.Errorf("port 443 should land on the web chip, got %v", p.Rules[0].DstEndpoints)
+		}
+		if p.Rules[1].DstEndpoints != nil {
+			t.Errorf("port 22 has no endpoint, got %v", p.Rules[1].DstEndpoints)
+		}
+		return
+	}
+	t.Fatal("policy missing")
+}
+
 func TestBuildWithoutOverlay(t *testing.T) {
 	snap, _ := fixture(t)
 	m := Build(snap, nil)
