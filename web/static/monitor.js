@@ -45,7 +45,16 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 const stateQuery = () => st.states.size ? '?state=' + [...st.states].join(',') : '';
-function openCheck(k) { location.hash = 'checks/' + encodeURIComponent(k) + stateQuery(); }
+function openCheck(k) {
+  const h = '#checks/' + encodeURIComponent(k) + stateQuery();
+  if (location.hash === h) { st.sel = k; render(); } else location.hash = h;
+}
+// the smallest range that shows the incident with a little time before it
+function rangeFor(start) {
+  const lead = Date.now() - Date.parse(start);
+  // fits = its start lies inside the window, with 2 % of the window (at least 5 min) before it
+  return RANGES.find(r => lead + Math.max(5 * 60e3, RANGE_H[r] * 36e5 * 0.02) <= RANGE_H[r] * 36e5) || RANGES[RANGES.length - 1];
+}
 function syncHash() { // keep the URL in step with the filter without re-routing
   const base = 'checks' + (st.sel ? '/' + encodeURIComponent(st.sel) : '');
   history.replaceState(null, '', '#' + base + stateQuery());
@@ -88,7 +97,7 @@ function renderOverview() {
   $('#v-overview').innerHTML = h;
 }
 function incRowNow(i) {
-  return `<div class="inc" data-k="${esc(incKey(i))}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
+  return `<div class="inc" data-k="${esc(incKey(i))}" data-start="${esc(i.start)}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
     <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge ${i.kind === 'down' ? 'down' : 'warn'}">${esc(INC_LABEL[i.kind] || i.kind)}</span>${i.by !== 'server' && i.by !== 'netbird' ? ` <span class="muted">from ${esc(i.by)}</span>` : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
     <div class="iw"><b>for ${dur(Date.now() - Date.parse(i.start))}</b><div class="muted">since ${when(i.start)}</div></div></div>`;
 }
@@ -99,7 +108,7 @@ function incRowPast(i) {
   else if (!t1) right = `<b>ended</b><div class="muted">from ${when(i.start)} · end not recorded</div>`;
   else right = `<b>${dur(t1 - t0)}</b><div class="muted">${when(i.start)} – ${new Date(t1).toDateString() === new Date(t0).toDateString() ? new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : when(i.end)}</div>`;
   const what = i.kind === 'route' ? i.start_msg : i.cleared && i.end_msg ? i.end_msg : i.start_msg;
-  return `<div class="inc past" data-k="${esc(incKey(i))}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
+  return `<div class="inc past" data-k="${esc(incKey(i))}" data-start="${esc(i.start)}" data-end="${esc(i.end || i.start)}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
     <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge">${i.kind === 'route' ? 'route changed' : esc(INC_LABEL[i.kind] || i.kind) + (i.kind === 'offline' ? '' : i.cleared ? ' · cleared' : ' · resolved')}</span></div><div class="im">${esc(what)}</div></div>
     <div class="iw">${right}</div></div>`;
 }
@@ -199,7 +208,7 @@ async function renderDetail(refresh) {
   let h = `<div id="dhead"></div>`;
   h += `<div class="ranges">${RANGES.map(r => `<button data-range="${r}" class="${r === st.range ? 'on' : ''}">${r}</button>`).join('')}</div>`;
   h += `<h3>Latency</h3><div class="chart" id="ch-lat"><div class="muted" style="padding:10px">loading…</div></div>`;
-  h += `<div id="ch-stats"></div><div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${LOSS_STEPS.map(([, c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span></div>`;
+  h += `<div id="ch-stats"></div><div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${LOSS_STEPS.map(([, c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span>${st.mark ? `<span><i class="gmark" style="height:9px"></i>selected incident <button class="linkbtn" data-unmark="1">hide</button></span>` : ''}</div>`;
   h += `<h3>Packet loss</h3><div class="chart" id="ch-loss"></div>`;
   h += `<h3>Compare</h3><div id="cmp"></div>`;
   if (c.kind === 'ping') h += `<h3>Route</h3><div id="route" class="card"><span class="muted">loading…</span></div>`;
@@ -258,6 +267,13 @@ function buckets(d, W, L) {
   list.forEach(b => { b.vals.sort((x, y) => x - y); b.meds.sort((x, y) => x - y); b.med = b.meds.length ? b.meds[Math.floor(b.meds.length / 2)] : null; b.loss = b.n ? b.lost / b.n : 1; });
   return { list, bs, t0, t1 };
 }
+function markSVG(W, H, L, B, t0, t1) {
+  const m = st.mark; if (!m) return '';
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L);
+  const a = Math.max(L, x(m.open ? m.t0 : m.t0)), b = Math.min(W, x(m.open ? Date.now() : m.t1));
+  if (b < L || a > W) return '';
+  return `<rect x="${a}" y="2" width="${Math.max(2, b - a)}" height="${H - B - 2}" class="gmark"><title>incident ${when(new Date(m.t0))}${m.open ? ' – now' : ' – ' + when(new Date(m.t1))}</title></rect>`;
+}
 function latencySVG(d, W, H) {
   if (!d || !d.points?.length) return '<div class="muted" style="padding:10px">No data in this range yet.</div>';
   const L = 38, B = 16, { list, bs, t0, t1 } = buckets(d, W, L);
@@ -267,7 +283,7 @@ function latencySVG(d, W, H) {
   const ymax = Math.max(1, Math.min(top, p95 * 3)) * 1.1;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
   const bw = Math.max(1, (W - L) * bs * 1000 / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms'), line = '';
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1), line = '';
   list.forEach(b => {
     const xx = x(b.t); if (xx + bw < L) return;
     const x0 = Math.max(L, xx), w = Math.min(bw, xx + bw - x0);
@@ -296,7 +312,7 @@ function lossSVG(d, W, H) {
   if (!d || !d.points?.length) return '';
   const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), bw = Math.max(1, (W - L) * d.step * 1000 / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, 100, '%');
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, 100, '%') + markSVG(W, H, L, B, t0, t1);
   d.points.forEach(p => { if (p.loss <= 0) return; const xx = x(Date.parse(p.t)); if (xx < L) return; const h = p.loss * (H - B - 6); s += `<rect x="${xx}" y="${H - B - h}" width="${bw}" height="${h}" class="gloss"><title>${when(p.t)}: ${Math.round(p.loss * 100)}% loss</title></rect>`; });
   return s + '</svg>';
 }
@@ -446,6 +462,11 @@ document.addEventListener('click', async e => {
   const k = e.target.closest('[data-k]');
   if (k && !e.target.closest('input')) {
     if (st.tab === 'checks' && e.altKey) { st.compare.has(k.dataset.k) ? st.compare.delete(k.dataset.k) : st.compare.add(k.dataset.k); renderChecks(); renderCompare(); return; }
+    if (k.dataset.start) {
+      // from an incident: smallest range that fits it, its span shaded in the charts
+      st.range = rangeFor(k.dataset.start);
+      st.mark = { t0: Date.parse(k.dataset.start), t1: k.dataset.end ? Date.parse(k.dataset.end) : Date.now(), open: !k.dataset.end };
+    } else if (k.dataset.k !== st.sel) st.mark = null;
     openCheck(k.dataset.k); return;
   }
   const gh = e.target.closest('[data-g]');
@@ -457,6 +478,7 @@ document.addEventListener('click', async e => {
   if (sb) { const s = sb.dataset.s; st.states.has(s) ? st.states.delete(s) : st.states.add(s); syncHash(); renderChecks(); return; }
   if (e.target.closest('[data-clear-filters]')) { st.states.clear(); st.q = ''; st.group = ''; $('#cq').value = ''; $('#cgroup').value = ''; syncHash(); renderChecks(); return; }
   if (e.target.closest('[data-clear-compare]')) { st.compare.clear(); renderChecks(); renderCompare(); return; }
+  if (e.target.closest('[data-unmark]')) { st.mark = null; $('#cdetail').dataset.shown = ''; renderDetail(); return; }
   const rg = e.target.closest('[data-range]');
   if (rg) { st.range = rg.dataset.range; renderDetail(); return; }
   const mu = e.target.closest('[data-mute]');
