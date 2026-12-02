@@ -114,7 +114,7 @@ const servicesOfNode = id => D.services.filter(s => s.targets.some(t => t.node =
 // ---------- tabs ----------
 function buildTabs() {
   TABS = [
-    { id: 'peers', label: 'Peers', items: () => peers.map(p => ({ id: p.id, label: p.label, sub: (p.ip || '') + (p.connected ? ' · online' : ' · offline' + (p.last_seen ? ' ' + ago(p.last_seen) : '')) + (p.unplaced ? ' · unplaced' : '') })) },
+    { id: 'peers', label: 'Peers', items: () => peers.map(p => ({ id: p.id, label: p.label, sub: (p.ip || '') + (p.connected ? ' · online' : ' · offline' + (p.last_seen ? ' ' + ago(p.last_seen) : '')) + (p.unplaced ? ' · unplaced' : p.auto_placed ? ' · auto-placed' : '') })) },
     { id: 'groups', label: 'Groups', items: () => groupNames().map(g => ({ id: g, label: g, sub: `${groupPeers(g).length} peers · ${groupRes(g).length} resources` + (groupRoutes(g).length ? ` · ACG of ${groupRoutes(g).length} routes` : '') })) },
     { id: 'policies', label: 'Policies', items: () => D.policies.map(p => ({ id: p.id, label: p.name, sub: p.rules.map(r => [...(r.src || []), ...(r.src_peers || []).map(label)].join(',') + ' → ' + [...(r.dst || []), ...(r.dst_peers || []).map(label), ...(r.dst_res || []).map(x => resById[x]?.name)].join(',') + ' · ' + portsTxt(r)).join('; '), off: !p.enabled })) },
     { id: 'networks', label: 'Networks', items: () => D.networks.map(n => ({ id: n.id, label: n.name, sub: `${n.routers.length} routers · ${n.resources.length} resources` })) },
@@ -339,6 +339,7 @@ function nodeHtml(id) {
   h += `<h2>${esc(n.label)}</h2><div class="mono muted">${esc(n.ip || n.sub || '')}</div>`;
   if (n.kind === 'peer' && !n.missing) h += `<div class="st ${n.connected ? 'on' : ''}"><i></i>${n.connected ? 'online' : 'offline' + (n.last_seen ? ', last seen ' + ago(n.last_seen) : '')}${n.login_expired ? ' · login expired' : ''}</div>`;
   if (n.missing) h += `<div class="warn">The overlay names this peer, but NetBird has no peer with that name.</div>`;
+  if (n.auto_placed) h += `<div class="rule">Placed automatically: ${esc(n.auto_placed)}. Add it to the overlay to fix its spot.</div>`;
   if (n.note) h += `<p class="muted">${esc(n.note)}</p>`;
   if (n.dns || n.os) h += `<div class="rule">${esc(n.dns || '')}${n.os ? ' · ' + esc(n.os) : ''}${n.version ? ' · NetBird ' + esc(n.version) : ''}</div>`;
   h += `<div class="k">Location</div><div class="chips">${n.in && !n.in.startsWith('_') ? nodeChip(n.in) : '<span class="muted">top level</span>'}</div>`;

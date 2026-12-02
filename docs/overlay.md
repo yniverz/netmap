@@ -42,8 +42,17 @@ flows: [ … ]               # traffic NetBird doesn't describe
 Layout rules: children of a column are stretched to its width; containers in a row are stretched to the row's
 height, leaves keep theirs; spare width in a row is shared by the children that may grow.
 
-Everything NetBird knows but the overlay doesn't place still appears – peers in *Unplaced peers*, resources in
-*&lt;network&gt; – unplaced resources* – and is listed under *Findings*.
+Everything NetBird knows but the overlay doesn't place still appears, and is listed under *Findings*. Peers are
+placed by rule where possible:
+
+1. a **routing peer** goes into the site that holds most of its network's resources;
+2. any other peer whose **local interface address** (reported by its NetBird client) lies in a subnet resource goes
+   into that subnet's site (most specific subnet wins) – note that laptops land wherever they are right now;
+3. when the network itself isn't on the map, both go into a *&lt;network&gt; (auto)* box together with the network's
+   unplaced resources;
+4. everything else goes into *Unplaced peers*.
+
+The details panel says why a peer was placed automatically; give it a box in the overlay to fix its spot.
 
 ## Services
 

@@ -76,6 +76,7 @@ type Node struct {
 	Version      string    `json:"version,omitempty"`
 	Missing      bool      `json:"missing,omitempty"` // overlay names a peer NetBird doesn't have
 	Unplaced     bool      `json:"unplaced,omitempty"`
+	AutoPlaced   string    `json:"auto_placed,omitempty"` // why a peer the overlay doesn't mention was put here
 }
 
 type Group struct {
@@ -218,9 +219,10 @@ type builder struct {
 	groupPeers map[string][]string
 	resNode    map[string]string // resource id -> node id
 	resByID    map[string]*Resource
-	addrNode   map[string]string // overlay address -> node id
-	endpoint   map[string]string // "host:port" / "host" -> node id
-	ipNode     map[string]string // peer mesh ip -> node id
+	addrNode   map[string]string         // overlay address -> node id
+	endpoint   map[string]string         // "host:port" / "host" -> node id
+	ipNode     map[string]string         // peer mesh ip -> node id
+	netPeers   map[string][]*layout.Item // network id -> auto-placed routing peers
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
@@ -259,7 +261,7 @@ func Build(s *netbird.Snapshot, o *overlay.Overlay) *Model {
 		nodes: map[string]*Node{}, items: map[string]*layout.Item{},
 		peerByID: map[string]*netbird.Peer{}, peerByName: map[string]*netbird.Peer{}, peerNode: map[string]string{},
 		groupName: map[string]string{}, groupPeers: map[string][]string{}, resNode: map[string]string{},
-		resByID: map[string]*Resource{}, addrNode: map[string]string{}, endpoint: map[string]string{}, ipNode: map[string]string{}}
+		resByID: map[string]*Resource{}, addrNode: map[string]string{}, endpoint: map[string]string{}, ipNode: map[string]string{}, netPeers: map[string][]*layout.Item{}}
 	b.m.Meta.Title = o.Title
 	if b.m.Meta.Title == "" {
 		b.m.Meta.Title = "netmap"
@@ -576,6 +578,112 @@ func (b *builder) fillPeer(n *Node, p *netbird.Peer) {
 	}
 }
 
+// siteOf returns the nearest enclosing site container of a box (or its top-level container).
+func (b *builder) siteOf(id string) string {
+	kinds := map[string]string{}
+	parents := map[string]string{}
+	for _, c := range b.m.Containers {
+		kinds[c.ID], parents[c.ID] = c.Kind, c.In
+	}
+	last := ""
+	for p, n := id, 0; p != "" && n < 50; n++ {
+		if k, ok := kinds[p]; ok {
+			if k == "site" {
+				return p
+			}
+			if k != "plain" {
+				last = p
+			}
+			p = parents[p]
+			continue
+		}
+		if nd := b.nodes[p]; nd != nil {
+			p = nd.In
+			continue
+		}
+		break
+	}
+	return last
+}
+
+// placeByRule decides where a peer the overlay doesn't mention belongs:
+//  1. a routing peer goes to the site that holds its network's resources (or to the network's
+//     auto box when those aren't placed either);
+//  2. otherwise a peer whose local interface address lies in a placed subnet resource goes to
+//     that subnet's site (most specific subnet wins).
+//
+// It returns the site container id, or the network id (net=true), and a reason.
+func (b *builder) placeByRule(p *netbird.Peer) (target string, net bool, reason string) {
+	for _, n := range b.s.Networks {
+		isRouter := false
+		for _, r := range n.RouterList {
+			if !r.Enabled {
+				continue
+			}
+			if r.Peer == p.ID {
+				isRouter = true
+			}
+			for _, g := range r.PeerGroups {
+				for _, pg := range p.Groups {
+					if pg.ID == g {
+						isRouter = true
+					}
+				}
+			}
+		}
+		if !isRouter {
+			continue
+		}
+		count := map[string]int{}
+		best := ""
+		for _, mn := range b.m.Networks {
+			if mn.ID != n.ID {
+				continue
+			}
+			for _, r := range mn.Resources {
+				if r.Node == "" {
+					continue
+				}
+				if s := b.siteOf(r.Node); s != "" {
+					count[s]++
+					if best == "" || count[s] > count[best] {
+						best = s
+					}
+				}
+			}
+		}
+		if best != "" {
+			return best, false, "routing peer of " + n.Name
+		}
+		return n.ID, true, "routing peer of " + n.Name
+	}
+	bestBits := -1
+	for _, a := range p.NetworkAddresses {
+		ip, err := netip.ParsePrefix(a.NetIP)
+		if err != nil {
+			continue
+		}
+		for _, mn := range b.m.Networks {
+			for _, r := range mn.Resources {
+				if r.Type != "subnet" {
+					continue
+				}
+				pre, err := netip.ParsePrefix(r.Address)
+				if err != nil || !pre.Contains(ip.Addr()) || pre.Bits() <= bestBits {
+					continue
+				}
+				why := fmt.Sprintf("its address %s is in %s (%s)", ip.Addr(), r.Name, r.Address)
+				if r.Node == "" { // subnet not on the map either: join the network's auto box
+					target, net, bestBits, reason = mn.ID, true, pre.Bits(), why
+				} else if s := b.siteOf(r.Node); s != "" {
+					target, net, bestBits, reason = s, false, pre.Bits(), why
+				}
+			}
+		}
+	}
+	return target, net, reason
+}
+
 func (b *builder) unplacedPeers(into *layout.Item) {
 	var list []*netbird.Peer
 	for i := range b.s.Peers {
@@ -588,12 +696,12 @@ func (b *builder) unplacedPeers(into *layout.Item) {
 		return
 	}
 	sort.Slice(list, func(i, j int) bool { return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name) })
-	cid := b.uniqueID("unplaced-peers")
-	b.m.Containers = append(b.m.Containers, Container{ID: cid, Kind: "site", Label: "Unplaced peers", Sub: strconv.Itoa(len(list)), In: "_unplaced"})
 	var leaves []*layout.Item
+	cid := ""
 	for _, p := range list {
+		target, toNet, reason := b.placeByRule(p)
 		id := b.uniqueID(p.Name)
-		n := &Node{ID: id, Kind: "peer", In: cid, Unplaced: true}
+		n := &Node{ID: id, Kind: "peer"}
 		b.fillPeer(n, p)
 		n.ID = id
 		b.ipNode[p.IP] = id
@@ -603,10 +711,37 @@ func (b *builder) unplacedPeers(into *layout.Item) {
 		w, h := leafSize(n)
 		it := &layout.Item{ID: id, Leaf: true, MinW: w, MinH: h}
 		b.items[id] = it
-		leaves = append(leaves, it)
-		b.warn("info", fmt.Sprintf("Peer %s isn't placed in the overlay", p.Name), "peers", id)
+		switch {
+		case target != "" && !toNet:
+			n.In, n.AutoPlaced = target, reason
+			b.items[target].Children = append(b.items[target].Children, it)
+			b.warn("info", fmt.Sprintf("Peer %s placed automatically in %s: %s", p.Name, b.containerLabel(target), reason), "peers", id)
+		case toNet:
+			n.AutoPlaced = reason
+			b.netPeers[target] = append(b.netPeers[target], it)
+			b.warn("info", fmt.Sprintf("Peer %s placed automatically with %s", p.Name, reason), "peers", id)
+		default:
+			if cid == "" {
+				cid = b.uniqueID("unplaced-peers")
+			}
+			n.In, n.Unplaced = cid, true
+			leaves = append(leaves, it)
+			b.warn("info", fmt.Sprintf("Peer %s isn't placed in the overlay", p.Name), "peers", id)
+		}
 	}
-	b.addColumns(into, cid, leaves)
+	if len(leaves) > 0 {
+		b.m.Containers = append(b.m.Containers, Container{ID: cid, Kind: "site", Label: "Unplaced peers", Sub: strconv.Itoa(len(leaves)), In: "_unplaced"})
+		b.addColumns(into, cid, leaves)
+	}
+}
+
+func (b *builder) containerLabel(id string) string {
+	for _, c := range b.m.Containers {
+		if c.ID == id && c.Label != "" {
+			return c.Label
+		}
+	}
+	return id
 }
 
 // addColumns puts leaves into a titled container as columns of at most 6.
@@ -666,15 +801,25 @@ func (b *builder) resources() {
 func (b *builder) unplacedResources(into *layout.Item) {
 	for ni := range b.m.Networks {
 		net := &b.m.Networks[ni]
-		var leaves []*layout.Item
+		// routing peers that belong to this network but whose resources aren't placed either
+		peers := b.netPeers[net.ID]
+		leaves := append([]*layout.Item{}, peers...)
 		cid := ""
+		if len(peers) > 0 {
+			cid = b.uniqueID("auto-" + net.Name)
+			for _, it := range peers {
+				b.nodes[it.ID].In = cid
+			}
+		}
+		unplacedRes := 0
 		for ri := range net.Resources {
 			r := &net.Resources[ri]
 			if r.Node != "" {
 				continue
 			}
+			unplacedRes++
 			if cid == "" {
-				cid = b.uniqueID("unplaced-" + net.Name)
+				cid = b.uniqueID("auto-" + net.Name)
 			}
 			kind := "device"
 			if r.Type == "subnet" {
@@ -692,9 +837,12 @@ func (b *builder) unplacedResources(into *layout.Item) {
 			leaves = append(leaves, it)
 		}
 		if cid != "" {
-			b.m.Containers = append(b.m.Containers, Container{ID: cid, Kind: "site", Label: net.Name + " – unplaced resources", Sub: strconv.Itoa(len(leaves)), In: "_unplaced"})
+			b.m.Containers = append(b.m.Containers, Container{ID: cid, Kind: "site", Label: net.Name + " (auto)", Sub: strconv.Itoa(len(leaves)), In: "_unplaced",
+				Note: "Network " + net.Name + ": routing peers and resources the overlay doesn't place"})
 			b.addColumns(into, cid, leaves)
-			b.warn("info", fmt.Sprintf("%d resources of %s aren't placed in the overlay", len(leaves), net.Name), "networks", net.ID)
+			if unplacedRes > 0 {
+				b.warn("info", fmt.Sprintf("%d resources of %s aren't placed in the overlay", unplacedRes, net.Name), "networks", net.ID)
+			}
 		}
 	}
 	// routers: peer ids -> node ids

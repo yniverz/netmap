@@ -126,6 +126,77 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+func TestAutoPlacement(t *testing.T) {
+	addr := func(cidrs ...string) (out []struct {
+		NetIP string `json:"net_ip"`
+	}) {
+		for _, c := range cidrs {
+			out = append(out, struct {
+				NetIP string `json:"net_ip"`
+			}{c})
+		}
+		return
+	}
+	snap := &netbird.Snapshot{}
+	snap.Peers = []netbird.Peer{
+		{ID: "p-gw", Name: "gw-new"},                                             // router of N1, not in the overlay
+		{ID: "p-box", Name: "box", NetworkAddresses: addr("10.0.0.50/24")},       // LAN address in N1's subnet
+		{ID: "p-far", Name: "far", NetworkAddresses: addr("192.0.2.5/24")},       // nowhere
+		{ID: "p-gw2", Name: "gw-other"},                                          // router of N2, nothing placed
+		{ID: "p-lan2", Name: "lan2-host", NetworkAddresses: addr("10.9.0.7/16")}, // in N2's (unplaced) subnet
+	}
+	snap.Networks = []netbird.Network{
+		{ID: "n1", Name: "N1", RouterList: []netbird.NetworkRouter{{Peer: "p-gw", Enabled: true}},
+			ResourceList: []netbird.NetworkResource{{ID: "r1", Name: "lan", Address: "10.0.0.0/24", Type: "subnet", Enabled: true}}},
+		{ID: "n2", Name: "N2", RouterList: []netbird.NetworkRouter{{Peer: "p-gw2", Enabled: true}},
+			ResourceList: []netbird.NetworkResource{{ID: "r2", Name: "lan2", Address: "10.9.0.0/16", Type: "subnet", Enabled: true}}},
+	}
+	ov, err := overlay.Parse([]byte(`
+map:
+  id: a
+  label: Site A
+  style: site
+  children:
+    - id: hv
+      label: hypervisor
+      style: host
+      children:
+        - {id: lan, label: LAN, kind: subnet, resources: [lan]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Build(snap, ov)
+	in := map[string]*Node{}
+	for _, n := range m.Nodes {
+		in[n.Label] = n
+	}
+	if n := in["gw-new"]; n.In != "a" || n.AutoPlaced == "" {
+		t.Errorf("router should go to the site of its network's resources: in=%q why=%q", n.In, n.AutoPlaced)
+	}
+	if n := in["box"]; n.In != "a" || !strings.Contains(n.AutoPlaced, "10.0.0.50") {
+		t.Errorf("peer in a placed subnet should go to its site: in=%q why=%q", n.In, n.AutoPlaced)
+	}
+	if n := in["far"]; !n.Unplaced {
+		t.Errorf("peer without a rule should stay unplaced: %+v", n)
+	}
+	gw2, lan2 := in["gw-other"], in["lan2-host"]
+	if gw2.Unplaced || gw2.AutoPlaced == "" || lan2.AutoPlaced == "" {
+		t.Fatalf("N2 peers should be auto-placed: %+v / %+v", gw2, lan2)
+	}
+	parent := func(id string) string {
+		for _, c := range m.Containers {
+			if c.ID == id {
+				return c.In
+			}
+		}
+		return ""
+	}
+	if parent(gw2.In) != parent(lan2.In) || !strings.HasPrefix(parent(gw2.In), "auto-n2") {
+		t.Errorf("N2 router and LAN peer should share the network's auto box: %q / %q", parent(gw2.In), parent(lan2.In))
+	}
+}
+
 func TestBuildWithoutOverlay(t *testing.T) {
 	snap, _ := fixture(t)
 	m := Build(snap, nil)

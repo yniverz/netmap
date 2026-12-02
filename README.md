@@ -9,7 +9,8 @@ are allowed and where traffic goes, hop by hop. A small YAML overlay adds what N
 physically are, and traffic that doesn't go through NetBird (port forwards, tunnels, relays).
 
 * 🗺️ **Every peer, always on the map** – placed in sites and hosts from the overlay, online/offline at a glance;
-  peers the overlay doesn't mention appear in an "Unplaced" box, so nothing is ever missing
+  peers the overlay doesn't mention are placed by rule (routing peers next to their network, others by the subnet
+  of their LAN address) or in an "Unplaced" box, so nothing is ever missing
 * 🔍 **Ten views on one map** – peers, groups, policies, networks, routes, services, DNS zones, physical sites,
   overlay flows and findings. Select one or several items and they light up, each in its own colour
 * 🧭 **Allowed paths, drawn** – a policy shows arrows from every source peer, through the routing peers of a
