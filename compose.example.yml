@@ -1,0 +1,21 @@
+services:
+  netmap:
+    image: ghcr.io/yniverz/netmap:0.1
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      NETMAP_NETBIRD_URL: https://netbird.example.com
+      # a token of a NetBird service user with the read-only "auditor" role
+      NETMAP_NETBIRD_TOKEN_FILE: /run/secrets/netbird_token
+      NETMAP_OVERLAY: /config/overlay.yaml
+      # only accept requests carrying this value in X-Netmap-Key (set it in your reverse proxy)
+      # NETMAP_PROXY_KEY: change-me
+      # NETMAP_SYNC_INTERVAL: 60s
+    volumes:
+      - data:/data
+      - ./overlay.yaml:/config/overlay.yaml:ro
+      - ./netbird_token:/run/secrets/netbird_token:ro
+
+volumes:
+  data:

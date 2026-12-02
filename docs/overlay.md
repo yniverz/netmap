@@ -1,0 +1,68 @@
+# Overlay reference
+
+The overlay is a YAML file. Unknown keys are errors (typos show up as a finding instead of being ignored). A broken
+file never blanks the map: netmap keeps the last good version and shows the error under *Findings*.
+
+```yaml
+title: my network          # page title
+internet: internet         # id of the box where exit-node traffic leaves (optional)
+map: <box>                 # the layout tree
+links: [[a, b], …]         # underlay lines
+services: {…}              # reverse-proxy paths
+flows: [ … ]               # traffic NetBird doesn't describe
+```
+
+## Boxes
+
+| Key | Meaning |
+|---|---|
+| `id` | Unique id, used by `links`, `flows`, `services`. Optional; defaults to the peer name or label. |
+| `label`, `sub`, `note` | Title, second line, tooltip/detail text. |
+| `children` | Boxes inside this one. |
+| `dir` | `column` (default) or `row` – how the children are arranged. |
+| `style` | For boxes with children: `site` (dashed outline), `host` (solid), `plain` (invisible). A box with children and no label is `plain`. |
+| `kind` | For leaves: `device` (default), `service` (small chip), `external` (dashed), `subnet` (dashed, transparent), `router`, `proxy` (the NetBird proxy's embedded peer). |
+| `peer` | The NetBird peer with this **name**. The box shows its mesh IP, groups and online state. A peer box may have children (e.g. services running on it). |
+| `address` | NetBird resources with this address (`10.0.0.5` or `10.0.0.5/32`) are drawn here; DNS records and service targets with this host point here. |
+| `resources` | NetBird resources (by name or address) this box stands for, e.g. two subnet resources on one "LAN" box. |
+| `endpoints` | `"host:port"` or `"host"` – reverse-proxy targets that land here. More specific than `address`, so one container on a Docker host can get its own chip. Port 0 in NetBird means the protocol default (443/80). |
+| `w`, `h` | Minimum size in pixels. |
+| `grow` | `false` stops the box from taking spare width in a row. |
+
+Layout rules: children of a column are stretched to its width; containers in a row are stretched to the row's
+height, leaves keep theirs; spare width in a row is shared by the children that may grow.
+
+Everything NetBird knows but the overlay doesn't place still appears – peers in *Unplaced peers*, resources in
+*&lt;network&gt; – unplaced resources* – and is listed under *Findings*.
+
+## Services
+
+```yaml
+services:
+  entry:                       # public path to the proxy: [from, to, style]
+    - [internet, edge-proxy, public]
+    - [edge-proxy, nb-traefik, mesh]
+  mesh_entry: nb-traefik       # where mesh peers connect when they reach services directly
+  proxy: nb-proxy              # box of the proxy's embedded peer – targets are drawn from here
+  hints:                       # per domain; NetBird can't tell what's behind a target
+    app.example.com:
+      then: [backend-a, backend-b]   # extra hops after the target (e.g. a load balancer)
+      note: free text shown in the details
+```
+
+From the proxy, targets are drawn through the routing peers of the target's network (or directly to a peer, or
+straight out for `direct_upstream` targets). Private services skip the public `entry`. When peers are in focus,
+their direct path to `mesh_entry` is drawn too.
+
+## Flows
+
+```yaml
+flows:
+  - name: Mail port forward
+    note: router forwards 25/993 to the mail server
+    hops:
+      - [internet, router, public]
+      - [router, mail, lan]
+```
+
+Hop styles: `mesh` (solid, animated), `lan` (dashed), `public` (dotted), `tunnel` (dash-dot).

@@ -1,0 +1,86 @@
+# Example netmap overlay. Names, addresses and peers are made up – replace them with yours.
+# Everything NetBird knows (peers, groups, policies, networks, routes, services, DNS zones) comes
+# from the API; this file only says where things are and adds what NetBird can't know.
+# Full reference: docs/overlay.md
+
+title: home network
+internet: internet            # where exit-node traffic leaves
+
+map:
+  dir: column                 # children of a box are laid out in a column (default) or a row
+  children:
+    - dir: row                # a box without label/style is an invisible layout wrapper
+      children:
+        - {id: internet, label: Internet, kind: external}
+        - id: vps
+          label: Cloud VPS
+          sub: 203.0.113.10
+          style: site         # site = dashed outline, host = solid box
+          dir: row
+          children:
+            - {peer: edge-vps, id: edge}                 # a NetBird peer, matched by its name
+            - {id: edge-proxy, label: "reverse proxy", kind: service}
+
+    - dir: row
+      children:
+        - id: home
+          label: Home
+          sub: 10.10.0.0/16
+          style: site
+          children:
+            - dir: row
+              children:
+                - {id: router, label: Router, kind: router, address: 10.10.0.1}
+                - {id: home-lan, label: home LAN, sub: 10.10.0.0/16, kind: subnet, resources: [home-lan]}
+            - id: hv1
+              label: hypervisor-1
+              sub: 10.10.0.10
+              style: host
+              address: 10.10.0.10          # this host is itself a NetBird resource
+              children:
+                - {peer: home-gateway}     # routing peer for the "Home" network
+                - id: control
+                  peer: netbird-control    # a peer box with children (proxy inside)
+                  address: 10.10.0.20
+                  dir: row
+                  children:
+                    - {id: nb-proxy, label: proxy, kind: proxy}
+                    - {id: nb-traefik, label: Traefik, kind: service}
+                - id: apps
+                  label: App server
+                  kind: device
+                  address: 10.10.0.30
+                  dir: row
+                  children:
+                    - {id: app-wiki, label: "wiki :3000", kind: service, endpoints: ["10.10.0.30:3000"]}
+                    - {id: app-git, label: "git :3001", kind: service, endpoints: ["10.10.0.30:3001"]}
+                - {id: nas, label: NAS, address: 10.10.0.40}
+        - id: laptops
+          label: Roaming
+          style: site
+          children:
+            - {peer: alice-laptop}
+            - {peer: bob-phone}
+
+# Underlay (physical / WAN) lines, toggled with "underlay".
+links:
+  - [internet, vps]
+  - [internet, router]
+
+# Reverse-proxy services: how requests reach the NetBird proxy.
+services:
+  entry:                       # public path, [from, to, style]; style: mesh | lan | public | tunnel
+    - [internet, edge-proxy, public]
+    - [edge-proxy, nb-traefik, mesh]
+  mesh_entry: nb-traefik       # where mesh peers connect when they reach services directly
+  proxy: nb-proxy              # where the proxy's embedded peer lives
+  hints:
+    wiki.example.com: {note: "the wiki keeps its own login"}
+
+# Traffic NetBird doesn't describe: port forwards, tunnels, relays …
+flows:
+  - name: Mail port forward
+    note: router forwards 25/993 to the NAS
+    hops:
+      - [internet, router, public]
+      - [router, nas, lan]

@@ -1,0 +1,135 @@
+package model
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yniverz/netmap/internal/netbird"
+	"github.com/yniverz/netmap/internal/overlay"
+)
+
+// fixture: two sites, a gateway, a laptop, one resource, one service, one zone.
+func fixture(t *testing.T) (*netbird.Snapshot, *overlay.Overlay) {
+	t.Helper()
+	snap := &netbird.Snapshot{FetchedAt: time.Unix(0, 0).UTC()}
+	all := netbird.GroupRef{ID: "g-all", Name: "All"}
+	gw := netbird.GroupRef{ID: "g-gw", Name: "gateways"}
+	adm := netbird.GroupRef{ID: "g-adm", Name: "admins"}
+	snap.Peers = []netbird.Peer{
+		{ID: "p-gw", Name: "gw-a", IP: "100.64.0.2", Connected: true, Groups: []netbird.GroupRef{all, gw}},
+		{ID: "p-lap", Name: "laptop", IP: "100.64.0.3", Groups: []netbird.GroupRef{all, adm}},
+		{ID: "p-stray", Name: "stray", IP: "100.64.0.9", Groups: []netbird.GroupRef{all}},
+	}
+	snap.Groups = []netbird.Group{{ID: "g-all", Name: "All"}, {ID: "g-gw", Name: "gateways"}, {ID: "g-adm", Name: "admins"}, {ID: "g-lan", Name: "lan"}}
+	snap.Networks = []netbird.Network{{ID: "n1", Name: "SiteA",
+		RouterList:   []netbird.NetworkRouter{{ID: "r1", Peer: "p-gw", Enabled: true}},
+		ResourceList: []netbird.NetworkResource{{ID: "res-srv", Name: "server", Address: "10.0.0.5/32", Type: "host", Enabled: true, Groups: []netbird.GroupRef{{ID: "g-lan", Name: "lan"}}}, {ID: "res-lost", Name: "lost", Address: "10.0.0.6/32", Type: "host", Enabled: true}},
+	}}
+	snap.Policies = []netbird.Policy{{ID: "pol", Name: "admins-to-lan", Enabled: true, Rules: []netbird.PolicyRule{{Enabled: true, Action: "accept", Protocol: "tcp", Ports: []string{"22"}, PortRanges: []netbird.PortRange{{Start: 8000, End: 8010}}, Sources: []netbird.GroupRef{adm}, Destinations: []netbird.GroupRef{{ID: "g-lan", Name: "lan"}}}}}}
+	snap.Routes = []netbird.Route{{ID: "rt", NetworkID: "exit", Network: "0.0.0.0/0", Enabled: true, Peer: "p-gw", Groups: []string{"g-adm"}}}
+	var svc netbird.Service
+	svc.ID, svc.Domain, svc.Enabled = "s1", "app.example.com", true
+	svc.Meta.Status = "active"
+	svc.Targets = []netbird.ServiceTarget{{Enabled: true, TargetID: "res-srv", TargetType: "host", Host: "10.0.0.5", Port: 0, Protocol: "https"}}
+	snap.Services = []netbird.Service{svc}
+	snap.Zones = []netbird.Zone{{ID: "z", Name: "example.com", Enabled: true, DistributionGroups: []string{"g-all"}, Records: []netbird.DNSRecord{
+		{Name: "*.example.com", Type: "CNAME", Content: "srv.example.com"}, {Name: "srv.example.com", Type: "A", Content: "10.0.0.5"}}}}
+	ov, err := overlay.Parse([]byte(`
+internet: net
+map:
+  dir: row
+  children:
+    - {id: net, label: Internet, kind: external}
+    - id: site
+      label: Site A
+      style: site
+      children:
+        - {peer: gw-a}
+        - {id: srv, label: Server, address: 10.0.0.5, children: [{id: web, label: web, kind: service, endpoints: ["10.0.0.5:443"]}]}
+    - {peer: laptop}
+    - {peer: ghost}
+flows:
+  - name: f
+    hops: [[net, gw-a, public], [gw-a, nowhere]]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap, ov
+}
+
+func TestBuild(t *testing.T) {
+	m := Build(fixture(t))
+	byID := map[string]*Node{}
+	for _, n := range m.Nodes {
+		byID[n.ID] = n
+	}
+	if n := byID["gw-a"]; n == nil || n.Kind != "peer" || !n.Connected || n.In != "site" {
+		t.Fatalf("gw-a not placed as connected peer in site: %+v", n)
+	}
+	if n := byID["ghost"]; n == nil || !n.Missing {
+		t.Fatal("overlay peer missing in NetBird should be marked")
+	}
+	if n := byID["stray"]; n == nil || !n.Unplaced {
+		t.Fatal("peer without overlay box should be auto-placed")
+	}
+	if n := byID["lost"]; n == nil || !n.Unplaced {
+		t.Fatal("resource without overlay box should be auto-placed")
+	}
+	if got := m.Networks[0].Resources[0].Node; got != "srv" {
+		t.Fatalf("resource mapped to %q, want srv", got)
+	}
+	if got := m.Networks[0].Routers; len(got) != 1 || got[0] != "gw-a" {
+		t.Fatalf("routers = %v", got)
+	}
+	if r := m.Policies[0].Rules[0]; r.Ports != "22, 8000-8010" || r.Src[0] != "admins" {
+		t.Fatalf("rule = %+v", r)
+	}
+	if rt := m.Routes[0]; !rt.Exit || rt.Peers[0] != "gw-a" || rt.Dist[0] != "admins" {
+		t.Fatalf("route = %+v", rt)
+	}
+	// port 0 + https = 443 -> the more specific endpoint wins over the resource box
+	if tg := m.Services[0].Targets[0]; tg.Node != "web" || tg.Port != 443 || tg.Network != "n1" {
+		t.Fatalf("target = %+v", tg)
+	}
+	if m.Services[0].Auth != "none" {
+		t.Fatalf("auth = %s", m.Services[0].Auth)
+	}
+	for _, r := range m.Zones[0].Records {
+		if r.Node != "srv" {
+			t.Fatalf("record %s resolved to %q, want srv", r.Name, r.Node)
+		}
+	}
+	if len(m.Flows[0].Segs) != 1 {
+		t.Fatalf("flow with unknown hop should keep only valid hops: %v", m.Flows[0].Segs)
+	}
+	var warns []string
+	for _, f := range m.Findings {
+		warns = append(warns, f.Text)
+	}
+	joined := strings.Join(warns, "\n")
+	for _, want := range []string{"ghost", "stray", "nowhere", "access-control group"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("findings miss %q:\n%s", want, joined)
+		}
+	}
+	for _, n := range m.Nodes {
+		if n.W <= 0 || n.H <= 0 {
+			t.Errorf("node %s has no size", n.ID)
+		}
+	}
+	b, _ := json.Marshal(m)
+	if strings.Contains(string(b), ":null") {
+		t.Errorf("model JSON contains null lists")
+	}
+}
+
+func TestBuildWithoutOverlay(t *testing.T) {
+	snap, _ := fixture(t)
+	m := Build(snap, nil)
+	if len(m.Nodes) < 3 || m.Meta.W <= 0 {
+		t.Fatalf("auto layout failed: %d nodes, w=%v", len(m.Nodes), m.Meta.W)
+	}
+}

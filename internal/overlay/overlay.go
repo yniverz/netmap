@@ -1,0 +1,154 @@
+// Package overlay reads the hand-maintained part of the map: where things are, what NetBird
+// doesn't know about, and how the boxes are arranged.
+package overlay
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Overlay is the whole overlay file.
+type Overlay struct {
+	Title string `yaml:"title"`
+	// Internet is the box where exit-node traffic leaves (optional).
+	Internet string     `yaml:"internet"`
+	Map      *Box       `yaml:"map"`
+	Links    [][]string `yaml:"links"`
+	Flows    []Flow     `yaml:"flows"`
+	Services Services   `yaml:"services"`
+}
+
+// Box is one rectangle on the map. With children it is a container that lays them out in a
+// row or column; without children it is a leaf.
+type Box struct {
+	ID    string `yaml:"id"`
+	Label string `yaml:"label"`
+	Sub   string `yaml:"sub"`
+	Note  string `yaml:"note"`
+
+	// Container style: site (dashed outline), host (solid), plain (invisible, layout only).
+	// Leaf kind: device (default), service (small chip), external, subnet, router, proxy.
+	Style string `yaml:"style"`
+	Kind  string `yaml:"kind"`
+	Dir   string `yaml:"dir"` // row | column (default column)
+
+	// Peer makes this box the NetBird peer with that name.
+	Peer string `yaml:"peer"`
+	// Resources lists NetBird network resources (by name or address) this box stands for.
+	Resources []string `yaml:"resources"`
+	// Address: resources with this address (or address/32) are drawn here.
+	Address string `yaml:"address"`
+	// Endpoints: "host:port" or "host" that service targets map to (more specific than the
+	// resource, e.g. one container on a Docker host).
+	Endpoints []string `yaml:"endpoints"`
+
+	W    float64 `yaml:"w"`
+	H    float64 `yaml:"h"`
+	Grow *bool   `yaml:"grow"`
+
+	Children []*Box `yaml:"children"`
+}
+
+// Flow is traffic NetBird doesn't describe (port forwards, tunnels, relays …).
+type Flow struct {
+	Name string     `yaml:"name"`
+	Note string     `yaml:"note"`
+	Hops [][]string `yaml:"hops"` // [from, to, style]; style: mesh | lan | public | tunnel
+}
+
+// Services adds what the NetBird API can't tell about reverse-proxy services.
+type Services struct {
+	// Entry is the public path from the internet to the proxy, e.g. through a VPS.
+	Entry [][]string `yaml:"entry"`
+	// MeshEntry is the box mesh peers connect to when they reach services directly.
+	MeshEntry string `yaml:"mesh_entry"`
+	// Proxy is the box where the NetBird proxy (its embedded peer) lives.
+	Proxy string `yaml:"proxy"`
+	// Hints per domain: extra hops after the target (e.g. a reverse proxy behind the target).
+	Hints map[string]ServiceHint `yaml:"hints"`
+}
+
+type ServiceHint struct {
+	Then []string `yaml:"then"`
+	Note string   `yaml:"note"`
+}
+
+// Load reads and checks an overlay file. A missing file is not an error (empty overlay).
+func Load(path string) (*Overlay, error) {
+	if path == "" {
+		return &Overlay{}, nil
+	}
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return &Overlay{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return Parse(b)
+}
+
+// Parse decodes overlay YAML strictly (unknown keys are errors, so typos surface).
+func Parse(b []byte) (*Overlay, error) {
+	var o Overlay
+	dec := yaml.NewDecoder(strings.NewReader(string(b)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&o); err != nil && err.Error() != "EOF" {
+		return nil, fmt.Errorf("overlay: %w", err)
+	}
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+func (o *Overlay) validate() error {
+	seen := map[string]bool{}
+	var walk func(b *Box, path string) error
+	walk = func(b *Box, path string) error {
+		if b == nil {
+			return fmt.Errorf("overlay: empty box at %s", path)
+		}
+		if b.Dir != "" && b.Dir != "row" && b.Dir != "column" {
+			return fmt.Errorf("overlay: box %s: dir must be row or column", path)
+		}
+		if b.ID != "" {
+			if seen[b.ID] {
+				return fmt.Errorf("overlay: duplicate id %q", b.ID)
+			}
+			seen[b.ID] = true
+		}
+		for i, c := range b.Children {
+			if err := walk(c, fmt.Sprintf("%s/%d", path, i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if o.Map != nil {
+		if err := walk(o.Map, "map"); err != nil {
+			return err
+		}
+	}
+	for i, l := range o.Links {
+		if len(l) != 2 {
+			return fmt.Errorf("overlay: links[%d] needs exactly two ids", i)
+		}
+	}
+	for _, f := range o.Flows {
+		for i, h := range f.Hops {
+			if len(h) < 2 || len(h) > 3 {
+				return fmt.Errorf("overlay: flow %q hop %d needs [from, to] or [from, to, style]", f.Name, i)
+			}
+		}
+	}
+	for i, h := range o.Services.Entry {
+		if len(h) < 2 || len(h) > 3 {
+			return fmt.Errorf("overlay: services.entry[%d] needs [from, to] or [from, to, style]", i)
+		}
+	}
+	return nil
+}

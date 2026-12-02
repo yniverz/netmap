@@ -1,0 +1,34 @@
+# netmap
+
+Live map of a NetBird network: Go server reads the NetBird management API (read-only), merges it with a YAML
+overlay (sites, hosts, placement, non-NetBird flows), lays the boxes out and serves the model + a no-build web UI.
+
+## Rules
+
+1. **No personal data in the repository**: no real names, hostnames, domains, LAN/mesh addresses, peer names or
+   network details. Examples and tests use made-up names, `example.com`, 192.0.2.x / 203.0.113.x / 10.x.
+   Site-specific overlays live outside this repo.
+2. **Read-only against NetBird**: only GET requests.
+3. **No secrets past the decoder**: `internal/netbird/types.go` has no fields for service passwords, PINs,
+   header-auth values or custom target headers – keep it that way; token-like path parts are redacted
+   (`RedactPath`). `TestFetchDropsSecrets` guards this.
+4. Never push, tag or release without the owner's go-ahead.
+5. Keep the UI dependency-free (plain HTML/CSS/JS in `web/static`, embedded); keep Go dependencies minimal
+   (currently only `go.yaml.in/yaml/v3`).
+
+## Layout
+
+- `cmd/netmap`: config from env, HTTP server, `healthcheck` subcommand.
+- `internal/netbird`: API client + minimal types (`Fetch` → `Snapshot`).
+- `internal/overlay`: overlay YAML (strict decoding, validation).
+- `internal/layout`: row/column box layout (measure, then arrange with stretch/grow).
+- `internal/model`: `Build(snapshot, overlay)` → the JSON model the browser draws; problems become `Findings`.
+- `internal/server`: sync loop (API every interval, overlay mtime every 3 s), last snapshot persisted to
+  `$NETMAP_DATA/snapshot.json`, `/api/model`, `POST /api/sync` (needs `X-Netmap: 1`), `X-Netmap-Key` check.
+- `web/static`: `index.html`, `app.css`, `app.js` – path computation for policies/routes/services happens here.
+- `docs/overlay.md` (overlay reference), `docs/roadmap.md` (monitoring plan: checks, probes, storage).
+
+## Checks before committing
+
+`gofmt -l .` empty, `go vet ./...`, `go test -race ./...`, and click through every tab in a browser against a
+real or fixture NetBird (no console errors).

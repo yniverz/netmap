@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>netmap</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1 id="title">netmap</h1>
+  <span class="status" id="status">loading…</span>
+  <button class="ghost" id="syncBtn" title="Read NetBird now">Sync</button>
+  <div class="crumbs" id="crumbs"></div>
+  <div class="toggles">
+    <label><input type="checkbox" id="optAnim" checked> animate</label>
+    <label><input type="checkbox" id="optFocusOnly"> focus paths only</label>
+    <label><input type="checkbox" id="optPhys" checked> underlay</label>
+    <button class="ghost" id="clearAll">Clear all</button>
+  </div>
+</header>
+<main>
+  <aside>
+    <div class="tabs" id="tabs"></div>
+    <div class="tools"><input id="q" placeholder="Filter this list" autocomplete="off"><button class="ghost" id="clearTab">Clear</button></div>
+    <div class="list" id="list"></div>
+    <div class="hint" id="hint"></div>
+  </aside>
+  <div id="stage">
+    <svg id="map" xmlns="http://www.w3.org/2000/svg">
+      <defs id="defs"></defs>
+      <g id="L-cont"></g><g id="L-under"></g><g id="L-nodes"></g><g id="L-rings"></g><g id="L-segs"></g>
+    </svg>
+    <div class="zoom"><button class="ghost" id="zIn" aria-label="Zoom in">+</button><button class="ghost" id="zOut" aria-label="Zoom out">−</button><button class="ghost" id="zFit">Fit</button></div>
+    <div class="legend">
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2"/></svg>mesh</span>
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4"/></svg>LAN / local</span>
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="1 5" stroke-linecap="round"/></svg>public</span>
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="10 3 2 3"/></svg>tunnel</span>
+      <span><svg width="14" height="10"><rect x="1" y="1" width="12" height="8" rx="2" class="lg-peer"/></svg>NetBird peer</span>
+      <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" class="dot-on"/></svg>online</span>
+      <span><svg width="14" height="10"><rect x="1" y="1" width="12" height="8" rx="2" fill="none" class="lg-focus"/></svg>focus</span>
+    </div>
+    <div class="empty" id="empty" hidden></div>
+  </div>
+  <section id="detail"></section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
