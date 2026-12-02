@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/monitor"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
@@ -61,6 +62,28 @@ func main() {
 				log.Error("probe stopped", "err", err)
 				os.Exit(1)
 			}
+			return
+		case "trace", "ping":
+			if len(os.Args) != 3 {
+				fmt.Fprintf(os.Stderr, "usage: netmap %s <host>\n", os.Args[1])
+				os.Exit(2)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if os.Args[1] == "ping" {
+				r := checks.Run(ctx, checks.Spec{ID: "cli", Kind: checks.Ping, Target: os.Args[2]})
+				fmt.Printf("%d/%d answers, min %.1f / median %.1f / max %.1f ms %s\n", r.Received, r.Sent, r.Min, r.Med, r.Max, r.Error)
+				return
+			}
+			rt := checks.RunTrace(ctx, checks.Spec{ID: "cli", Kind: checks.Trace, Target: os.Args[2]})
+			for _, h := range rt.Hops {
+				if h.IP == "" {
+					fmt.Printf("%2d  *\n", h.TTL)
+					continue
+				}
+				fmt.Printf("%2d  %-15s %7.1f ms  %s\n", h.TTL, h.IP, h.RTT, h.Name)
+			}
+			fmt.Printf("reached: %v %s\n", rt.Reached, rt.Error)
 			return
 		case "validate":
 			if len(os.Args) != 3 {

@@ -136,7 +136,8 @@ Each box gets a status dot; the details panel shows the graphs; the *Status* tab
 
 Every pinged target is also **traced every 10 minutes** (ICMP with rising TTL, hop names via reverse DNS). The route
 history keeps only changes; a new route has to be seen twice in a row before it counts (load-balanced paths would
-flap otherwise). Traceroute needs a raw ICMP socket – give the container `cap_add: [NET_RAW]`.
+flap otherwise). On Linux traceroute needs no privileges either (unprivileged ICMP socket + `IP_RECVERR`, like
+`tracepath`); `netmap trace <host>` and `netmap ping <host>` run one measurement from the command line.
 
 **Alerts** – Kuma-style down/up with retries (down after 3 failed checks, up after 2 good ones), latency jumps
 against each check's own normal level (median of the last 24 h: alert above 2× normal and +20 ms for 3 minutes),

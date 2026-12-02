@@ -67,6 +67,9 @@ func reverseName(ctx context.Context, ip string) string {
 	return name
 }
 
+// unprivTrace is the Linux error-queue tracer (trace_linux.go); nil elsewhere.
+var unprivTrace func(ctx context.Context, dst net.IP, maxHops, base int) (map[int]Hop, error)
+
 // RunTrace sends one ICMP echo per TTL (all at once) and collects "time exceeded" answers.
 // Needs a raw ICMP socket (CAP_NET_RAW) on Linux; elsewhere it tries an unprivileged one.
 func RunTrace(ctx context.Context, s Spec) Route {
@@ -82,6 +85,14 @@ func RunTrace(ctx context.Context, s Spec) Route {
 	}
 	raw := true
 	conn, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
+	if err != nil && unprivTrace != nil {
+		base := rand.IntN(0x8000)
+		got, err := unprivTrace(ctx, dst, maxHops, base)
+		if err != nil {
+			rt.Error = err.Error()
+		}
+		return finishRoute(ctx, rt, got, dst, maxHops)
+	}
 	if err != nil {
 		raw = false
 		conn, err = icmp.ListenPacket("udp4", "0.0.0.0")
@@ -171,6 +182,15 @@ func RunTrace(ctx context.Context, s Spec) Route {
 	<-done
 	mu.Lock()
 	defer mu.Unlock()
+	rt = finishRoute(ctx, rt, got, dst, maxHops)
+	if len(rt.Hops) == 0 && rt.Error == "" && !raw {
+		rt.Error = "no answers (unprivileged socket)"
+	}
+	return rt
+}
+
+// finishRoute orders the answers by TTL, cuts at the destination (or the silent tail) and adds names.
+func finishRoute(ctx context.Context, rt Route, got map[int]Hop, dst net.IP, maxHops int) Route {
 	last := maxHops
 	for ttl := 1; ttl <= maxHops; ttl++ {
 		if h, ok := got[ttl]; ok && h.IP == dst.String() {
@@ -178,7 +198,7 @@ func RunTrace(ctx context.Context, s Spec) Route {
 			break
 		}
 	}
-	if !rt.Reached { // cut the silent tail
+	if !rt.Reached {
 		for last > 0 {
 			if _, ok := got[last]; ok {
 				break
@@ -199,11 +219,7 @@ func RunTrace(ctx context.Context, s Spec) Route {
 		}
 	}
 	if len(rt.Hops) == 0 && rt.Error == "" {
-		if raw {
-			rt.Error = "no answers"
-		} else {
-			rt.Error = "no answers (unprivileged socket – give the process CAP_NET_RAW for traceroute)"
-		}
+		rt.Error = "no answers"
 	}
 	return rt
 }
