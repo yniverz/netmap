@@ -10,14 +10,15 @@ import (
 // Settings are the alerting rules, editable in the monitoring view and kept in
 // $NETMAP_DATA/monitor-settings.json.
 type Settings struct {
-	DownAfter      int     `json:"down_after"`      // consecutive failed checks before "down" (Kuma: retries)
-	UpAfter        int     `json:"up_after"`        // consecutive good checks before "up" again
-	LatencyFactor  float64 `json:"latency_factor"`  // alert when the median exceeds normal × factor …
-	LatencyMinMs   float64 `json:"latency_min_ms"`  // … and normal + this many ms (ignores tiny absolute jumps)
-	LatencyMinutes int     `json:"latency_minutes"` // … for this many measurements in a row
-	LossPercent    float64 `json:"loss_percent"`    // alert when the loss over the last 5 measurements is at least this
-	RouteConfirm   int     `json:"route_confirm"`   // a new route must be seen this many times in a row
-	CertDays       int     `json:"cert_days"`       // warn this many days before a certificate expires
+	DownAfter        int     `json:"down_after"`          // consecutive failed checks before "down" (Kuma: retries)
+	UpAfter          int     `json:"up_after"`            // consecutive good checks before "up" again
+	LatencyFactor    float64 `json:"latency_factor"`      // alert when the median exceeds normal × factor …
+	LatencyMinMs     float64 `json:"latency_min_ms"`      // … and normal + this many ms (ignores tiny absolute jumps)
+	LatencyMinMsHTTP float64 `json:"latency_min_ms_http"` // the same margin for HTTPS checks
+	LatencyMinutes   int     `json:"latency_minutes"`     // … for this many measurements in a row
+	LossPercent      float64 `json:"loss_percent"`        // alert when the loss over the last 5 measurements is at least this
+	RouteConfirm     int     `json:"route_confirm"`       // a new route must be seen this many times in a row
+	CertDays         int     `json:"cert_days"`           // warn this many days before a certificate expires
 	// Notify says which event kinds are sent to Telegram.
 	Notify map[string]bool           `json:"notify"`
 	Checks map[string]*CheckSettings `json:"checks"`
@@ -46,7 +47,7 @@ const (
 )
 
 func defaultSettings() *Settings {
-	return &Settings{DownAfter: 3, UpAfter: 2, LatencyFactor: 2, LatencyMinMs: 20, LatencyMinutes: 3, LossPercent: 20,
+	return &Settings{DownAfter: 3, UpAfter: 2, LatencyFactor: 2, LatencyMinMs: 20, LatencyMinMsHTTP: 100, LatencyMinutes: 3, LossPercent: 20,
 		RouteConfirm: 2, CertDays: 14,
 		Notify: map[string]bool{EvDown: true, EvUp: true, EvLatency: true, EvLatencyOK: false, EvLoss: true, EvLossOK: false,
 			EvRoute: true, EvCert: true, EvOffline: false, EvOnline: false},
@@ -70,6 +71,10 @@ func (s *Settings) sanitize() {
 	clampI(&s.UpAfter, 1, 60, d.UpAfter)
 	clampF(&s.LatencyFactor, 1.1, 50, d.LatencyFactor)
 	clampF(&s.LatencyMinMs, 0, 10000, d.LatencyMinMs)
+	if s.LatencyMinMsHTTP == 0 { // settings files from before 0.4.3
+		s.LatencyMinMsHTTP = d.LatencyMinMsHTTP
+	}
+	clampF(&s.LatencyMinMsHTTP, 0, 10000, d.LatencyMinMsHTTP)
 	clampI(&s.LatencyMinutes, 1, 60, d.LatencyMinutes)
 	clampF(&s.LossPercent, 1, 100, d.LossPercent)
 	clampI(&s.RouteConfirm, 1, 20, d.RouteConfirm)

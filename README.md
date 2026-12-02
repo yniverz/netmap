@@ -140,9 +140,10 @@ flap otherwise). On Linux traceroute needs no privileges either (unprivileged IC
 `tracepath`); `netmap trace <host>` and `netmap ping <host>` run one measurement from the command line.
 
 **Alerts** – Kuma-style down/up with retries (down after 3 failed checks, up after 2 good ones), latency jumps
-against each check's own normal level (median of the last 24 h: alert above 2× normal and +20 ms for 3 minutes),
+against each check's own normal level (median of the last 24 h, once a check has 3 h of history: alert above
+2× normal and +20 ms – +100 ms for HTTPS checks – for 3 minutes),
 packet loss (≥ 20 % over 5 measurements), confirmed route changes, certificates expiring within 14 days, NetBird
-peers going offline. Every alert is kept in an event log; each kind can be sent to **Telegram**, several events are
+peers going offline (an offline peer is not reported as down). Every alert is kept in an event log; each kind can be sent to **Telegram**, several events are
 bundled into one message. All thresholds, the kinds to send and per-check overrides (mute for a while, never/always
 notify, own latency threshold) are set in the monitoring view.
 

@@ -244,8 +244,9 @@ async function renderSettings() {
   $('#v-settings').innerHTML = `<h3>Alert rules</h3><div class="card"><div class="sform">
     ${num('down_after', 'Down after', 'failed checks in a row (one check per minute)')}
     ${num('up_after', 'Up again after', 'good checks in a row')}
-    ${num('latency_factor', 'Latency alert at', '× the normal latency (median of the last 24 h) …', 0.1)}
+    ${num('latency_factor', 'Latency alert at', '× the normal latency (median of the last 24 h, needs 3 h of history) …', 0.1)}
     ${num('latency_min_ms', '… and at least', 'ms above normal (ignores tiny absolute jumps)')}
+    ${num('latency_min_ms_http', '… for HTTPS checks', 'ms above normal (web requests vary much more than pings)')}
     ${num('latency_minutes', '… for', 'measurements in a row')}
     ${num('loss_percent', 'Packet loss alert at', '% average over the last 5 measurements')}
     ${num('route_confirm', 'Route change after', 'traceroutes in a row showing the new route (every 10 min)')}
@@ -284,7 +285,7 @@ document.addEventListener('click', async e => {
     SET = await send('PUT', 'monitor/settings', SET); $('#cs-msg').textContent = 'saved'; return;
   }
   if (e.target.id === 's-save') {
-    ['down_after', 'up_after', 'latency_factor', 'latency_min_ms', 'latency_minutes', 'loss_percent', 'route_confirm', 'cert_days'].forEach(k => SET[k] = parseFloat($('#s-' + k).value));
+    ['down_after', 'up_after', 'latency_factor', 'latency_min_ms', 'latency_min_ms_http', 'latency_minutes', 'loss_percent', 'route_confirm', 'cert_days'].forEach(k => SET[k] = parseFloat($('#s-' + k).value));
     document.querySelectorAll('[data-notify]').forEach(cb => SET.notify[cb.dataset.notify] = cb.checked);
     try { SET = await send('PUT', 'monitor/settings', SET); $('#s-msg').textContent = 'saved'; renderSettings(); } catch (err) { $('#s-msg').textContent = err.message; }
     return;

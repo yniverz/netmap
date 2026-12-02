@@ -232,6 +232,9 @@ func fmtDur(d time.Duration) string {
 	return fmt.Sprintf("%.1f days", d.Hours()/24)
 }
 
+// baselineMinSpan is how much history a check needs before latency alerts start.
+const baselineMinSpan = 3 * time.Hour
+
 // baselineFor is the normal latency: median of the 5-min medians of the last 24 h, without the
 // last 15 minutes (so an ongoing jump doesn't raise its own bar). Refreshed every 10 minutes.
 func (m *Monitor) baselineFor(k key, a *alertState) float64 {
@@ -248,12 +251,18 @@ func (m *Monitor) baselineFor(k key, a *alertState) float64 {
 		return a.baseline
 	}
 	var meds []float64
+	var first, last time.Time
 	for _, p := range pts {
 		if p.NOK > 0 {
 			meds = append(meds, p.Med)
+			if first.IsZero() {
+				first = p.Time
+			}
+			last = p.Time
 		}
 	}
-	if len(meds) >= 10 {
+	// only judge against a normal level that covers a few hours (a fresh check would alert on noise)
+	if len(meds) >= 10 && last.Sub(first) >= baselineMinSpan {
 		a.baseline = median(meds)
 	}
 	a.baselineAt = now
@@ -308,8 +317,15 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 	}
 	// latency jump against the check's own normal level
 	a.recent = push(a.recent, r.Med, 5)
-	if base := m.baselineFor(k, a); base > 0 {
+	base := m.baselineFor(k, a)
+	if base <= 0 {
+		a.LatHigh, a.latCount = false, 0 // no normal level (yet): nothing to compare against
+	}
+	if base > 0 {
 		minMs := s.LatencyMinMs
+		if c.Kind == checks.HTTP {
+			minMs = s.LatencyMinMsHTTP // a web request's time swings far more than a ping
+		}
 		if cs := s.Checks[c.ID]; cs != nil && cs.LatencyMinMs > 0 {
 			minMs = cs.LatencyMinMs
 		}

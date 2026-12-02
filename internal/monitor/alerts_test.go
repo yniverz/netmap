@@ -195,3 +195,39 @@ func TestOfflinePeerNoAlerts(t *testing.T) {
 		t.Errorf("state %s alerts %v", st.Checks[0].State, st.Checks[0].Alerts)
 	}
 }
+
+// latencyCase feeds hours of 10 ms history and then four results at med ms.
+func latencyCase(t *testing.T, kind string, hours int, med float64) string {
+	m, _ := newTest(t)
+	id := kind + ":x"
+	m.mu.Lock()
+	m.checks[id] = &Check{Spec: checks.Spec{ID: id, Kind: kind, Target: "203.0.113.9", Interval: 60}, Name: "x"}
+	s := m.seriesFor(key{id, Server})
+	m.mu.Unlock()
+	now := time.Now()
+	for i := 20; i < hours*60; i += 5 {
+		s.Add(tsdb.Sample{Time: now.Add(-time.Duration(i) * time.Minute), OK: true, Min: 9, Med: 10, Max: 12})
+	}
+	for i := 0; i < 4; i++ {
+		m.record(checks.Result{Check: id, Runner: Server, Time: now, Sent: 1, Received: 1, Min: med, Med: med, Max: med})
+	}
+	return kinds(m)
+}
+
+func TestLatencyNeedsHistory(t *testing.T) {
+	if k := latencyCase(t, checks.Ping, 1, 80); k != "" {
+		t.Errorf("1 h of history must not alert yet, got %q", k)
+	}
+	if k := latencyCase(t, checks.Ping, 5, 80); k != "latency" {
+		t.Errorf("5 h of history: expected latency, got %q", k)
+	}
+}
+
+func TestLatencyHTTPMargin(t *testing.T) {
+	if k := latencyCase(t, checks.HTTP, 5, 80); k != "" {
+		t.Errorf("HTTPS +70 ms is within the 100 ms margin, got %q", k)
+	}
+	if k := latencyCase(t, checks.HTTP, 5, 150); k != "latency" {
+		t.Errorf("HTTPS +140 ms: expected latency, got %q", k)
+	}
+}
