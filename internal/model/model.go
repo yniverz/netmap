@@ -434,7 +434,7 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 	// for a resource (e.g. a hypervisor that is itself a NetBird resource).
 	isNode := x.Peer != "" || x.Kind != "" || !hasKids ||
 		(x.Style == "" && (len(x.Resources) > 0 || x.Address != "" || len(x.Endpoints) > 0))
-	it := &layout.Item{Dir: x.Dir, NoGrow: x.Grow != nil && !*x.Grow, MinW: x.W, MinH: x.H}
+	it := &layout.Item{Dir: x.Dir, NoGrow: x.Grow != nil && !*x.Grow, MinW: x.W, MinH: x.H, Gap: x.Gap}
 	if it.Dir == "" {
 		it.Dir = "column"
 	}

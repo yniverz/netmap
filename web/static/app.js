@@ -106,7 +106,7 @@ function serviceSegs(S, item, svc, F) {
 }
 function policiesOfNode(id) {
   const out = [], inn = [];
-  D.policies.forEach(p => p.rules.forEach(r => {
+  D.policies.forEach(p => p.enabled && p.rules.forEach(r => {
     if (ruleSources(r).includes(id) && !out.includes(p)) out.push(p);
     if (targetNodesOfRule(r).includes(id) && !inn.includes(p)) inn.push(p);
   }));
@@ -208,11 +208,7 @@ function renderStatic() {
     g.addEventListener('click', e => { e.stopPropagation(); showDetail({ type: 'node', id: c.id }); });
     contEls[c.id] = { g, r };
   });
-  (D.links || []).forEach(([a, b]) => {
-    const A = anchorBox(a), B = anchorBox(b); if (!A || !B) return;
-    const [ax, ay] = edgePoint(A, B.x + B.w / 2, B.y + B.h / 2), [bx, by] = edgePoint(B, A.x + A.w / 2, A.y + A.h / 2);
-    el('line', { x1: ax, y1: ay, x2: bx, y2: by, stroke: 'var(--line)', 'stroke-width': 1.1 }, LU);
-  });
+  drawUnderlay(LU);
   D.nodes.forEach(n => {
     const g = el('g', { class: 'node', 'data-id': n.id }, LN);
     const isPeer = n.kind === 'peer' || n.kind === 'proxy';
@@ -237,6 +233,62 @@ function renderStatic() {
     g.addEventListener('click', e => { e.stopPropagation(); showDetail({ type: 'node', id: n.id }); });
     g.addEventListener('dblclick', e => { e.stopPropagation(); if (n.kind === 'peer' && !n.missing) { state.tab = 'peers'; if (!state.sel.peers.includes(n.id)) toggle('peers', n.id); state.detail = null; update(); } });
     nodeEls[n.id] = { g, r, fill, stroke };
+  });
+}
+
+// Underlay: a box with 3+ links is a hub; its links become one horizontal bus in the free band
+// between the hub's row and the boxes below it, with vertical drops (like a network diagram).
+function outerBox(id) {
+  let p = id, last = id, n = 0;
+  while (p && n++ < 50) { const c = conts[p]; if (c && c.kind !== 'plain') last = p; p = parentOf(p); }
+  return bbox(last);
+}
+// A drop into a box passes the title lines of the containers around it: move it right of their
+// titles (and left of their right-hand sub text) when the box is wide enough.
+function avoidTitles(id, b, x) {
+  let p = parentOf(id), n = 0;
+  while (p && n++ < 50) {
+    const ce = contEls[p];
+    if (ce) ce.g.querySelectorAll('text').forEach(t => {
+      const tb = t.getBBox();
+      if (x >= tb.x - 6 && x <= tb.x + tb.width + 6) {
+        const right = tb.x + tb.width + 10, left = tb.x - 10;
+        if (right <= b.x + b.w - 8) x = right; else if (left >= b.x + 8) x = left;
+      }
+    });
+    p = parentOf(p);
+  }
+  return x;
+}
+function drawUnderlay(LU) {
+  const links = D.links || [], used = new Set(), cnt = {};
+  const line = (x1, y1, x2, y2) => el('line', { x1, y1, x2, y2, stroke: 'var(--line)', 'stroke-width': 1.1 }, LU);
+  links.forEach(([a, b]) => { cnt[a] = (cnt[a] || 0) + 1; cnt[b] = (cnt[b] || 0) + 1; });
+  Object.keys(cnt).filter(k => cnt[k] >= 3).sort((a, b) => cnt[b] - cnt[a]).forEach(hub => {
+    const idx = links.map((l, i) => i).filter(i => !used.has(i) && links[i].includes(hub));
+    if (idx.length < 3) return;
+    const ends = [hub, ...idx.map(i => links[i][0] === hub ? links[i][1] : links[i][0])].filter(bbox);
+    const H = outerBox(hub); if (!H) return;
+    const upper = [], lower = [];
+    ends.forEach(e => { const o = outerBox(e); (o.y < H.y + H.h ? upper : lower).push(e); });
+    const upBottom = Math.max(...upper.map(e => { const o = outerBox(e); return o.y + o.h; }));
+    const lowTop = lower.length ? Math.min(...lower.map(e => outerBox(e).y)) : upBottom + 16;
+    if (lowTop - upBottom < 4) return; // no free band: fall back to straight lines
+    const busY = (upBottom + lowTop) / 2, xs = [];
+    ends.forEach(e => {
+      const b = bbox(e); let x = b.x + b.w / 2;
+      if (!upper.includes(e)) x = avoidTitles(e, b, x);
+      xs.push(x);
+      if (upper.includes(e)) line(x, b.y + b.h, x, busY); else line(x, busY, x, b.y);
+    });
+    line(Math.min(...xs), busY, Math.max(...xs), busY);
+    idx.forEach(i => used.add(i));
+  });
+  links.forEach(([a, b], i) => {
+    if (used.has(i)) return;
+    const A = anchorBox(a), B = anchorBox(b); if (!A || !B) return;
+    const [ax, ay] = edgePoint(A, B.x + B.w / 2, B.y + B.h / 2), [bx, by] = edgePoint(B, A.x + A.w / 2, A.y + A.h / 2);
+    line(ax, ay, bx, by);
   });
 }
 

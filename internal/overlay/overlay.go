@@ -48,6 +48,8 @@ type Box struct {
 	W    float64 `yaml:"w"`
 	H    float64 `yaml:"h"`
 	Grow *bool   `yaml:"grow"`
+	// Gap is the space between this box's children in pixels (default 10).
+	Gap float64 `yaml:"gap"`
 
 	Children []*Box `yaml:"children"`
 }

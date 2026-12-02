@@ -17,7 +17,7 @@ file never blanks the map: netmap keeps the last good version and shows the erro
 title: my network          # page title
 internet: internet         # id of the box where exit-node traffic leaves (optional)
 map: <box>                 # the layout tree
-links: [[a, b], …]         # underlay lines
+links: [[a, b], …]         # underlay lines (a box with 3+ links becomes a bus, see below)
 services: {…}              # reverse-proxy paths
 flows: [ … ]               # traffic NetBird doesn't describe
 ```
@@ -38,6 +38,7 @@ flows: [ … ]               # traffic NetBird doesn't describe
 | `endpoints` | `"host:port"` or `"host"` – reverse-proxy targets **and policy ports** that land here. More specific than `address`, so one container on a Docker host can get its own chip: a policy "UDP 10000 to 10.0.0.5" then points at the box with endpoint `10.0.0.5:10000` instead of the whole host. Port 0 in NetBird means the protocol default (443/80). Rules without ports ("all") keep pointing at the host. |
 | `w`, `h` | Minimum size in pixels. |
 | `grow` | `false` stops the box from taking spare width in a row. |
+| `gap` | Space between the children in pixels (default 10) – e.g. room between rows for underlay lines. |
 
 Layout rules: children of a column are stretched to its width; containers in a row are stretched to the row's
 height, leaves keep theirs; spare width in a row is shared by the children that may grow.
@@ -85,3 +86,10 @@ flows:
 ```
 
 Hop styles: `mesh` (solid, animated), `lan` (dashed), `public` (dotted), `tunnel` (dash-dot).
+
+## Links (underlay)
+
+`links` are physical / WAN lines, shown with *underlay*. A box that has three or more links (typically the
+internet) is drawn as a **bus**: one horizontal line in the free band below its row, with vertical drops to every
+linked box – the classic network-diagram look. Give that band some room with `gap` on the container holding the
+rows. Other links are drawn straight.

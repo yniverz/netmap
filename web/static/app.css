@@ -50,6 +50,7 @@ aside{border-right:1px solid var(--border);background:var(--panel);display:flex;
 .lg-focus{stroke:var(--accent);stroke-dasharray:3 2}
 .dot-on{fill:var(--on)}
 .zoom{position:absolute;right:12px;top:10px;display:flex;gap:4px}
+.empty[hidden]{display:none}
 .empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);padding:24px;text-align:center}
 #detail{border-left:1px solid var(--border);background:var(--panel);overflow:auto;padding:14px 16px}
 #detail h2{font-size:15px;margin:0 0 2px;word-break:break-word}

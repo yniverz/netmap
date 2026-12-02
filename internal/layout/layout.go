@@ -14,6 +14,7 @@ type Item struct {
 	MinW     float64
 	MinH     float64
 	NoGrow   bool
+	Gap      float64 // space between children; 0 = default
 	Children []*Item
 
 	// results
@@ -32,6 +33,13 @@ func (it *Item) padding() float64 {
 		return 0
 	}
 	return Pad
+}
+
+func (it *Item) gap() float64 {
+	if it.Gap > 0 {
+		return it.Gap
+	}
+	return Gap
 }
 
 func (it *Item) title() float64 {
@@ -55,7 +63,7 @@ func measure(it *Item) {
 	for i, c := range it.Children {
 		measure(c)
 		if i > 0 {
-			sum += Gap
+			sum += it.gap()
 		}
 		if it.Dir == "row" {
 			sum += c.mw
@@ -86,7 +94,7 @@ func arrange(it *Item, x, y, w, h float64) {
 		for i, c := range it.Children {
 			used += c.mw
 			if i > 0 {
-				used += Gap
+				used += it.gap()
 			}
 			if !c.NoGrow {
 				growers++
@@ -104,14 +112,14 @@ func arrange(it *Item, x, y, w, h float64) {
 				ch = c.mh // leaves keep their height, containers stretch
 			}
 			arrange(c, cx, iy, cw, ch)
-			cx += cw + Gap
+			cx += cw + it.gap()
 		}
 		return
 	}
 	cy := iy
 	for _, c := range it.Children {
 		arrange(c, ix, cy, iw, c.mh)
-		cy += c.mh + Gap
+		cy += c.mh + it.gap()
 	}
 }
 
