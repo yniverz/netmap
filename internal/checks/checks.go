@@ -125,10 +125,30 @@ func resolve4(ctx context.Context, host string) (net.IP, error) {
 }
 
 // ping sends n echo requests 200 ms apart and collects the replies (1 s timeout after the last).
+// kernelPing is the Linux pinger with kernel receive timestamps (ping_linux.go); nil elsewhere.
+var kernelPing func(ctx context.Context, dst net.IP, n int) ([]time.Duration, error)
+
+var errNoKernelPing = errors.New("no timestamped ICMP socket")
+
+func finishPing(rtts []time.Duration, lastErr error) ([]time.Duration, error) {
+	if len(rtts) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	if len(rtts) == 0 {
+		return nil, errors.New("no reply")
+	}
+	return rtts, nil
+}
+
 func ping(ctx context.Context, host string, n int) ([]time.Duration, error) {
 	dst, err := resolve4(ctx, host)
 	if err != nil {
 		return nil, err
+	}
+	if kernelPing != nil {
+		if rtts, err := kernelPing(ctx, dst, n); !errors.Is(err, errNoKernelPing) {
+			return rtts, err
+		}
 	}
 	conn, err := icmp.ListenPacket("udp4", "0.0.0.0") // unprivileged ICMP socket
 	var addr net.Addr = &net.UDPAddr{IP: dst}
@@ -203,13 +223,7 @@ func ping(ctx context.Context, host string, n int) ([]time.Duration, error) {
 	}
 	conn.SetReadDeadline(time.Now().Add(time.Second))
 	<-done
-	if len(rtts) == 0 && lastErr != nil {
-		return nil, lastErr
-	}
-	if len(rtts) == 0 {
-		return nil, errors.New("no reply")
-	}
-	return rtts, nil
+	return finishPing(rtts, lastErr)
 }
 
 func tcp(ctx context.Context, host string, port, n int) ([]time.Duration, error) {

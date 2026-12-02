@@ -118,16 +118,16 @@ function renderChecks() {
     if (!sub.has(g2)) sub.set(g2, []);
     sub.get(g2).push(c);
   });
-  const worst = list => list.reduce((w, c) => rank[c.state] > rank[w] ? c.state : w, 'unknown');
   const summary = list => {
     const n = {}; list.forEach(c => n[c.state] = (n[c.state] || 0) + 1);
     return ['down', 'degraded', 'up', 'offline', 'unknown'].filter(x => n[x]).map(x => `<span class="gs ${x}"><span class="dot ${x}"></span>${n[x]}</span>`).join('');
   };
   const isOpen = (key, list) => key in st.open ? st.open[key] : !!(q || st.states.size || list.some(c => keyOf(c) === st.sel || c.state === 'down' || c.state === 'degraded'));
-  const tail = g => g === 'Web services' || g === 'Internet' || g === 'Other';
-  const order = (a, b) => st.sort === 'state' ? rank[worst(b[1])] - rank[worst(a[1])] || tail(a[0]) - tail(b[0]) || a[0].localeCompare(b[0]) : tail(a[0]) - tail(b[0]) || a[0].localeCompare(b[0]);
+  // folders follow the chosen sort: a folder ranks like its best-ranked check (the rows are already
+  // sorted, so that is its first one); "name" sorts the folders by their own name
+  const order = (a, b) => (st.sort === 'name' ? 0 : sorts[st.sort](a[1][0], b[1][0])) || a[0].localeCompare(b[0]);
   let h = '';
-  [...tree].map(([g1, sub]) => [g1, [...sub.values()].flat(), sub]).sort(order).forEach(([g1, all, sub]) => {
+  [...tree].map(([g1, sub]) => [g1, [...sub.values()].flat().sort(sorts[st.sort]), sub]).sort(order).forEach(([g1, all, sub]) => {
     const k1 = g1, o1 = isOpen(k1, all);
     h += `<div class="ghead l1 ${o1 ? 'open' : ''}" data-g="${esc(k1)}"><span class="caret">▸</span><span class="gn">${esc(g1)}</span><span class="gc">${summary(all)}</span></div>`;
     if (!o1) return;

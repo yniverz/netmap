@@ -37,10 +37,10 @@ table.t tr.click:hover td{background:var(--chip)}
 .crows{overflow:auto;flex:1}
 .crow{display:grid;grid-template-columns:10px minmax(0,1fr) 110px;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border);cursor:pointer;border-left:3px solid transparent}
 .crow:hover{background:var(--chip)}
-.ghead{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--border);cursor:pointer;user-select:none;font-size:13px;font-weight:600;background:var(--bg)}
-.ghead.l2{padding-left:24px;font-weight:500;font-size:12px;color:var(--muted);background:transparent}
+.ghead{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--border);cursor:pointer;user-select:none;font-size:13px;font-weight:600;background:var(--bg)}
+.ghead.l2{padding-left:10px;font-weight:500;font-size:12px;color:var(--muted);background:transparent}
 .ghead:hover{background:var(--chip)}
-.ghead .caret{display:inline-block;width:10px;color:var(--faint);transition:transform .1s}
+.ghead .caret{display:inline-block;width:10px;text-align:center;flex:none;color:var(--faint);transition:transform .1s}
 .ghead.open .caret{transform:rotate(90deg)}
 .ghead .gn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ghead .gc{display:flex;gap:8px;font-size:11px;font-weight:400;color:var(--muted)}
