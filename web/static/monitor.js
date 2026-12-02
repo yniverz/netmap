@@ -120,9 +120,12 @@ function renderChecks() {
   const q = st.q.toLowerCase();
   let rows = OV.checks.filter(c => (!q || (c.name + ' ' + c.target).toLowerCase().includes(q)) && (!st.group || groupOf(c.id) === st.group) && (!st.states.size || st.states.has(c.state)));
   const rank = { down: 4, degraded: 3, up: 2, offline: 1, unknown: 0 };
-  const lat = c => c.last?.received ? c.last.med : 1e9, loss = c => c.last ? c.last.loss : 0;
+  // latency sorts: checks without an answer have no latency and always go last
+  const lat = c => c.last?.received ? c.last.med : null, loss = c => c.last ? c.last.loss : 0;
+  const byLat = dir => (a, b) => { const x = lat(a), y = lat(b); return x == null ? (y == null ? 0 : 1) : y == null ? -1 : dir * (x - y); };
   const sorts = { state: (a, b) => rank[b.state] - rank[a.state] || a.name.localeCompare(b.name), name: (a, b) => a.name.localeCompare(b.name),
-    lat: (a, b) => lat(b) - lat(a), loss: (a, b) => loss(b) - loss(a), avail: (a, b) => (a.avail?.['1d'] ?? 2) - (b.avail?.['1d'] ?? 2) };
+    lat: byLat(1), latdesc: byLat(-1), loss: (a, b) => loss(b) - loss(a), avail: (a, b) => (a.avail?.['1d'] ?? 2) - (b.avail?.['1d'] ?? 2) };
+  if (!sorts[st.sort]) st.sort = 'state';
   rows.sort(sorts[st.sort]);
   const crow = c => {
     const k = keyOf(c);
@@ -152,12 +155,16 @@ function renderChecks() {
     const k1 = g1, o1 = isOpen(k1, all);
     h += `<div class="ghead l1 ${o1 ? 'open' : ''}" data-g="${esc(k1)}"><span class="caret">▸</span><span class="gn">${esc(g1)}</span><span class="gc">${summary(all)}</span></div>`;
     if (!o1) return;
-    const subs = [...sub].sort((a, b) => (b[0] === '') - (a[0] === '') || order(a, b));
-    subs.forEach(([g2, list]) => {
-      if (!g2 || subs.length === 1 && list.length < 4) { h += list.map(crow).join(''); return; }
-      const k2 = g1 + '›' + g2, o2 = isOpen(k2, list);
-      h += `<div class="ghead l2 ${o2 ? 'open' : ''}" data-g="${esc(k2)}"><span class="caret">▸</span><span class="gn">${esc(g2)}</span><span class="gc">${summary(list)}</span></div>`;
-      if (o2) h += `<div class="gbody">${list.map(crow).join('')}</div>`;
+    // single checks and sub-folders are sorted together (a sub-folder ranks like its first check)
+    const subs = [...sub], flatten = subs.length === 1 && subs[0][1].length < 4;
+    const entries = [];
+    subs.forEach(([g2, list]) => { if (!g2 || flatten) list.forEach(c => entries.push({ c, name: c.name })); else entries.push({ g2, list, c: list[0], name: g2 }); });
+    entries.sort((a, b) => (st.sort === 'name' ? 0 : sorts[st.sort](a.c, b.c)) || a.name.localeCompare(b.name));
+    entries.forEach(e => {
+      if (!e.g2) { h += crow(e.c); return; }
+      const k2 = g1 + '›' + e.g2, o2 = isOpen(k2, e.list);
+      h += `<div class="ghead l2 ${o2 ? 'open' : ''}" data-g="${esc(k2)}"><span class="caret">▸</span><span class="gn">${esc(e.g2)}</span><span class="gc">${summary(e.list)}</span></div>`;
+      if (o2) h += `<div class="gbody">${e.list.map(crow).join('')}</div>`;
     });
   });
   $('#crows').innerHTML = h;
