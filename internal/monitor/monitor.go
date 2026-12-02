@@ -443,8 +443,8 @@ func state(c *Check, r *checks.Result, a *alertState, now time.Time) string {
 	return Up
 }
 
-func alertList(a *alertState, now time.Time) []string {
-	if a == nil {
+func alertList(c *Check, a *alertState, now time.Time) []string {
+	if a == nil || (c.peer && !c.online) {
 		return nil
 	}
 	var out []string
@@ -502,7 +502,7 @@ func (m *Monitor) Status() Status {
 			}
 			a := m.alerts[key{c.ID, by}]
 			cs.State = state(c, cs.Last, a, now)
-			cs.Alerts = alertList(a, now)
+			cs.Alerts = alertList(c, a, now)
 			if a != nil {
 				if a.Down {
 					cs.Since = a.DownSince

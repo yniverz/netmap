@@ -53,7 +53,7 @@ function render(refresh) {
 
 // ---------- overview ----------
 function renderOverview() {
-  const c = OV.counts || {}, problems = OV.checks.filter(x => (x.alerts || []).length || x.state === 'down');
+  const c = OV.counts || {}, problems = OV.checks.filter(x => x.state !== 'offline' && ((x.alerts || []).length || x.state === 'down'));
   const n = OV.notify || {};
   let h = '<div class="tiles">' + ['down', 'degraded', 'up', 'offline', 'unknown'].map(s =>
     `<div class="tile ${s}" data-state="${s}"><div class="v">${c[s] || 0}</div><div class="l">${s}</div></div>`).join('') +

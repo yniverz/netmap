@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -177,5 +178,20 @@ func TestTelegramSendHidesToken(t *testing.T) {
 	err := bad.Send(context.Background(), "hi")
 	if err == nil || strings.Contains(err.Error(), "bad-secret") {
 		t.Errorf("error must not contain the token: %v", err)
+	}
+}
+
+func TestOfflinePeerNoAlerts(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir(), LocalNets: []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10")}})
+	m.Derive(&model.Model{Nodes: []*model.Node{{ID: "lap", Kind: "peer", Label: "laptop", IP: "100.64.0.9", Connected: false}}}, nil)
+	for i := 0; i < 5; i++ {
+		m.record(checks.Result{Check: "peer:lap", Runner: Server, Time: time.Now(), Sent: 5, Loss: 1})
+	}
+	if k := kinds(m); k != "" {
+		t.Fatalf("an offline peer must not raise events: %s", k)
+	}
+	st := m.Status()
+	if st.Checks[0].State != Offline || len(st.Checks[0].Alerts) != 0 {
+		t.Errorf("state %s alerts %v", st.Checks[0].State, st.Checks[0].Alerts)
 	}
 }

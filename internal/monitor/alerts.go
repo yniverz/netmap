@@ -269,6 +269,13 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		m.alerts[k] = a
 	}
 	s := m.settings
+	if c.peer && !c.online {
+		// NetBird says the peer is away (a laptop on the road): not an outage. Forget the counters
+		// so it doesn't come back as "down" or "up"; the offline/online events cover it.
+		a.Fails, a.OKs, a.Down, a.LatHigh, a.LossHigh = 0, 0, false, false, false
+		a.recent, a.recentLoss, a.latCount = nil, nil, 0
+		return
+	}
 	ev := func(kind string, problem bool, msg string) {
 		m.appendEvent(Event{Check: c.ID, By: r.Runner, Name: c.Name, Kind: kind, Problem: problem, Message: msg})
 		m.stateDirty = true

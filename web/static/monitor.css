@@ -5,7 +5,7 @@ body.mon{overflow:hidden}
 .mtabs a{padding:4px 10px;border-radius:6px;color:var(--muted);text-decoration:none;font-size:13px;border:1px solid transparent}
 .mtabs a.on{color:var(--accent);background:var(--accent-bg);border-color:var(--accent)}
 .btnlink{text-decoration:none;display:inline-block}
-.mmain{height:calc(100% - 53px);overflow:hidden}
+.mmain{display:block;height:calc(100% - 53px);overflow:hidden} /* app.css makes <main> a 3-column grid for the map */
 .view{display:none;height:100%;overflow:auto;padding:16px 20px}
 .view.on{display:block}
 .view.split.on{display:grid;grid-template-columns:minmax(320px,440px) minmax(0,1fr);padding:0}
