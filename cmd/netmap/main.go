@@ -16,6 +16,7 @@ import (
 
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/proxmox"
 	"github.com/yniverz/netmap/internal/server"
 	"github.com/yniverz/netmap/web"
 )
@@ -103,12 +104,32 @@ func run(log *slog.Logger) error {
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return err
 	}
+	var pve *proxmox.Client
+	pveCfg, err := secret("NETMAP_PROXMOX")
+	if err != nil {
+		return err
+	}
+	if pveCfg != "" {
+		sources, err := proxmox.Parse(pveCfg)
+		if err != nil {
+			return err
+		}
+		if pve, err = proxmox.New(sources, env("NETMAP_PROXMOX_PROXY", "")); err != nil {
+			return err
+		}
+		names := make([]string, len(sources))
+		for i, s := range sources {
+			names[i] = s.Name
+		}
+		log.Info("Proxmox sources", "clusters", strings.Join(names, ", "))
+	}
 	webFS, err := fs.Sub(web.Files, "static")
 	if err != nil {
 		return err
 	}
 	srv := server.New(server.Config{
 		NetBird:       nb,
+		Proxmox:       pve,
 		OverlayPath:   env("NETMAP_OVERLAY", data+"/overlay.yaml"),
 		OverlayInline: os.Getenv("NETMAP_OVERLAY_YAML"),
 		DataDir:       data,

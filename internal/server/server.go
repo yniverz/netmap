@@ -17,10 +17,12 @@ import (
 	"github.com/yniverz/netmap/internal/model"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/proxmox"
 )
 
 type Config struct {
 	NetBird     *netbird.Client
+	Proxmox     *proxmox.Client // optional
 	OverlayPath string
 	// OverlayInline, when set, is the overlay itself (from NETMAP_OVERLAY_YAML) and wins over OverlayPath.
 	OverlayInline string
@@ -47,6 +49,7 @@ type Server struct {
 
 	mu    sync.RWMutex
 	snap  *netbird.Snapshot
+	pve   []proxmox.Cluster
 	ov    *overlay.Overlay
 	ovMod time.Time
 	// inline overlay parsed once (it can only change with a restart)
@@ -87,6 +90,9 @@ func (s *Server) loadPersisted() {
 		return
 	}
 	var snap netbird.Snapshot
+	if pb, err := os.ReadFile(filepath.Join(s.cfg.DataDir, "proxmox.json")); err == nil {
+		_ = json.Unmarshal(pb, &s.pve)
+	}
 	if json.Unmarshal(b, &snap) == nil {
 		s.snap = &snap
 		s.status.Stale = true
@@ -100,7 +106,12 @@ func (s *Server) persist(snap *netbird.Snapshot) {
 	if p == "" {
 		return
 	}
-	b, err := json.Marshal(snap)
+	writeJSON(p, snap)
+	writeJSON(filepath.Join(s.cfg.DataDir, "proxmox.json"), s.pve)
+}
+
+func writeJSON(p string, v any) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return
 	}
@@ -155,7 +166,7 @@ func (s *Server) rebuild() {
 	if s.snap == nil {
 		return
 	}
-	m := model.Build(s.snap, s.ov)
+	m := model.Build(s.snap, s.ov, s.pve)
 	if s.status.OverlayError != "" {
 		m.Findings = append([]model.Finding{{Level: "warn", Text: "Overlay file has an error, showing the last good version: " + s.status.OverlayError}}, m.Findings...)
 	}
@@ -173,7 +184,12 @@ func (s *Server) syncOnce(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	snap, err := s.cfg.NetBird.Fetch(ctx)
+	var pve []proxmox.Cluster
+	if s.cfg.Proxmox != nil {
+		pve = s.cfg.Proxmox.FetchAll(ctx)
+	}
 	s.mu.Lock()
+	s.mergeProxmox(pve)
 	defer s.mu.Unlock()
 	s.status.TriedAt = time.Now().UTC()
 	s.loadOverlay(true)
@@ -189,6 +205,27 @@ func (s *Server) syncOnce(ctx context.Context) {
 	s.status = Status{OK: true, SyncedAt: snap.FetchedAt, TriedAt: s.status.TriedAt, Version: s.cfg.Version, OverlayError: s.status.OverlayError}
 	s.rebuild()
 	s.persist(snap)
+}
+
+// mergeProxmox keeps the last good data of a cluster whose read failed (marked with the error).
+func (s *Server) mergeProxmox(fresh []proxmox.Cluster) {
+	if fresh == nil {
+		return
+	}
+	old := map[string]proxmox.Cluster{}
+	for _, c := range s.pve {
+		old[c.Name] = c
+	}
+	for i, c := range fresh {
+		if c.Error != "" {
+			s.cfg.Log.Warn("Proxmox read failed", "cluster", c.Name, "err", c.Error)
+			if o, ok := old[c.Name]; ok && len(o.Nodes) > 0 {
+				o.Error = c.Error
+				fresh[i] = o
+			}
+		}
+	}
+	s.pve = fresh
 }
 
 // Run syncs now and then every SyncInterval; overlay edits apply within a few seconds.

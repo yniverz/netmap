@@ -70,7 +70,9 @@ target).
 | `NETMAP_OVERLAY` | `$NETMAP_DATA/overlay.yaml` | overlay file; missing = automatic layout; edits apply within seconds |
 | `NETMAP_OVERLAY_YAML` | – | the overlay itself instead of a file (wins over `NETMAP_OVERLAY`), e.g. a multi-line block in a compose file – handy when the stack is managed in a UI like Portainer; changes apply on restart. In compose, write `$` as `$$` |
 | `NETMAP_PROXY_KEY` / `_FILE` | – | require this value in `X-Netmap-Key` |
-| `NETMAP_SYNC_INTERVAL` | `60s` | how often NetBird is read (min. 10s) |
+| `NETMAP_SYNC_INTERVAL` | `60s` | how often NetBird (and Proxmox) are read (min. 10s) |
+| `NETMAP_PROXMOX` / `_FILE` | – | optional Proxmox clusters to read, see below |
+| `NETMAP_PROXMOX_PROXY` | – | e.g. `socks5://netbird:1080` – reach the clusters through a NetBird sidecar |
 | `NETMAP_LISTEN` | `:8080` | listen address |
 | `NETMAP_DATA` | `/data` (image) | keeps `snapshot.json`, the last NetBird read (no secrets) |
 
@@ -87,6 +89,31 @@ sizes are computed, you never give coordinates. A box can be:
 
 Plus `links` (underlay lines), `flows` (traffic outside NetBird), and `services` (how requests reach the NetBird
 proxy). See [docs/overlay.md](docs/overlay.md) for every field.
+
+## Proxmox (optional)
+
+With read-only API tokens netmap draws Proxmox clusters live: nodes, every guest with its state, VMID and address
+(container config / running container / guest agent), and which guests are HA-managed – those go into an
+"HA guests" area, because HA moves them between nodes. Guests that are NetBird peers are recognised by name or
+LAN address. In the overlay a box `proxmox: <cluster name>` marks where a cluster goes.
+
+```sh
+# on one node per cluster: a token-only user with the read-only role
+pveum user add netmap@pve --comment "netmap (read-only)"
+pveum acl modify / --users netmap@pve --roles PVEAuditor
+pveum user token add netmap@pve map --privsep 1
+pveum acl modify / --tokens 'netmap@pve!map' --roles PVEAuditor
+```
+
+```sh
+# clusters separated by ";"; one url= per node (tried in order), each pinned to its certificate
+NETMAP_PROXMOX='name=home token=netmap@pve!map=<secret> url=https://10.10.0.10:8006#<sha256 fingerprint> url=https://10.10.0.11:8006#<…>'
+```
+
+The fingerprint is `openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256` (or `pveproxy-ssl.pem`
+if you installed your own certificate) – re-pin after Proxmox renews it. To reach clusters at other sites, run a
+NetBird client next to netmap (netstack mode with `NB_SOCKS5_LISTENER_ADDRESS`, inbound blocked, its own group and a
+one-way policy to the nodes' port 8006) and set `NETMAP_PROXMOX_PROXY`.
 
 ## Using the map
 

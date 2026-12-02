@@ -8,6 +8,7 @@ import (
 
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/proxmox"
 )
 
 // fixture: two sites, a gateway, a laptop, one resource, one service, one zone.
@@ -61,7 +62,8 @@ flows:
 }
 
 func TestBuild(t *testing.T) {
-	m := Build(fixture(t))
+	snap, ov := fixture(t)
+	m := Build(snap, ov, nil)
 	byID := map[string]*Node{}
 	for _, n := range m.Nodes {
 		byID[n.ID] = n
@@ -166,7 +168,7 @@ map:
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := Build(snap, ov)
+	m := Build(snap, ov, nil)
 	in := map[string]*Node{}
 	for _, n := range m.Nodes {
 		in[n.Label] = n
@@ -203,7 +205,7 @@ func TestPolicyPortsHitEndpoints(t *testing.T) {
 		{Enabled: true, Protocol: "tcp", PortRanges: []netbird.PortRange{{Start: 440, End: 450}}, Sources: []netbird.GroupRef{{ID: "g-adm", Name: "admins"}}, DestinationResource: &netbird.Resource{ID: "res-srv", Type: "host"}},
 		{Enabled: true, Protocol: "tcp", Ports: []string{"22"}, Sources: []netbird.GroupRef{{ID: "g-adm", Name: "admins"}}, DestinationResource: &netbird.Resource{ID: "res-srv", Type: "host"}},
 	}})
-	m := Build(snap, ov)
+	m := Build(snap, ov, nil)
 	for _, p := range m.Policies {
 		if p.ID != "web" {
 			continue
@@ -223,10 +225,10 @@ func TestLanAreaHoldsSubnet(t *testing.T) {
 	snap := &netbird.Snapshot{}
 	snap.Peers = []netbird.Peer{{ID: "p", Name: "box", NetworkAddresses: []struct {
 		NetIP string `json:"net_ip"`
-	}{{NetIP: "10.0.4.9/24"}}}}
+	}{{NetIP: "10.20.4.9/24"}}}}
 	snap.Networks = []netbird.Network{{ID: "n", Name: "N", ResourceList: []netbird.NetworkResource{
-		{ID: "wide", Name: "lan", Address: "10.0.0.0/16", Type: "subnet", Enabled: true},
-		{ID: "srv", Name: "servers", Address: "10.0.4.0/24", Type: "subnet", Enabled: true}}}}
+		{ID: "wide", Name: "lan", Address: "10.20.0.0/16", Type: "subnet", Enabled: true},
+		{ID: "srv", Name: "servers", Address: "10.20.4.0/24", Type: "subnet", Enabled: true}}}}
 	ov, err := overlay.Parse([]byte(`
 map:
   id: site
@@ -245,7 +247,7 @@ map:
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := Build(snap, ov)
+	m := Build(snap, ov, nil)
 	res := map[string]string{}
 	for _, r := range m.Networks[0].Resources {
 		res[r.ID] = r.Node
@@ -255,15 +257,84 @@ map:
 	}
 	for _, n := range m.Nodes {
 		if n.Label == "box" && n.In != "srv-area" {
-			t.Fatalf("peer in 10.0.4.0/24 should go into the LAN area, got %q", n.In)
+			t.Fatalf("peer in 10.20.4.0/24 should go into the LAN area, got %q", n.In)
 		}
 	}
 }
 
 func TestBuildWithoutOverlay(t *testing.T) {
 	snap, _ := fixture(t)
-	m := Build(snap, nil)
+	m := Build(snap, nil, nil)
 	if len(m.Nodes) < 3 || m.Meta.W <= 0 {
 		t.Fatalf("auto layout failed: %d nodes, w=%v", len(m.Nodes), m.Meta.W)
+	}
+}
+
+func TestProxmoxAndChips(t *testing.T) {
+	snap := &netbird.Snapshot{}
+	snap.Peers = []netbird.Peer{{ID: "p-gw", Name: "gw", IP: "100.64.0.2", NetworkAddresses: []struct {
+		NetIP string `json:"net_ip"`
+	}{{NetIP: "10.0.0.20/24"}}}}
+	snap.Networks = []netbird.Network{{ID: "n", Name: "N", ResourceList: []netbird.NetworkResource{
+		{ID: "r-app", Name: "app host", Address: "10.0.0.30/32", Type: "host", Enabled: true}}}}
+	var svc netbird.Service
+	svc.ID, svc.Domain, svc.Enabled = "s", "wiki.example.com", true
+	svc.Targets = []netbird.ServiceTarget{{Enabled: true, TargetID: "r-app", TargetType: "host", Host: "10.0.0.30", Port: 3000, Protocol: "http"}}
+	snap.Services = []netbird.Service{svc}
+	pve := []proxmox.Cluster{{Name: "c1", Nodes: []proxmox.Node{{Name: "n1", IP: "10.0.0.1", Online: true}, {Name: "n2", IP: "10.0.0.2", Online: true}},
+		Guests: []proxmox.Guest{
+			{VMID: 101, Name: "gateway-ct", Type: "lxc", Node: "n1", Status: "running", HA: "started", IPs: []string{"10.0.0.20"}},
+			{VMID: 102, Name: "apps", Type: "lxc", Node: "n2", Status: "running", HA: "started", IPs: []string{"10.0.0.30"}},
+			{VMID: 200, Name: "local-vm", Type: "qemu", Node: "n2", Status: "stopped"},
+			{VMID: 300, Name: "junk", Type: "lxc", Node: "n1", Status: "stopped"},
+		}}}
+	ov, err := overlay.Parse([]byte(`
+map: {id: site, label: Site, style: site, children: [{proxmox: c1}]}
+extend:
+  apps: {chips: true, note: "docker host"}
+  junk: {hidden: true}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Build(snap, ov, pve)
+	by := map[string]*Node{}
+	for _, n := range m.Nodes {
+		by[n.Label] = n
+	}
+	parentKind := func(id string) string {
+		for _, c := range m.Containers {
+			if c.ID == id {
+				return c.Kind + ":" + c.Label
+			}
+		}
+		return ""
+	}
+	gw := by["gw"]
+	if gw == nil || gw.Kind != "peer" || !strings.Contains(gw.Sub, "ct101") {
+		t.Fatalf("guest 101 should be the NetBird peer gw (matched by LAN address): %+v", gw)
+	}
+	if by["local-vm"] == nil || by["local-vm"].Status != "stopped" || by["local-vm"].In != "n2" {
+		t.Errorf("non-HA guest should sit on its node, marked stopped: %+v", by["local-vm"])
+	}
+	if by["junk"] != nil {
+		t.Error("hidden guest should not be drawn")
+	}
+	for _, r := range m.Networks[0].Resources {
+		if r.Node != "apps" {
+			t.Errorf("resource should map to the guest by address, got %q", r.Node)
+		}
+	}
+	if tg := m.Services[0].Targets[0]; tg.Node != "apps-3000" || by["wiki :3000"] == nil {
+		t.Errorf("service should land on an auto chip: %+v", tg)
+	}
+	found := false
+	for _, c := range m.Containers {
+		if c.Label == "HA guests" && c.Kind == "lan" {
+			found = true
+		}
+	}
+	if !found || !strings.Contains(by["apps"].Sub, "on n2") {
+		t.Errorf("HA guests area missing or apps lacks its current node: %q %v", by["apps"].Sub, parentKind(by["apps"].In))
 	}
 }

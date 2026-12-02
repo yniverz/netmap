@@ -311,7 +311,7 @@ function update() {
     const { g, r, fill, stroke } = nodeEls[id], c = hl.get(id), n = nodes[id];
     r.setAttribute('stroke', c || stroke); r.setAttribute('stroke-width', c ? 2.4 : 1);
     r.setAttribute('fill', c ? hexA(c, 0.16) : fill);
-    let op = 1;
+    let op = n.status ? 0.55 : 1; // stopped guests / offline nodes
     if (active && !c) op = n.kind === 'peer' ? 0.5 : (n.layout === 'top' ? 0.6 : 0.25);
     g.style.opacity = op;
   }
@@ -395,6 +395,7 @@ function nodeHtml(id) {
   h += `<h2>${esc(n.label)}</h2><div class="mono muted">${esc(n.ip || n.sub || '')}</div>`;
   if (n.kind === 'peer' && !n.missing) h += `<div class="st ${n.connected ? 'on' : ''}"><i></i>${n.connected ? 'online' : 'offline' + (n.last_seen ? ', last seen ' + ago(n.last_seen) : '')}${n.login_expired ? ' · login expired' : ''}</div>`;
   if (n.missing) h += `<div class="warn">The overlay names this peer, but NetBird has no peer with that name.</div>`;
+  if (n.status) h += `<div class="warn">${esc(n.status)}</div>`;
   if (n.auto_placed) h += `<div class="rule">Placed automatically: ${esc(n.auto_placed)}. Add it to the overlay to fix its spot.</div>`;
   if (n.note) h += `<p class="muted">${esc(n.note)}</p>`;
   if (n.dns || n.os) h += `<div class="rule">${esc(n.dns || '')}${n.os ? ' · ' + esc(n.os) : ''}${n.version ? ' · NetBird ' + esc(n.version) : ''}</div>`;

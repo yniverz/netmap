@@ -12,17 +12,19 @@ overlay (sites, hosts, placement, non-NetBird flows), lays the boxes out and ser
 3. **No secrets past the decoder**: `internal/netbird/types.go` has no fields for service passwords, PINs,
    header-auth values or custom target headers – keep it that way; token-like path parts are redacted
    (`RedactPath`). `TestFetchDropsSecrets` guards this.
-4. Never push, tag or release without the owner's go-ahead.
+4. Push, tag and release only with the owner's OK (a standing OK for routine releases exists).
 5. Keep the UI dependency-free (plain HTML/CSS/JS in `web/static`, embedded); keep Go dependencies minimal
    (currently only `go.yaml.in/yaml/v3`).
+6. Proxmox: read-only (GET only, PVEAuditor tokens); certificates are pinned, never "skip verify" without a pin.
 
 ## Layout
 
 - `cmd/netmap`: config from env, HTTP server, `healthcheck` subcommand.
 - `internal/netbird`: API client + minimal types (`Fetch` → `Snapshot`).
 - `internal/overlay`: overlay YAML (strict decoding, validation).
+- `internal/proxmox`: optional Proxmox source (read-only token, pinned certs, SOCKS proxy) → clusters, nodes, guests, HA, IPs.
 - `internal/layout`: row/column box layout (measure, then arrange with stretch/grow).
-- `internal/model`: `Build(snapshot, overlay)` → the JSON model the browser draws; problems become `Findings`.
+- `internal/model`: `Build(snapshot, overlay, proxmox)` (`generated.go`: Proxmox expansion, `extend`, service chips) → the JSON model the browser draws; problems become `Findings`.
 - `internal/server`: sync loop (API every interval, overlay mtime every 3 s), last snapshot persisted to
   `$NETMAP_DATA/snapshot.json`, `/api/model`, `POST /api/sync` (needs `X-Netmap: 1`), `X-Netmap-Key` check.
 - `web/static`: `index.html`, `app.css`, `app.js` – path computation for policies/routes/services happens here.

@@ -19,6 +19,9 @@ type Overlay struct {
 	Links    [][]string `yaml:"links"`
 	Flows    []Flow     `yaml:"flows"`
 	Services Services   `yaml:"services"`
+	// Extend adds to boxes netmap generates itself (Proxmox nodes and guests), keyed by their
+	// name (or VMID): extra label/sub/note, an address, endpoints, chips, children, hidden.
+	Extend map[string]*Box `yaml:"extend"`
 }
 
 // Box is one rectangle on the map. With children it is a container that lays them out in a
@@ -48,6 +51,16 @@ type Box struct {
 	W    float64 `yaml:"w"`
 	H    float64 `yaml:"h"`
 	Grow *bool   `yaml:"grow"`
+	// Proxmox expands this box into a cluster from the NETMAP_PROXMOX source of that name:
+	// nodes with their pinned guests and an "HA guests" area, all read live.
+	Proxmox string `yaml:"proxmox"`
+	// Chips adds a small box per port that reverse-proxy services or port policies reach on
+	// this box (e.g. one per container on a Docker host), unless an endpoint already covers it.
+	Chips bool `yaml:"chips"`
+	// Hidden drops the box (useful in extend: for guests you don't want on the map).
+	Hidden bool `yaml:"hidden"`
+	// Status is set by netmap for generated boxes (e.g. "stopped"); not read from YAML.
+	Status string `yaml:"-"`
 	// Gap is the space between this box's children in pixels (default 10).
 	Gap float64 `yaml:"gap"`
 
@@ -133,6 +146,16 @@ func (o *Overlay) validate() error {
 	if o.Map != nil {
 		if err := walk(o.Map, "map"); err != nil {
 			return err
+		}
+	}
+	for k, e := range o.Extend {
+		if e == nil {
+			return fmt.Errorf("overlay: extend %q is empty", k)
+		}
+		for i, c := range e.Children {
+			if err := walk(c, fmt.Sprintf("extend/%s/%d", k, i)); err != nil {
+				return err
+			}
 		}
 	}
 	for i, l := range o.Links {

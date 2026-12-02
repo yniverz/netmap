@@ -20,6 +20,7 @@ map: <box>                 # the layout tree
 links: [[a, b], …]         # underlay lines (a box with 3+ links becomes a bus, see below)
 services: {…}              # reverse-proxy paths
 flows: [ … ]               # traffic NetBird doesn't describe
+extend: {…}                # additions to boxes netmap generates (Proxmox nodes and guests)
 ```
 
 ## Boxes
@@ -36,6 +37,9 @@ flows: [ … ]               # traffic NetBird doesn't describe
 | `address` | NetBird resources with this address (`10.0.0.5` or `10.0.0.5/32`) are drawn here; DNS records and service targets with this host point here. |
 | `resources` | NetBird resources (by name or address) this box stands for. Works on containers too: give a site `resources: [site-lan]` and a nested `style: lan` area `resources: [servers-vlan]`, and policy paths end at that area; peers whose LAN address lies in the subnet are auto-placed inside it. |
 | `endpoints` | `"host:port"` or `"host"` – reverse-proxy targets **and policy ports** that land here. More specific than `address`, so one container on a Docker host can get its own chip: a policy "UDP 10000 to 10.0.0.5" then points at the box with endpoint `10.0.0.5:10000` instead of the whole host. Port 0 in NetBird means the protocol default (443/80). Rules without ports ("all") keep pointing at the host. |
+| `proxmox` | Name of a `NETMAP_PROXMOX` cluster: this box becomes the cluster – its nodes (each with the guests pinned to it) and an *HA guests* area, read live. A cluster with one node and no HA is drawn as that node. |
+| `chips` | `true`: add a small box for every port that reverse-proxy services or port policies reach on this box (e.g. one per container on a Docker host), named after the service (`wiki :3000`). Explicit `endpoints` win. |
+| `hidden` | `true`: leave the box out (mostly used in `extend`). |
 | `w`, `h` | Minimum size in pixels. |
 | `grow` | `false` stops the box from taking spare width in a row. |
 | `gap` | Space between the children in pixels (default 10) – e.g. room between rows for underlay lines. |
@@ -97,3 +101,20 @@ rows. Other links are drawn straight.
 ## Checking an overlay
 
 `netmap validate overlay.yaml` parses the file with the same strict rules the server uses and prints the first error.
+
+## Extend
+
+Boxes netmap generates itself (Proxmox nodes and guests) can't be written in `map`, but `extend` adds to them,
+keyed by the guest's or node's name (or the VMID):
+
+```yaml
+extend:
+  docker-host:
+    chips: true                      # a chip per service port on it
+    children:
+      - {peer: app-sidecar}          # e.g. NetBird sidecars of containers
+  mail-vm: {address: 10.10.0.25}     # a VM without guest agent: Proxmox can't tell its address
+  old-test-vm: {hidden: true}
+```
+
+Any box field works (`label`, `sub`, `note`, `address`, `endpoints`, `chips`, `children`, `hidden`, …).

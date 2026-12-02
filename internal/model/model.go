@@ -13,6 +13,7 @@ import (
 	"github.com/yniverz/netmap/internal/layout"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/proxmox"
 )
 
 type Model struct {
@@ -77,6 +78,7 @@ type Node struct {
 	Missing      bool      `json:"missing,omitempty"` // overlay names a peer NetBird doesn't have
 	Unplaced     bool      `json:"unplaced,omitempty"`
 	AutoPlaced   string    `json:"auto_placed,omitempty"` // why a peer the overlay doesn't mention was put here
+	Status       string    `json:"status,omitempty"`      // e.g. "stopped" for a Proxmox guest
 }
 
 type Group struct {
@@ -213,19 +215,22 @@ type builder struct {
 	m   *Model
 	ids map[string]bool
 
-	nodes      map[string]*Node
-	items      map[string]*layout.Item
-	peerByID   map[string]*netbird.Peer
-	peerByName map[string]*netbird.Peer
-	peerNode   map[string]string // NetBird peer id -> node id
-	groupName  map[string]string // group id -> name
-	groupPeers map[string][]string
-	resNode    map[string]string // resource id -> node id
-	resByID    map[string]*Resource
-	addrNode   map[string]string         // overlay address -> node id
-	endpoint   map[string]string         // "host:port" / "host" -> node id
-	ipNode     map[string]string         // peer mesh ip -> node id
-	netPeers   map[string][]*layout.Item // network id -> auto-placed routing peers
+	nodes         map[string]*Node
+	items         map[string]*layout.Item
+	peerByID      map[string]*netbird.Peer
+	peerByName    map[string]*netbird.Peer
+	peerNode      map[string]string // NetBird peer id -> node id
+	groupName     map[string]string // group id -> name
+	groupPeers    map[string][]string
+	resNode       map[string]string // resource id -> node id
+	resByID       map[string]*Resource
+	addrNode      map[string]string         // overlay address -> node id
+	endpoint      map[string]string         // "host:port" / "host" -> node id
+	ipNode        map[string]string         // peer mesh ip -> node id
+	netPeers      map[string][]*layout.Item // network id -> auto-placed routing peers
+	pve           []proxmox.Cluster
+	explicitPeers map[string]bool // peers the overlay places by name
+	chipBoxes     map[string]bool // boxes with chips: true
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
@@ -256,7 +261,7 @@ func normAddr(a string) string {
 }
 
 // Build merges snapshot and overlay. It never fails: problems become findings.
-func Build(s *netbird.Snapshot, o *overlay.Overlay) *Model {
+func Build(s *netbird.Snapshot, o *overlay.Overlay, pve []proxmox.Cluster) *Model {
 	if o == nil {
 		o = &overlay.Overlay{}
 	}
@@ -264,7 +269,8 @@ func Build(s *netbird.Snapshot, o *overlay.Overlay) *Model {
 		nodes: map[string]*Node{}, items: map[string]*layout.Item{},
 		peerByID: map[string]*netbird.Peer{}, peerByName: map[string]*netbird.Peer{}, peerNode: map[string]string{},
 		groupName: map[string]string{}, groupPeers: map[string][]string{}, resNode: map[string]string{},
-		resByID: map[string]*Resource{}, addrNode: map[string]string{}, endpoint: map[string]string{}, ipNode: map[string]string{}, netPeers: map[string][]*layout.Item{}}
+		resByID: map[string]*Resource{}, addrNode: map[string]string{}, endpoint: map[string]string{}, ipNode: map[string]string{}, netPeers: map[string][]*layout.Item{},
+		pve: pve, explicitPeers: map[string]bool{}, chipBoxes: map[string]bool{}}
 	b.m.Meta.Title = o.Title
 	if b.m.Meta.Title == "" {
 		b.m.Meta.Title = "netmap"
@@ -296,14 +302,29 @@ func Build(s *netbird.Snapshot, o *overlay.Overlay) *Model {
 			if x.ID != "" {
 				b.ids[x.ID] = true
 			}
+			if x.Peer != "" {
+				b.explicitPeers[x.Peer] = true
+			}
 			for _, c := range x.Children {
 				reserve(c)
 			}
 		}
 		reserve(o.Map)
+		for _, e := range o.Extend {
+			for _, c := range e.Children {
+				reserve(c)
+			}
+		}
 		root.Children = append(root.Children, b.box(o.Map, ""))
 	}
 	b.resources()
+	for ni := range b.m.Networks {
+		for ri := range b.m.Networks[ni].Resources {
+			r := &b.m.Networks[ni].Resources[ri]
+			b.resByID[r.ID] = r
+		}
+	}
+	b.chips()
 	unplaced := &layout.Item{ID: "_unplaced", Dir: "row", Plain: true}
 	b.unplacedPeers(unplaced)
 	b.unplacedResources(unplaced)
@@ -429,6 +450,9 @@ func groupLess(a, b string) bool {
 
 // box converts one overlay box (and its children) into containers/nodes + layout items.
 func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
+	if x.Proxmox != "" {
+		x = b.expandProxmox(x)
+	}
 	hasKids := len(x.Children) > 0
 	// A box with children and a style (site/host/plain) stays a container even when it stands
 	// for a resource (e.g. a hypervisor that is itself a NetBird resource).
@@ -440,7 +464,7 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 	}
 	var id string
 	if isNode {
-		n := &Node{Kind: x.Kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent}
+		n := &Node{Kind: x.Kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, Status: x.Status}
 		if n.Kind == "" {
 			n.Kind = "device"
 		}
@@ -522,7 +546,13 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 	}
 	it.ID = id
 	b.items[id] = it
+	if x.Chips {
+		b.chipBoxes[id] = true
+	}
 	for _, c := range x.Children {
+		if c == nil || c.Hidden {
+			continue
+		}
 		it.Children = append(it.Children, b.box(c, id))
 	}
 	return it
