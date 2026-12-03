@@ -303,6 +303,48 @@ function edgePoint(b, tx, ty) {
   const sx = dx ? (b.w / 2) / Math.abs(dx) : Infinity, sy = dy ? (b.h / 2) / Math.abs(dy) : Infinity;
   const s = Math.min(sx, sy); return [cx + dx * s, cy + dy * s];
 }
+// The path of one arrow. Usually a gentle curve between the facing edges. Two cases would leave almost nothing
+// visible but the arrowhead, so they loop around the side instead:
+// - a box and the box (group, network, host) it sits in: out of the inner box's side, up into the outer box's
+//   title strip;
+// - neighbours only a few pixels apart, or boxes in one column/row of the same box (a straight line would cross
+//   the boxes in between): out of one box's side and back into the other's, like a bracket.
+// The loop takes the side towards the edge of the enclosing box, away from the neighbouring column.
+const LOOP = 30;
+function segPath(a, b, A, B, nth, order) {
+  const spread = LOOP + order * 7 + (nth - 1) * 9;
+  const inA = within(a, b), inB = !inA && within(b, a);
+  if (inA || inB) {
+    const inner = inA ? A : B, outer = inA ? bbox(b) : bbox(a), head = inA ? B : A;
+    const left = inner.x - outer.x < outer.x + outer.w - (inner.x + inner.w), n = left ? -1 : 1;
+    const sx = left ? inner.x : inner.x + inner.w, sy = inner.y + inner.h / 2;
+    const ex = Math.min(Math.max(sx + n * Math.min(spread * 0.6, 16), head.x + 6), head.x + head.w - 6), ey = head.y + head.h;
+    const p0 = [sx, sy], c0 = [sx + n * spread, sy], c1 = [ex, ey + Math.max(18, (sy - ey) * 0.6)], p1 = [ex, ey];
+    const [f, fc, tc, t] = inA ? [p0, c0, c1, p1] : [p1, c1, c0, p0];
+    return `M${f} C${fc} ${tc} ${t}`;
+  }
+  const [ax, ay] = edgePoint(A, B.x + B.w / 2, B.y + B.h / 2), [bx, by] = edgePoint(B, A.x + A.w / 2, A.y + A.h / 2);
+  const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1;
+  const overlapX = Math.min(A.x + A.w, B.x + B.w) - Math.max(A.x, B.x), overlapY = Math.min(A.y + A.h, B.y + B.h) - Math.max(A.y, B.y);
+  // in one column / row of the same box, a straight line would also run through the boxes in between
+  if ((overlapX > 0 || overlapY > 0) && (len < 40 || parentOf(a) === parentOf(b))) {
+    const far = spread + Math.min(36, len * 0.12); // longer brackets further out, so they nest
+    let P = null; // the first enclosing box with room beside the pair (columns of the same width don't count)
+    for (let q = parentOf(a), i = 0; q && i < 50 && !P; q = parentOf(q), i++) { const c = bbox(q); if (c && c.w > A.w * 1.4 && c.h > A.h * 1.4) P = c; }
+    P = P || { x: A.x - 1, y: A.y - 1, w: A.w + 2, h: A.h + 2 };
+    if (overlapX > 0) { // stacked: loop out to the left or right
+      const left = (A.x + A.w / 2) < P.x + P.w / 2, n = left ? -1 : 1, x0 = left ? A.x : A.x + A.w, x1 = left ? B.x : B.x + B.w;
+      const y0 = A.y + A.h / 2, y1 = B.y + B.h / 2, cx = (left ? Math.min(x0, x1) : Math.max(x0, x1)) + n * far;
+      return `M${x0},${y0} C${cx},${y0} ${cx},${y1} ${x1},${y1}`;
+    }
+    const up = (A.y + A.h / 2) < P.y + P.h / 2, n = up ? -1 : 1, y0 = up ? A.y : A.y + A.h, y1 = up ? B.y : B.y + B.h; // side by side
+    const x0 = A.x + A.w / 2, x1 = B.x + B.w / 2, cy = (up ? Math.min(y0, y1) : Math.max(y0, y1)) + n * far;
+    return `M${x0},${y0} C${x0},${cy} ${x1},${cy} ${x1},${y1}`;
+  }
+  const mx = (ax + bx) / 2, my = (ay + by) / 2;
+  const bend = Math.min(60, len * 0.15) * (nth % 2 ? 1 : -1) * Math.ceil(nth / 2) + order * 4;
+  return `M${ax},${ay} Q${mx - dy / len * bend},${my + dx / len * bend} ${bx},${by}`;
+}
 function anchorBox(id) { const b = bbox(id); if (!b) return null; if (conts[id] || b.layout === 'top') return { x: b.x, y: b.y, w: b.w, h: 26 }; return b; }
 function update() {
   if (!D) return;
@@ -329,14 +371,11 @@ function update() {
     const A = anchorBox(s.a), B = anchorBox(s.b); if (!A || !B) return;
     const c = colorFor(s.item);
     const k = [s.a, s.b].sort().join('~'); const nth = pairCount[k] = (pairCount[k] || 0) + 1;
-    const [ax, ay] = edgePoint(A, B.x + B.w / 2, B.y + B.h / 2), [bx, by] = edgePoint(B, A.x + A.w / 2, A.y + A.h / 2);
-    const mx = (ax + bx) / 2, my = (ay + by) / 2, dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1;
-    const bend = Math.min(60, len * 0.15) * (nth % 2 ? 1 : -1) * Math.ceil(nth / 2) + itemOrder.indexOf(s.item) * 4;
-    const qx = mx - dy / len * bend, qy = my + dx / len * bend;
+    const d = segPath(s.a, s.b, A, B, nth, itemOrder.indexOf(s.item));
     const faint = F.size && !isFocusTab(state.tab) && ![...s.origins].some(o => o === '*' || F.has(o));
     if (faint && focusOnly) return;
     const mk = `url(#${marker(c)})`;
-    const p = el('path', { d: `M${ax},${ay} Q${qx},${qy} ${bx},${by}`, class: 'seg', stroke: c, 'stroke-width': s.style === 'mesh' ? 2.2 : 1.8,
+    const p = el('path', { d, class: 'seg', stroke: c, 'stroke-width': s.style === 'mesh' ? 2.2 : 1.8,
       'stroke-dasharray': DASH[s.style] ?? '', 'stroke-linecap': 'round', 'marker-end': mk, opacity: faint ? 0.12 : 0.9 }, LS);
     if (s.bi) p.setAttribute('marker-start', mk);
     if (anim && !faint && s.style === 'mesh') el('path', { d: p.getAttribute('d'), class: 'seg flowing', stroke: 'var(--panel)', 'stroke-width': 1, 'stroke-dasharray': '2 13', opacity: 0.85 }, LS);
