@@ -168,7 +168,7 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 		}
 	}
 	for _, s := range md.Services {
-		if !s.Enabled || s.Mode != "" && s.Mode != "http" {
+		if !s.Enabled || s.Mode != "" && s.Mode != "http" || s.NoMonitor {
 			continue
 		}
 		r := Server

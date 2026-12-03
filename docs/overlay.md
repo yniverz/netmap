@@ -74,6 +74,8 @@ services:
     app.example.com:
       then: [backend-a, backend-b]   # extra hops after the target (e.g. a load balancer)
       note: free text shown in the details
+    autoconfig.example.com:
+      monitor: false                 # stays on the map, but no HTTPS check
 ```
 
 From the proxy, targets are drawn through the routing peers of the target's network (or directly to a peer, or

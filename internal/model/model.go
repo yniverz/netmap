@@ -162,17 +162,18 @@ type Target struct {
 }
 
 type Service struct {
-	ID       string   `json:"id"`
-	Domain   string   `json:"domain"`
-	Enabled  bool     `json:"enabled"`
-	Status   string   `json:"status,omitempty"`
-	Mode     string   `json:"mode,omitempty"`
-	Private  bool     `json:"private"`
-	Auth     string   `json:"auth"` // sso | none | mixed | other
-	AuthText string   `json:"auth_text"`
-	Groups   []string `json:"groups,omitempty"`
-	Targets  []Target `json:"targets"`
-	Note     string   `json:"note,omitempty"`
+	ID        string   `json:"id"`
+	Domain    string   `json:"domain"`
+	Enabled   bool     `json:"enabled"`
+	Status    string   `json:"status,omitempty"`
+	Mode      string   `json:"mode,omitempty"`
+	Private   bool     `json:"private"`
+	Auth      string   `json:"auth"` // sso | none | mixed | other
+	AuthText  string   `json:"auth_text"`
+	Groups    []string `json:"groups,omitempty"`
+	Targets   []Target `json:"targets"`
+	Note      string   `json:"note,omitempty"`
+	NoMonitor bool     `json:"no_monitor,omitempty"` // overlay: monitor: false (no HTTPS check)
 }
 
 type Record struct {
@@ -1167,6 +1168,9 @@ func (b *builder) services() {
 	}
 	for _, s := range b.s.Services {
 		ms := Service{ID: s.ID, Domain: s.Domain, Enabled: s.Enabled, Status: s.Meta.Status, Mode: s.Mode, Private: s.Private}
+		if h, ok := ov.Hints[s.Domain]; ok && h.Monitor != nil && !*h.Monitor {
+			ms.NoMonitor = true
+		}
 		var auth []string
 		if a := s.Auth.Bearer; a != nil && a.Enabled {
 			ms.Groups = b.names(a.DistributionGroups)

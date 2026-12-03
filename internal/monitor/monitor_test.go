@@ -121,3 +121,16 @@ func TestGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceMonitorFalse(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir()})
+	m.Derive(&model.Model{Services: []model.Service{
+		{ID: "s1", Domain: "keep.example.com", Enabled: true},
+		{ID: "s2", Domain: "skip.example.com", Enabled: true, NoMonitor: true},
+	}}, nil)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.checks["svc:keep.example.com"] == nil || m.checks["svc:skip.example.com"] != nil {
+		t.Fatalf("checks: %v", m.checks)
+	}
+}

@@ -106,6 +106,8 @@ type Services struct {
 type ServiceHint struct {
 	Then []string `yaml:"then"`
 	Note string   `yaml:"note"`
+	// Monitor: false = no HTTPS check for this service (it stays on the map)
+	Monitor *bool `yaml:"monitor"`
 }
 
 // Load reads and checks an overlay file. A missing file is not an error (empty overlay).
