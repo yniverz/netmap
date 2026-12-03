@@ -67,16 +67,21 @@ function render(refresh) {
 
 // ---------- overview ----------
 function renderOverview() {
-  const c = OV.counts || {}, problems = OV.checks.filter(x => x.state !== 'offline' && ((x.alerts || []).length || x.state === 'down'));
+  // "Now" = every open incident (folded like the Incidents tab) + check problems without one yet (a first failed check)
+  const now = (OV.incidents?.current || []).filter(i => i.kind !== 'offline');
+  const covered = new Set(now.map(i => incKey(i)));
+  const c = OV.counts || {}, problems = OV.checks.filter(x => x.state !== 'offline' && ((x.alerts || []).length || x.state === 'down') && !covered.has(keyOf(x)));
+  const openCount = clusters(now).length + problems.length;
   const n = OV.notify || {};
   let h = '<div class="tiles">' + ['down', 'degraded', 'up', 'offline', 'unknown'].map(s =>
     `<div class="tile ${s}" data-state="${s}"><div class="v">${c[s] || 0}</div><div class="l">${s}</div></div>`).join('') +
-    `<div class="tile"><div class="v">${problems.length}</div><div class="l">open problems</div></div>` +
+    `<div class="tile" data-goto="incidents"><div class="v">${openCount}</div><div class="l">open problems</div></div>` +
     `<div class="tile"><div class="v ${n.last_error ? 'bad' : n.via ? 'ok' : 'muted'}" style="font-size:15px;padding:6px 0">${n.via ? esc(n.via) : 'no alerts'}</div><div class="l">${n.last_error ? 'last send failed' : n.last_ok ? 'last sent ' + ago(n.last_ok) + ' ago' : n.via ? 'nothing sent yet' : 'set NETMAP_TELEGRAM_*'}</div></div></div>`;
-  h += '<h3>Open problems</h3>';
+  h += '<h3>Now <a class="more" href="#incidents">all incidents →</a></h3>';
+  if (now.length) h += '<div class="card">' + clusters(now).map(cl => clusterRow(cl, true)).join('') + '</div>';
   h += problems.length ? `<div class="card"><table class="t"><tr><th>check</th><th>state</th><th>alerts</th><th>since</th><th>now</th></tr>` + problems.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(x.by)}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}<div class="muted" style="font-size:12px">${esc(x.reason || '')}</div></td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
-    : '<div class="card muted">Nothing wrong right now.</div>';
+    : now.length ? '' : '<div class="card muted">Nothing wrong right now.</div>';
   const resolved = clusters((OV.incidents?.past || []).filter(i => i.kind !== 'offline')).slice(0, 6);
   h += '<h3>Recently resolved <a class="more" href="#incidents">all incidents →</a></h3><div class="card">' + (resolved.length ? resolved.map(c => clusterRow(c, false)).join('') : '<span class="muted">Nothing resolved yet.</span>') + '</div>';
   const slow = OV.checks.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
@@ -483,6 +488,7 @@ document.addEventListener('click', async e => {
   const gh = e.target.closest('[data-g]');
   if (gh) { st.open[gh.dataset.g] = !gh.classList.contains('open'); saveOpen(); renderChecks(); return; }
   if (e.target.closest('[data-fold]')) { const v = e.target.closest('[data-fold]').dataset.fold === 'open'; document.querySelectorAll('#crows [data-g]').forEach(g => st.open[g.dataset.g] = v); if (v) (OV.checks || []).forEach(c => { const [a, b] = c.group || ['Other']; st.open[a] = true; if (b) st.open[a + '›' + b] = true; }); saveOpen(); renderChecks(); return; }
+  if (e.target.closest('.tile[data-goto]')) { location.hash = e.target.closest('.tile[data-goto]').dataset.goto; return; }
   const tile = e.target.closest('.tile[data-state]');
   if (tile) { location.hash = 'checks?state=' + tile.dataset.state; return; }
   const sb = e.target.closest('#cstates [data-s]');

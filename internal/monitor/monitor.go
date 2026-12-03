@@ -594,6 +594,13 @@ func (m *Monitor) Status() Status {
 			cs.State = state(c, cs.Last, a, now)
 			cs.Reason = reason(c, cs.Last, a, m.settings, now)
 			cs.Alerts = alertList(c, a, now)
+			if st := m.anom[key{c.ID, by}]; st != nil && !(c.peer && !c.online) {
+				for _, sig := range []string{SigShift, SigJitter} {
+					if st.get(sig).open {
+						cs.Alerts = append(cs.Alerts, sigEvent(sig, true)) // "shift" / "jitter"
+					}
+				}
+			}
 			if a != nil {
 				if a.Down {
 					cs.Since = a.DownSince
