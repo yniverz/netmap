@@ -150,9 +150,10 @@ func (m *Monitor) recordRoute(c *Check, r checks.Route) {
 		}
 		if a.candCount >= m.settings.RouteConfirm {
 			old := *a.route
-			h = append(h, RouteEntry{From: a.candidate.Time, Until: r.Time, Route: r})
-			a.route, a.candidate, a.candCount, a.RouteChange = &r, nil, 0, r.Time
-			m.appendEvent(Event{Check: c.ID, By: r.Runner, Name: c.Name, Kind: EvRoute, Problem: true,
+			from := a.candidate.Time // the first traceroute that showed the new path
+			h = append(h, RouteEntry{From: from, Until: r.Time, Route: r})
+			a.route, a.candidate, a.candCount, a.RouteChange = &r, nil, 0, from
+			m.appendEvent(Event{Time: from.UTC(), Check: c.ID, By: r.Runner, Name: c.Name, Kind: EvRoute, Problem: true,
 				Message: fmt.Sprintf("%s: route changed – %s", c.Name, describeChange(old, r))})
 		}
 	}

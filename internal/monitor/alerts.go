@@ -44,6 +44,9 @@ type alertState struct {
 	candidate   *checks.Route
 	candCount   int
 	RouteChange time.Time // last confirmed change
+	// when the current streak began – incidents are stamped with it, not with the moment a rule fires
+	failSince, okSince, latSince time.Time
+	lossTimes                    []time.Time // parallel to recentLoss
 }
 
 const maxEvents = 5000
@@ -302,32 +305,49 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		a.recent, a.recentLoss, a.latCount = nil, nil, 0
 		return
 	}
-	ev := func(kind string, problem bool, msg string) {
-		m.appendEvent(Event{Check: c.ID, By: r.Runner, Name: c.Name, Kind: kind, Problem: problem, Message: msg})
+	// at: when it really started or ended (the first measurement of the streak), not when the rule fired
+	ev := func(at time.Time, kind string, problem bool, msg string) {
+		if at.IsZero() {
+			at = r.Time
+		}
+		m.appendEvent(Event{Time: at.UTC(), Check: c.ID, By: r.Runner, Name: c.Name, Kind: kind, Problem: problem, Message: msg})
 		m.stateDirty = true
 	}
 	if r.Received == 0 {
 		a.Fails++
 		a.OKs = 0
+		if a.Fails == 1 {
+			a.failSince = r.Time
+		}
 		if !a.Down && a.Fails >= s.DownAfter {
-			a.Down, a.DownSince = true, r.Time
+			a.Down, a.DownSince = true, a.failSince
+			if a.DownSince.IsZero() {
+				a.DownSince = r.Time
+			}
 			reason := r.Error
 			if reason == "" {
 				reason = "no answer"
 			}
-			ev(EvDown, true, fmt.Sprintf("%s is down (%s, %d checks in a row)", c.Name, reason, a.Fails))
+			ev(a.DownSince, EvDown, true, fmt.Sprintf("%s is down (%s, %d checks in a row)", c.Name, reason, a.Fails))
 		}
 		return
 	}
 	a.OKs++
 	a.Fails = 0
+	if a.OKs == 1 {
+		a.okSince = r.Time
+	}
 	if a.Down && a.OKs >= s.UpAfter {
 		a.Down = false
+		up := a.okSince
+		if up.IsZero() {
+			up = r.Time
+		}
 		msg := fmt.Sprintf("%s is up again", c.Name)
 		if !a.DownSince.IsZero() {
-			msg += " after " + fmtDur(r.Time.Sub(a.DownSince))
+			msg += " after " + fmtDur(up.Sub(a.DownSince))
 		}
-		ev(EvUp, false, msg)
+		ev(up, EvUp, false, msg)
 	}
 	if a.Down {
 		return
@@ -344,32 +364,47 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		cur := median(a.recent[max(0, len(a.recent)-3):])
 		if cur > limit {
 			a.latCount++
+			if a.latCount == 1 {
+				a.latSince = r.Time
+			}
 			if !a.LatHigh && a.latCount >= s.LatencyMinutes {
 				a.LatHigh = true
-				ev(EvLatency, true, fmt.Sprintf("%s: latency %s (normal %s)", c.Name, fmtMs(cur), fmtMs(base)))
+				ev(a.latSince, EvLatency, true, fmt.Sprintf("%s: latency %s (normal %s)", c.Name, fmtMs(cur), fmtMs(base)))
 			}
 		} else {
 			a.latCount = 0
 			if a.LatHigh && cur < max(base*s.LatencyFactor*0.8, base+minMs*0.8) {
 				a.LatHigh = false
-				ev(EvLatencyOK, false, fmt.Sprintf("%s: latency back to %s (normal %s)", c.Name, fmtMs(cur), fmtMs(base)))
+				ev(r.Time, EvLatencyOK, false, fmt.Sprintf("%s: latency back to %s (normal %s)", c.Name, fmtMs(cur), fmtMs(base)))
 			}
 		}
 	}
 	// packet loss over the last 5 measurements
 	if c.Kind == checks.Ping {
 		a.recentLoss = push(a.recentLoss, r.Loss, 5)
+		a.lossTimes = append(a.lossTimes, r.Time)
+		if len(a.lossTimes) > len(a.recentLoss) {
+			a.lossTimes = a.lossTimes[len(a.lossTimes)-len(a.recentLoss):]
+		}
 		var sum float64
-		for _, l := range a.recentLoss {
+		first := time.Time{} // the first lossy measurement of the window
+		for i, l := range a.recentLoss {
 			sum += l
+			if l > 0 && first.IsZero() && i < len(a.lossTimes) {
+				first = a.lossTimes[i]
+			}
 		}
 		avg := sum / float64(len(a.recentLoss)) * 100
 		if !a.LossHigh && len(a.recentLoss) >= 3 && avg >= s.LossPercent {
 			a.LossHigh = true
-			ev(EvLoss, true, fmt.Sprintf("%s: %.0f%% packet loss", c.Name, avg))
+			ev(first, EvLoss, true, fmt.Sprintf("%s: %.0f%% packet loss", c.Name, avg))
 		} else if a.LossHigh && avg == 0 {
 			a.LossHigh = false
-			ev(EvLossOK, false, fmt.Sprintf("%s: no packet loss any more", c.Name))
+			end := time.Time{} // loss-free since the oldest measurement of the window
+			if len(a.lossTimes) > 0 {
+				end = a.lossTimes[0]
+			}
+			ev(end, EvLossOK, false, fmt.Sprintf("%s: no packet loss any more", c.Name))
 		}
 	}
 	// certificate expiry
@@ -377,10 +412,10 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		left := time.Until(r.CertExpiry)
 		if !a.CertWarned && left < time.Duration(s.CertDays)*24*time.Hour {
 			a.CertWarned = true
-			ev(EvCert, true, fmt.Sprintf("%s: certificate expires %s (in %s)", c.Name, r.CertExpiry.Format("2006-01-02"), fmtDur(left)))
+			ev(r.Time, EvCert, true, fmt.Sprintf("%s: certificate expires %s (in %s)", c.Name, r.CertExpiry.Format("2006-01-02"), fmtDur(left)))
 		} else if a.CertWarned && left > time.Duration(s.CertDays+1)*24*time.Hour {
 			a.CertWarned = false
-			ev(EvCertOK, false, fmt.Sprintf("%s: certificate renewed, now valid until %s", c.Name, r.CertExpiry.Format("2006-01-02")))
+			ev(r.Time, EvCertOK, false, fmt.Sprintf("%s: certificate renewed, now valid until %s", c.Name, r.CertExpiry.Format("2006-01-02")))
 		}
 	}
 }

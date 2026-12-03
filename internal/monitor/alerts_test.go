@@ -278,3 +278,65 @@ func TestTraceIntervalSetting(t *testing.T) {
 		t.Fatalf("out-of-range value must fall back to the default, got %d", got)
 	}
 }
+
+func TestIncidentsBackdatedToTheFirstMeasurement(t *testing.T) {
+	m, _ := newTest(t)
+	t0 := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	min := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Minute) }
+	fail := func(i int) checks.Result { return checks.Result{Check: "ping:a", Runner: Server, Time: min(i), Sent: 5, Loss: 1} }
+	ok := func(i int, loss float64) checks.Result {
+		rcv := 5 - int(loss*5)
+		return checks.Result{Check: "ping:a", Runner: Server, Time: min(i), Sent: 5, Received: rcv, Loss: loss, Min: 9, Med: 10, Max: 11}
+	}
+	// down: failures at minutes 1–3 (fires at 3), back at 4–5 (fires at 5)
+	m.record(ok(0, 0))
+	for i := 1; i <= 3; i++ {
+		m.record(fail(i))
+	}
+	for i := 4; i <= 5; i++ {
+		m.record(ok(i, 0))
+	}
+	// loss: lossy from minute 10 (fires at 12 with 3 measurements), clean from minute 13
+	for i := 6; i <= 9; i++ {
+		m.record(ok(i, 0))
+	}
+	for i := 10; i <= 12; i++ {
+		m.record(ok(i, 0.4))
+	}
+	for i := 13; i <= 20; i++ {
+		m.record(ok(i, 0))
+	}
+	at := map[string]time.Time{}
+	for _, e := range m.Events("", 100, 0) {
+		at[e.Kind] = e.Time
+	}
+	want := map[string]time.Time{EvDown: min(1), EvUp: min(4), EvLoss: min(10)}
+	for k, w := range want {
+		if !at[k].Equal(w) {
+			t.Errorf("%s stamped %s, want %s", k, at[k].Format("15:04"), w.Format("15:04"))
+		}
+	}
+	if at[EvLossOK].IsZero() || at[EvLossOK].After(min(16)) {
+		t.Errorf("loss_ok stamped %s, want the start of the loss-free stretch", at[EvLossOK].Format("15:04"))
+	}
+	if inc := m.Incidents("ping:a", 0, time.Time{}); len(inc.Past) < 1 {
+		t.Fatalf("no incidents: %+v", inc)
+	}
+}
+
+func TestRouteChangeStampedAtFirstTrace(t *testing.T) {
+	m, _ := newTest(t)
+	c := m.checks["trace:ping:a"]
+	t0 := time.Now().Add(-time.Hour)
+	r := func(i int, hop string) checks.Route {
+		return checks.Route{Check: c.ID, Runner: Server, Time: t0.Add(time.Duration(i) * 2 * time.Minute), Reached: true,
+			Hops: []checks.Hop{{TTL: 1, IP: "10.0.0.1"}, {TTL: 2, IP: hop}, {TTL: 3, IP: "203.0.113.5"}}}
+	}
+	m.recordRoute(c, r(0, "192.0.2.1"))
+	m.recordRoute(c, r(1, "192.0.2.9")) // the new path shows up here …
+	m.recordRoute(c, r(2, "192.0.2.9")) // … and is confirmed here
+	e := m.Events("", 1, 0)[0]
+	if e.Kind != EvRoute || !e.Time.Equal(r(1, "").Time.UTC()) {
+		t.Fatalf("route change stamped %s, want the first trace with the new path %s", e.Time, r(1, "").Time.UTC())
+	}
+}

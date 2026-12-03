@@ -9,18 +9,21 @@ import (
 
 func TestIncidents(t *testing.T) {
 	m, _ := newTest(t)
-	now := time.Now()
-	fail := checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Loss: 1}
-	ok := checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Received: 5, Min: 9, Med: 10, Max: 11}
+	clock := time.Now().Add(-time.Hour) // one result per minute, like the real scheduler
+	next := func() time.Time { clock = clock.Add(time.Minute); return clock }
+	failAt := func() checks.Result { return checks.Result{Check: "ping:a", Runner: Server, Time: next(), Sent: 5, Loss: 1} }
+	okAt := func() checks.Result {
+		return checks.Result{Check: "ping:a", Runner: Server, Time: next(), Sent: 5, Received: 5, Min: 9, Med: 10, Max: 11}
+	}
 	for i := 0; i < 3; i++ {
-		m.record(fail)
+		m.record(failAt())
 	}
 	inc := m.Incidents("", 0, time.Time{})
 	if len(inc.Current) != 1 || inc.Current[0].Kind != EvDown || !inc.Current[0].Open || len(inc.Past) != 0 {
 		t.Fatalf("while down: %+v", inc)
 	}
 	for i := 0; i < 2; i++ {
-		m.record(ok)
+		m.record(okAt())
 	}
 	inc = m.Incidents("", 0, time.Time{})
 	if len(inc.Current) != 0 || len(inc.Past) != 1 || inc.Past[0].Open || inc.Past[0].End.IsZero() || inc.Past[0].EndMsg == "" {
@@ -28,7 +31,7 @@ func TestIncidents(t *testing.T) {
 	}
 	// second outage, then the check disappears from the map: open in the log, but over
 	for i := 0; i < 3; i++ {
-		m.record(fail)
+		m.record(failAt())
 	}
 	m.mu.Lock()
 	delete(m.checks, "ping:a")
