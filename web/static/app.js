@@ -606,12 +606,14 @@ function applyStatus() {
 }
 let graphRange = '1d';
 const graphCache = {};
+const C = window.NetmapCharts;
 function monitorHtml(filter) {
   const cs = (MON?.checks || []).filter(filter);
   if (!cs.length) return '';
-  let h = `<div class="k">Monitoring</div><div class="chips">${['3h', '1d', '7d', '30d', '180d', '1y', '5y'].map(r => `<span class="chip${r === graphRange ? ' on' : ''}" data-range="${r}">${r}</span>`).join('')}</div>`;
+  let h = `<div class="k">Monitoring</div><div class="chips">${C.RANGES.map(r => `<span class="chip${r === graphRange ? ' on' : ''}" data-range="${r}">${r}</span>`).join('')}</div>`;
+  h += `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:8px"></i>spread</span><span>median by loss ${C.LOSS_STEPS.slice(0, 4).map(([, c]) => `<i style="background:${c};width:8px;margin:0 1px"></i>`).join('')}…</span><span><i class="gmark k-warn" style="height:8px"></i>incidents</span></div>`;
   cs.forEach(c => {
-    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b> · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))}${c.state !== 'up' && c.reason ? `<div class="muted" style="font-size:12px">${esc(c.reason)}</div>` : ''}</div>`;
+    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b> · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))} <a class="mlink" href="monitor#checks/${encodeURIComponent(c.id + '|' + c.by)}">open in monitoring →</a>${c.state !== 'up' && c.reason ? `<div class="muted" style="font-size:12px">${esc(c.reason)}</div>` : ''}</div>`;
     if (c.last?.cert_expiry) h += `<div class="rule">certificate valid until ${esc(c.last.cert_expiry.slice(0, 10))}</div>`;
     h += `<div class="graph" data-check="${esc(c.id)}" data-by="${esc(c.by)}"></div>`;
   });
@@ -624,41 +626,24 @@ function statusHtml(id) {
     (c.service ? `<div class="k">Service</div><div class="chips">${chip('services', c.service, D.services.find(s => s.id === c.service)?.domain)}</div>` : '') +
     monitorHtml(x => x.id === c.id && x.by === c.by);
 }
+async function cached(url) {
+  const g = graphCache[url];
+  if (g && Date.now() - g.at < 60000) return g.data;
+  try { const r = await fetch(url, { cache: 'no-store' }); const data = r.ok ? await r.json() : null; graphCache[url] = { at: Date.now(), data }; return data; }
+  catch (e) { return null; }
+}
+// the same SmokePing-style chart as the monitoring view (charts.js), incidents of the check shaded
 async function loadGraphs() {
   for (const div of document.querySelectorAll('#detail .graph')) {
-    const k = div.dataset.check + '|' + div.dataset.by + '|' + graphRange;
-    let g = graphCache[k];
-    if (!g || Date.now() - g.at > 60000) {
-      try {
-        const r = await fetch(`api/series?check=${encodeURIComponent(div.dataset.check)}&by=${encodeURIComponent(div.dataset.by)}&range=${graphRange}`, { cache: 'no-store' });
-        g = graphCache[k] = { at: Date.now(), data: r.ok ? await r.json() : null };
-      } catch (e) { g = { data: null }; }
-    }
-    div.innerHTML = graphSVG(g.data);
+    const check = div.dataset.check, by = div.dataset.by, range = graphRange;
+    const [d, inc] = await Promise.all([
+      cached(`api/series?check=${encodeURIComponent(check)}&by=${encodeURIComponent(by)}&range=${range}`),
+      cached(`api/monitor/incidents?check=${encodeURIComponent(check)}&limit=100`)]);
+    if (!div.isConnected || range !== graphRange) continue;
+    const marks = inc ? inc.current.concat(inc.past).filter(i => i.by === by || i.by === 'netbird').map(i => C.incMark(i, false)) : [];
+    const svg = C.latencySVG(d, 340, 140, { range, marks });
+    div.innerHTML = svg.startsWith('<svg') ? svg.replace('<svg ', '<svg class="gsvg" ') : '<div class="muted">no data yet</div>';
   }
-}
-// SmokePing-style: grey band = min..max, dot = median coloured by loss, red column = total loss.
-function graphSVG(d) {
-  if (!d || !d.points || !d.points.length) return '<div class="muted">no data yet</div>';
-  const W = 290, H = 110, L = 34, B = 16, pts = d.points, step = d.step * 1000;
-  const t1 = Date.now(), t0 = t1 - ({ '3h': 3, '1d': 24, '7d': 168, '30d': 720, '180d': 4320, '1y': 8760, '5y': 43800 }[graphRange] * 3600e3);
-  const meds = pts.filter(p => p.ok).map(p => p.med).sort((a, b) => a - b);
-  const p95 = meds.length ? meds[Math.floor(meds.length * 0.95)] : 1;
-  const ymax = Math.max(1, Math.min(Math.max(...pts.filter(p => p.ok).map(p => p.max), 1), p95 * 3)) * 1.1;
-  const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 4);
-  const bw = Math.max(1, (W - L) * step / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" class="gsvg">`;
-  for (let i = 0; i <= 2; i++) { const v = ymax * i / 2, yy = y(v); s += `<line x1="${L}" x2="${W}" y1="${yy}" y2="${yy}" class="ggrid"/><text x="${L - 4}" y="${yy + 3}" text-anchor="end" class="gtext">${v >= 10 ? Math.round(v) : v.toFixed(1)}</text>`; }
-  s += `<text x="${L}" y="${H - 3}" class="gtext">${new Date(t0).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</text><text x="${W}" y="${H - 3}" text-anchor="end" class="gtext">now · ms</text>`;
-  pts.forEach(p => {
-    const t = Date.parse(p.t), xx = x(t);
-    if (xx < L) return;
-    if (!p.ok) { s += `<rect x="${xx}" y="4" width="${bw}" height="${H - B - 4}" class="gdown"/>`; return; }
-    s += `<rect x="${xx}" y="${y(p.max)}" width="${bw}" height="${Math.max(1, y(p.min) - y(p.max))}" class="gband"/>`;
-    const col = p.loss === 0 ? 'var(--on)' : p.loss < 0.2 ? 'var(--warn)' : 'var(--bad)';
-    s += `<rect x="${xx}" y="${y(p.med) - 1}" width="${Math.max(bw, 1.5)}" height="2" fill="${col}"/>`;
-  });
-  return s + '</svg>';
 }
 function apply(resp) {
   STATUS = resp.status; renderStatus();
