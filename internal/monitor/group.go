@@ -21,6 +21,9 @@ type GroupMember struct {
 	By    string `json:"by"`
 	Name  string `json:"name"`
 	Kind  string `json:"kind"` // shift | jitter
+	// From/To: when this check itself was unusual (its own part of the group incident)
+	From time.Time `json:"from,omitzero"`
+	To   time.Time `json:"to,omitzero"`
 }
 
 type groupState struct {
@@ -38,8 +41,11 @@ func (g *groupState) add(ms []GroupMember) {
 	}
 	for _, mb := range ms {
 		k := key{mb.Check, mb.By}
-		if _, ok := g.members[k]; !ok {
+		old, ok := g.members[k]
+		if !ok {
 			g.order = append(g.order, k)
+		} else if !old.From.IsZero() && (mb.From.IsZero() || old.From.Before(mb.From)) {
+			mb.From = old.From // keep when it started
 		}
 		g.members[k] = mb
 	}
@@ -66,13 +72,14 @@ func (m *Monitor) groupTick(res []anomResult, bucket time.Time) {
 		}
 		for _, sig := range []string{SigShift, SigJitter} {
 			if r.unusual[sig] && !m.patternCovers(r.in.k, sig, bucket) {
-				cur = append(cur, GroupMember{Check: r.in.c.ID, By: r.in.k.runner, Name: r.in.c.Name, Kind: sigEvent(sig, true)})
+				cur = append(cur, GroupMember{Check: r.in.c.ID, By: r.in.k.runner, Name: r.in.c.Name, Kind: sigEvent(sig, true),
+					From: bucket.UTC(), To: bucket.Add(anomStep).UTC()})
 				break
 			}
 		}
 	}
 	g := &m.group
-	at := bucket.Add(anomStep).UTC()
+	at := bucket.UTC() // stamped with the start of the window in which it happened
 	if !g.open {
 		if len(cur) < min {
 			return
@@ -96,6 +103,7 @@ func (m *Monitor) groupTick(res []anomResult, bucket time.Time) {
 	if g.okN >= 2 {
 		all := g.list()
 		g.open = false
+		at = bucket.Add(-time.Duration(g.okN-1) * anomStep).UTC() // the end of the last window with enough checks
 		m.appendEvent(Event{Time: at, Check: groupCheck, By: Server, Name: fmt.Sprintf("%d checks at once", len(all)),
 			Kind: EvGroupOK, Message: fmt.Sprintf("%d checks back to normal after %s (at most %d at the same time)", len(all), fmtDur(at.Sub(g.since)), g.peak),
 			Members: all})

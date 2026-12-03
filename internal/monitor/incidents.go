@@ -57,8 +57,8 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 	open := map[ik]*Incident{}
 	var past []Incident
 	for _, e := range m.events { // oldest first
-		if check != "" && e.Check != check && e.Check != "trace:"+check {
-			continue
+		if check != "" && e.Check != check && e.Check != "trace:"+check && e.Check != groupCheck {
+			continue // group incidents are kept here and filtered by membership below
 		}
 		if e.Kind == EvRoute || e.Kind == EvPattern || e.Kind == EvLearned {
 			past = append(past, Incident{Check: trimTrace(e.Check), By: e.By, Name: e.Name, Kind: e.Kind, Start: e.Time, End: e.Time,
@@ -95,13 +95,27 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 		}
 	}
 	out := Incidents{Current: []Incident{}, Past: []Incident{}}
+	// for one check, a group incident counts only if the check took part in it
+	belongs := func(in *Incident) bool {
+		if check == "" || in.Kind != EvGroup {
+			return true
+		}
+		for _, mb := range in.Members {
+			if mb.Check == check {
+				return true
+			}
+		}
+		return false
+	}
 	for k, in := range open {
 		if m.stillActive(k.check, k.by, k.kind) {
 			if k.kind == EvGroup {
 				in.Members = m.group.list()
 				in.Name = fmt.Sprintf("%d checks at once", len(in.Members))
 			}
-			out.Current = append(out.Current, *in)
+			if belongs(in) {
+				out.Current = append(out.Current, *in)
+			}
 			continue
 		}
 		// the log has no end (state was dropped, check removed): show it as over, end unknown
@@ -122,7 +136,7 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 	}
 	sort.Slice(past, func(i, j int) bool { return endOf(past[i]).After(endOf(past[j])) })
 	for _, in := range past {
-		if !before.IsZero() && !endOf(in).Before(before) {
+		if !before.IsZero() && !endOf(in).Before(before) || !belongs(&in) {
 			continue
 		}
 		if len(out.Past) == limit {

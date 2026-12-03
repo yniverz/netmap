@@ -258,3 +258,17 @@ func TestBaselineRestart(t *testing.T) {
 		t.Fatalf("with restart: %q", got)
 	}
 }
+
+func TestIncidentTimesMatchTheDeviation(t *testing.T) {
+	m, s, day0 := anomSetup(t)
+	fill(t, s, day0.AddDate(0, 0, -8), day0.Add(14*time.Hour), between(at(day0, "12:00"), at(day0, "12:30")))
+	ticks(m, at(day0, "11:00"), at(day0, "13:30"))
+	inc := m.Incidents("ping:a", 0, time.Time{})
+	if len(inc.Past) != 1 {
+		t.Fatalf("incidents: %+v", inc)
+	}
+	i := inc.Past[0]
+	if !i.Start.Equal(at(day0, "12:00")) || !i.End.Equal(at(day0, "12:30")) {
+		t.Fatalf("incident %s – %s, want 12:00 – 12:30 (the deviation, not when it was noticed)", i.Start.Format("15:04"), i.End.Format("15:04"))
+	}
+}

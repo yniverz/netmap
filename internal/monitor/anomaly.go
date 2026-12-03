@@ -201,6 +201,11 @@ func (m *Monitor) anomalyTick(now time.Time) {
 		minutes, step, _ := in.s.Read(bucket, bucket.Add(anomStep-time.Second))
 		for _, sig := range []string{SigShift, SigJitter} {
 			v := sigValue(*cur, sig)
+			if sig == SigShift && step == time.Minute {
+				if mm := minuteMedian(minutes); mm > 0 {
+					v = mm // the window's typical minute: one bad minute doesn't move it (the 5-min value is a mean)
+				}
+			}
 			r.val[sig] = v
 			var rb []float64
 			for _, p := range recent {
@@ -255,7 +260,8 @@ func (m *Monitor) anomalyTick(now time.Time) {
 				s.ok = 0
 				if !s.open && s.n >= anomOpenN {
 					s.open = true
-					m.appendEvent(Event{Time: bucket.Add(anomStep).UTC(), Check: r.in.c.ID, By: r.in.k.runner, Name: r.in.c.Name,
+					// stamped with the start of the first unusual window, not the moment it was noticed
+					m.appendEvent(Event{Time: bucket.Add(-time.Duration(s.n-1) * anomStep).UTC(), Check: r.in.c.ID, By: r.in.k.runner, Name: r.in.c.Name,
 						Kind: sigEvent(sig, true), Problem: true, Message: anomMessage(r.in.c, sig, r.val[sig], r.normal[sig], true)})
 					m.stateDirty = true
 				}
@@ -265,15 +271,31 @@ func (m *Monitor) anomalyTick(now time.Time) {
 			s.ok++
 			if s.open && s.ok >= anomCloseN {
 				s.open = false
-				m.appendEvent(Event{Time: bucket.Add(anomStep).UTC(), Check: r.in.c.ID, By: r.in.k.runner, Name: r.in.c.Name,
+				end := bucket.Add(-time.Duration(s.ok-1) * anomStep) // the end of the last unusual window
+				m.appendEvent(Event{Time: end.UTC(), Check: r.in.c.ID, By: r.in.k.runner, Name: r.in.c.Name,
 					Kind: sigEvent(sig, false), Message: anomMessage(r.in.c, sig, r.val[sig], r.normal[sig], false)})
 				m.stateDirty = true
-				m.learnFrom(r.in.k, r.in.c, sig, bucket.Add(anomStep))
+				m.learnFrom(r.in.k, r.in.c, sig, end)
 			}
 		}
 	}
 	m.groupTick(res, bucket)
 	m.trackPatterns(bucket, now)
+}
+
+// minuteMedian is the median of a window's minute medians (0 with fewer than 3 minutes).
+func minuteMedian(pts []tsdb.Point) float64 {
+	var v []float64
+	for _, p := range pts {
+		if p.NOK > 0 {
+			v = append(v, p.Med)
+		}
+	}
+	if len(v) < 3 {
+		return 0
+	}
+	sort.Float64s(v)
+	return v[len(v)/2]
 }
 
 // jitterMinMinutes is how many of a window's 5 minutes must have slow echoes for "unusual jitter".

@@ -126,3 +126,50 @@ func TestGroupMinDefaultForOldSettings(t *testing.T) {
 		t.Fatalf("missing group_min must become 3, got %d", s.GroupMin)
 	}
 }
+
+func TestGroupIgnoresOneBadMinute(t *testing.T) {
+	// 2026-12-03: one slow minute on a gateway (51 ms instead of 17) counted as "unusual latency" through the
+	// window's average; the window's latency level is the median of its minutes now
+	m, ss, day0 := groupSetup(t, 4)
+	one := between(at(day0, "12:02"), at(day0, "12:03"))
+	for _, s := range ss {
+		slower(t, s, day0, one)
+	}
+	ticks(m, at(day0, "11:30"), at(day0, "13:00"))
+	if got := kindsOf(m, EvGroup, EvShift); got != "" {
+		t.Fatalf("one bad minute must not be unusual, got %q", got)
+	}
+}
+
+func TestGroupMemberSpans(t *testing.T) {
+	m, ss, day0 := groupSetup(t, 5)
+	for i, s := range ss {
+		switch {
+		case i < 3: // 12:00–12:10
+			slower(t, s, day0, between(at(day0, "12:00"), at(day0, "12:10")))
+		case i == 3: // a straggler 12:05–12:20 keeps the group open, but is its own story
+			slower(t, s, day0, between(at(day0, "12:05"), at(day0, "12:20")))
+		default:
+			slower(t, s, day0, nil)
+		}
+	}
+	ticks(m, at(day0, "11:30"), at(day0, "13:00"))
+	inc := m.Incidents("ping:h0", 0, time.Time{})
+	var g *Incident
+	for i := range inc.Past {
+		if inc.Past[i].Kind == EvGroup {
+			g = &inc.Past[i]
+		}
+	}
+	if g == nil || !g.Start.Equal(at(day0, "12:00")) {
+		t.Fatalf("group for ping:h0 (as member): %+v", inc)
+	}
+	for _, mb := range g.Members {
+		if mb.Check == "ping:h0" && (!mb.From.Equal(at(day0, "12:00")) || !mb.To.Equal(at(day0, "12:10"))) {
+			t.Fatalf("member span %s – %s, want 12:00 – 12:10", mb.From.Format("15:04"), mb.To.Format("15:04"))
+		}
+	}
+	if other := m.Incidents("ping:h4", 0, time.Time{}); len(other.Past)+len(other.Current) != 0 {
+		t.Fatalf("a check that wasn't part of it must not list the group: %+v", other)
+	}
+}

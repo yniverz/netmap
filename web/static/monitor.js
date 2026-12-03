@@ -1,7 +1,7 @@
 // netmap monitoring view – no build step.
 (() => {
 'use strict';
-const { INSTANT, jitterSVG, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG } = window.NetmapCharts;
+const { INSTANT, jitterSVG, incMarkFor, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG } = window.NetmapCharts;
 const $ = s => document.querySelector(s);
 const api = (p, o = {}) => fetch('api/' + p, { cache: 'no-store', ...o }).then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)));
 const send = (method, p, body) => api(p, { method, headers: { 'X-Netmap': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -115,7 +115,7 @@ function groupIncRow(i, now) {
   const refs = ms.map(mb => ({ check: mb.check, by: mb.by, kind: mb.kind, start: i.start, end: i.end, name: mb.name }));
   return `<details class="incg"><summary class="inc ${now ? '' : 'past'}"><span class="ic">${INC_ICON.group}</span>
     <div class="ib"><div class="it"><b>${ms.length} checks at once</b> <span class="badge ${now ? 'warn' : ''}">${esc(INC_LABEL.group)}${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span>${refs.length ? expectBtn(refs) : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
-    <div class="iw">${right}</div></summary><div class="incg-body">${ms.map(mb => `<div class="inc ${now ? '' : 'past'}" data-k="${esc(memberKey(mb))}" data-start="${esc(i.start)}"${i.end ? ` data-end="${esc(i.end)}"` : ''}><span class="ic">${INC_ICON[mb.kind] || ''}</span><div class="ib"><div class="it"><b>${esc(mb.name)}</b> <span class="badge">${esc(INC_LABEL[mb.kind] || mb.kind)}</span></div></div><div class="iw"></div></div>`).join('')}</div></details>`;
+    <div class="iw">${right}</div></summary><div class="incg-body">${ms.map(mb => `<div class="inc ${now ? '' : 'past'}" data-k="${esc(memberKey(mb))}" data-start="${esc(mb.from || i.start)}"${(mb.to || i.end) ? ` data-end="${esc(mb.to || i.end)}"` : ''}><span class="ic">${INC_ICON[mb.kind] || ''}</span><div class="ib"><div class="it"><b>${esc(mb.name)}</b> <span class="badge">${esc(INC_LABEL[mb.kind] || mb.kind)}</span></div></div><div class="iw">${mb.from ? `<div class="muted">${new Date(mb.from).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${mb.to ? new Date(mb.to).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'now'}</div>` : ''}</div></div>`).join('')}</div></details>`;
 }
 function incRowNow(i) {
   if (i.kind === 'group') return groupIncRow(i, true);
@@ -263,7 +263,7 @@ async function renderDetail(refresh) {
   const [d, inc] = await Promise.all([series(st.sel, st.range), api(`monitor/incidents?check=${encodeURIComponent(c.id)}&limit=100`).catch(() => null)]);
   if (box.dataset.shown !== keyOf(c)) return;
   const mine = inc ? inc.current.concat(inc.past).filter(i => i.by === c.by || i.by === 'netbird') : [];
-  const marks = mine.map(i => incMark(i, !!st.mark && Math.abs(Date.parse(i.start) - st.mark.t0) < 1000));
+  const marks = mine.map(i => { const mk = incMarkFor(i, c.id, false); mk.sel = !!st.mark && Math.abs(mk.t0 - st.mark.t0) < 1000; return mk; });
   if (st.mark && !marks.some(m => m.sel)) marks.push({ ...st.mark, sel: true });
   const t0 = Date.now() - RANGE_H[st.range] * 36e5, inWindow = marks.filter(m => (m.open ? Date.now() : m.t1) >= t0).length;
   $('#ch-lat').innerHTML = latencySVG(d, 760, 190, { range: st.range, marks });
@@ -300,7 +300,7 @@ async function renderFolder(box, refresh) {
   const all = inc ? inc.current.concat(inc.past) : [];
   cs.forEach((c, i) => {
     const el = $('#fc-' + i); if (!el) return;
-    const marks = all.filter(x => x.check === c.id && (x.by === c.by || x.by === 'netbird')).map(x => incMark(x, false));
+    const marks = all.filter(x => (x.check === c.id || x.kind === 'group' && (x.members || []).some(mb => mb.check === c.id)) && (x.by === c.by || x.by === 'netbird')).map(x => incMarkFor(x, c.id, false));
     el.innerHTML = latencySVG(data[i], 760, 130, { range: st.range, marks });
   });
   const pk = pick.map(keyOf);

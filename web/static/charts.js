@@ -86,6 +86,12 @@ function markSVG(W, H, L, B, t0, t1, marks) {
     return `<rect x="${a}" y="2" width="${Math.max(INSTANT.has(m.kind) ? 1.5 : 3, b - a)}" height="${H - B - 2}" class="${cls}"><title>${esc(label)}</title></rect>`;
   }).join('');
 }
+// for one check's chart: a group incident is drawn as that check's own part of it
+const incMarkFor = (i, check, sel) => {
+  const mb = i.kind === 'group' && (i.members || []).find(m => m.check === check);
+  if (mb && mb.from) return { t0: Date.parse(mb.from), t1: mb.to ? Date.parse(mb.to) : Date.now(), open: !mb.to, kind: mb.kind, sel };
+  return incMark(i, sel);
+};
 const incMark = (i, sel) => ({ t0: Date.parse(i.start), t1: i.end ? Date.parse(i.end) : Date.now(), open: !i.end && !INSTANT.has(i.kind), kind: i.kind, sel });
 function latencySVG(d, W, H, o = {}) {
   if (!d || !d.points?.length) return '<div class="muted" style="padding:10px">No data in this range yet.</div>';
@@ -130,5 +136,5 @@ function lossSVG(d, W, H, o = {}) {
   d.points.forEach(p => { if (p.loss <= 0) return; const xx = x(Date.parse(p.t)); if (xx < L) return; const h = p.loss * (H - B - 6); s += `<rect x="${xx}" y="${H - B - h}" width="${bw}" height="${h}" class="gloss"><title>${when(p.t)}: ${Math.round(p.loss * 100)}% loss</title></rect>`; });
   return s + '</svg>';
 }
-window.NetmapCharts = { INSTANT, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG, jitterSVG, clipMark };
+window.NetmapCharts = { INSTANT, incMarkFor, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG, jitterSVG, clipMark };
 })();
