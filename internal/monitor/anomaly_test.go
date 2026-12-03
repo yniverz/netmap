@@ -194,3 +194,26 @@ func TestNoAnomalyPerCheck(t *testing.T) {
 		t.Fatalf("excluded check raised %q", got)
 	}
 }
+
+func TestAnomalySurvivesRestart(t *testing.T) {
+	m, s, day0 := anomSetup(t)
+	fill(t, s, day0.AddDate(0, 0, -8), day0.Add(14*time.Hour), between(at(day0, "12:00"), at(day0, "13:00")))
+	ticks(m, at(day0, "11:00"), at(day0, "12:30")) // open, still going
+	if got := kindsOf(m, EvJitter, EvJitterOK); got != "jitter" {
+		t.Fatalf("before restart %q", got)
+	}
+	m2 := New(Config{DataDir: m.cfg.DataDir, Location: time.UTC}) // same data dir = restart
+	m2.Derive(&model.Model{Nodes: []*model.Node{{ID: "a", Kind: "external", Label: "Site A", Address: "203.0.113.5"}}}, nil)
+	m2.started = m.started
+	s.Close()
+	m2.mu.Lock()
+	m2.seriesFor(key{"ping:a", Server}) // in production the first measurement after start opens it
+	m2.mu.Unlock()
+	if inc := m2.Incidents("ping:a", 0, time.Time{}); len(inc.Current) != 1 {
+		t.Fatalf("the open incident must survive a restart: %+v", inc)
+	}
+	ticks(m2, at(day0, "12:35"), at(day0, "13:30"))
+	if got := kindsOf(m2, EvJitter, EvJitterOK); got != "jitter,jitter_ok" {
+		t.Fatalf("after restart: want no second opening, got %q", got)
+	}
+}

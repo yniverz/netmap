@@ -303,3 +303,41 @@ func (m *Monitor) anomalyLoop(stop <-chan struct{}) {
 		m.anomalyTick(time.Now())
 	}
 }
+
+// restoreAnomalies rebuilds which anomalies are open from the event log, so a restart neither drops
+// an ongoing incident nor opens (and notifies) it a second time (called from New).
+func (m *Monitor) restoreAnomalies() {
+	for _, e := range m.events {
+		var sig string
+		var open bool
+		switch e.Kind {
+		case EvShift, EvJitter:
+			sig, open = map[string]string{EvShift: SigShift, EvJitter: SigJitter}[e.Kind], true
+		case EvShiftOK:
+			sig = SigShift
+		case EvJitterOK:
+			sig = SigJitter
+		case EvCleared:
+			if st := m.anom[key{e.Check, e.By}]; st != nil {
+				for _, x := range st.sig {
+					x.open, x.n = false, 0
+				}
+			}
+			continue
+		default:
+			continue
+		}
+		k := key{e.Check, e.By}
+		st := m.anom[k]
+		if st == nil {
+			st = &anomState{}
+			m.anom[k] = st
+		}
+		x := st.get(sig)
+		x.open = open
+		x.n = 0
+		if open {
+			x.n = anomOpenN
+		}
+	}
+}

@@ -108,6 +108,7 @@ func New(cfg Config) *Monitor {
 	m.loadPatterns()
 	m.loadEvents()
 	m.loadState()
+	m.restoreAnomalies()
 	return m
 }
 
