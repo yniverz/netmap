@@ -14,15 +14,16 @@ import (
 
 // Event is one entry of the alert log.
 type Event struct {
-	ID       int64     `json:"id"`
-	Time     time.Time `json:"time"`
-	Check    string    `json:"check"`
-	By       string    `json:"by"`
-	Name     string    `json:"name"`
-	Kind     string    `json:"kind"`
-	Problem  bool      `json:"problem"` // true = something went wrong, false = recovered / info
-	Message  string    `json:"message"`
-	Notified bool      `json:"notified,omitempty"`
+	ID       int64         `json:"id"`
+	Time     time.Time     `json:"time"`
+	Check    string        `json:"check"`
+	By       string        `json:"by"`
+	Name     string        `json:"name"`
+	Kind     string        `json:"kind"`
+	Problem  bool          `json:"problem"` // true = something went wrong, false = recovered / info
+	Message  string        `json:"message"`
+	Notified bool          `json:"notified,omitempty"`
+	Members  []GroupMember `json:"members,omitempty"` // group incidents: the checks involved
 }
 
 // alertState is what the engine remembers per check and runner.
@@ -117,6 +118,9 @@ func (m *Monitor) compactEvents() {
 
 func (m *Monitor) shouldNotify(e Event) bool {
 	s := m.settings
+	if (e.Kind == EvShift || e.Kind == EvJitter) && m.inOpenGroup(e.Check, e.By) {
+		return false // part of an open "checks at once" incident, which was sent already
+	}
 	if cs := s.Checks[e.Check]; cs != nil {
 		if time.Now().Before(cs.MuteUntil) {
 			return false

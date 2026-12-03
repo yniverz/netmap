@@ -268,6 +268,7 @@ func (m *Monitor) anomalyTick(now time.Time) {
 			}
 		}
 	}
+	m.groupTick(res, bucket)
 	m.trackPatterns(bucket, now)
 }
 
@@ -336,6 +337,13 @@ func (m *Monitor) restoreAnomalies() {
 			sig = SigShift
 		case EvJitterOK:
 			sig = SigJitter
+		case EvGroup:
+			m.group = groupState{open: true, since: e.Time.Add(-anomStep), peak: len(e.Members)}
+			m.group.add(e.Members)
+			continue
+		case EvGroupOK:
+			m.group.open = false
+			continue
 		case EvCleared:
 			if st := m.anom[key{e.Check, e.By}]; st != nil {
 				for _, x := range st.sig {

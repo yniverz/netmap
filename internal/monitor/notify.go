@@ -59,14 +59,14 @@ func (t *Telegram) Send(ctx context.Context, text string) error {
 
 var icons = map[string]string{EvDown: "🔴", EvUp: "🟢", EvLatency: "🟠", EvLatencyOK: "🟢", EvLoss: "🟠", EvLossOK: "🟢",
 	EvRoute: "🛣", EvCert: "🔐", EvCertOK: "🟢", EvOffline: "⚪", EvOnline: "🟢", EvShift: "🟡", EvShiftOK: "🟢",
-	EvJitter: "🟡", EvJitterOK: "🟢", EvPattern: "🔁", EvLearned: "🧠", EvCleared: "⚪"}
+	EvJitter: "🟡", EvJitterOK: "🟢", EvPattern: "🔁", EvLearned: "🧠", EvCleared: "⚪", EvGroup: "🟣", EvGroupOK: "🟢"}
 
 // kindText names an event kind in a summary line ("down on 7 checks: …").
 var kindText = map[string]string{EvDown: "down", EvUp: "up again", EvLatency: "high latency", EvLatencyOK: "latency normal again",
 	EvLoss: "packet loss", EvLossOK: "loss gone", EvRoute: "route changed", EvCert: "certificate expiring",
 	EvCertOK: "certificate renewed", EvOffline: "offline in NetBird", EvOnline: "back in NetBird",
 	EvShift: "unusual latency level", EvShiftOK: "latency level normal again", EvJitter: "unusual jitter",
-	EvJitterOK: "jitter normal again", EvPattern: "pattern changed", EvLearned: "pattern learned", EvCleared: "cleared"}
+	EvJitterOK: "jitter normal again", EvPattern: "pattern changed", EvLearned: "pattern learned", EvCleared: "cleared", EvGroup: "many checks at once", EvGroupOK: "checks back to normal"}
 
 func (m *Monitor) formatEvents(es []Event) string {
 	var b strings.Builder

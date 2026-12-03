@@ -6,8 +6,8 @@
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtMs = v => v == null || v < 0 ? '–' : v >= 100 ? Math.round(v) + ' ms' : v.toFixed(1) + ' ms';
 const when = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' }); };
-const INC_LABEL = { down: 'down', latency: 'high latency', loss: 'packet loss', cert: 'certificate expiring', route: 'route changed', offline: 'offline in NetBird', shift: 'unusual latency', jitter: 'unusual jitter', pattern: 'pattern changed', learned: 'pattern learned' };
-const INC_ICON = { down: '🔴', latency: '🟠', loss: '🟠', cert: '🔐', route: '🛣', offline: '⚪', shift: '🟡', jitter: '🟡', pattern: '🔁', learned: '🧠' };
+const INC_LABEL = { down: 'down', latency: 'high latency', loss: 'packet loss', cert: 'certificate expiring', route: 'route changed', offline: 'offline in NetBird', shift: 'unusual latency', jitter: 'unusual jitter', pattern: 'pattern changed', learned: 'pattern learned', group: 'many checks at once' };
+const INC_ICON = { down: '🔴', latency: '🟠', loss: '🟠', cert: '🔐', route: '🛣', offline: '⚪', shift: '🟡', jitter: '🟡', pattern: '🔁', learned: '🧠', group: '🟣' };
 const INSTANT = new Set(['route', 'pattern', 'learned']); // incidents without a duration
 const dur = ms => { const s = Math.max(0, ms / 1000); if (s < 60) return Math.round(s) + ' s'; if (s < 3600) return Math.round(s / 60) + ' min'; if (s < 172800) { const h = Math.floor(s / 3600), m = Math.round(s % 3600 / 60); return h + ' h' + (m ? ' ' + m + ' min' : ''); } const d = Math.floor(s / 86400), h = Math.round(s % 86400 / 3600); return d + ' d' + (h ? ' ' + h + ' h' : ''); };
 const RANGES = ['3h', '1d', '7d', '30d', '180d', '1y', '5y'];

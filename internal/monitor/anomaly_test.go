@@ -106,10 +106,11 @@ func markedBackup(t *testing.T, todaySpike func(time.Time) bool) (*Monitor, time
 	prev := day0.AddDate(0, 0, -1)
 	fill(t, s, day0.AddDate(0, 0, -3), day0, between(at(prev, "07:00"), at(prev, "07:20")))
 	fill(t, s, day0, day0.Add(12*time.Hour), todaySpike)
-	p, err := m.MarkExpected([]IncidentRef{{Check: "ping:a", By: Server, Kind: EvJitter, Start: at(prev, "07:00"), End: at(prev, "07:20")}}, "daily")
+	ps, err := m.MarkExpected([]IncidentRef{{Check: "ping:a", By: Server, Kind: EvJitter, Start: at(prev, "07:00"), End: at(prev, "07:20")}}, "daily")
 	if err != nil {
 		t.Fatal(err)
 	}
+	p := ps[0]
 	m.mu.Lock()
 	p.Created = day0.AddDate(0, 0, -2)
 	m.mu.Unlock()

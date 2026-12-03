@@ -165,6 +165,11 @@ don't alert; each occurrence is watched instead, and one that is missing, much l
 starts late is an incident ("pattern changed"). Sensitivity (off/low/normal/high), the patterns and a per-check
 opt-out are in the monitoring view. Set `NETMAP_TZ` (e.g. `Europe/Berlin`) so daily patterns follow local time.
 
+**Many checks at once** – when several checks (default 3, configurable) are unusual in the same 5-minute window,
+one incident opens right away, even for an event too short for the per-check rule: a full uplink, a failing line, a
+busy router. It names the sites involved and the deepest route hop most of the affected checks share, collects all
+checks that join while it lasts, and holds back their own notifications meanwhile.
+
 **Incidents** – the event log is paired into incidents (down → up, latency → back to normal, …): what is going on
 now with its duration so far, and past incidents with start, end and duration, grouped by day. Incidents of the
 same kind that started and ended together (a site going away, a slow uplink) are folded into one row. The raw

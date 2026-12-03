@@ -93,6 +93,7 @@ type Monitor struct {
 	avail              map[key]*availCache
 	anom               map[key]*anomState
 	patterns           []*Pattern
+	group              groupState
 	started            time.Time
 }
 

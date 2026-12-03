@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"fmt"
 	"sort"
 	"time"
 )
@@ -8,17 +9,18 @@ import (
 // Incident is one problem from start to end, built from the event log: "down" … "up",
 // "latency" … "latency_ok", and so on. Route changes are incidents without a duration.
 type Incident struct {
-	Check    string    `json:"check"`
-	By       string    `json:"by"`
-	Name     string    `json:"name"`
-	Kind     string    `json:"kind"` // down | latency | loss | cert | route | offline
-	Start    time.Time `json:"start"`
-	End      time.Time `json:"end,omitzero"` // zero while it lasts
-	Open     bool      `json:"open"`
-	Cleared  bool      `json:"cleared,omitempty"` // ended without a recovery (check removed, peer went offline)
-	StartMsg string    `json:"start_msg"`
-	EndMsg   string    `json:"end_msg,omitempty"`
-	Notified bool      `json:"notified,omitempty"`
+	Check    string        `json:"check"`
+	By       string        `json:"by"`
+	Name     string        `json:"name"`
+	Kind     string        `json:"kind"` // down | latency | loss | cert | route | offline
+	Start    time.Time     `json:"start"`
+	End      time.Time     `json:"end,omitzero"` // zero while it lasts
+	Open     bool          `json:"open"`
+	Cleared  bool          `json:"cleared,omitempty"` // ended without a recovery (check removed, peer went offline)
+	StartMsg string        `json:"start_msg"`
+	EndMsg   string        `json:"end_msg,omitempty"`
+	Notified bool          `json:"notified,omitempty"`
+	Members  []GroupMember `json:"members,omitempty"` // group incidents
 }
 
 // Incidents lists what is wrong now and what was wrong before.
@@ -40,6 +42,7 @@ var incidentKind = map[string]struct {
 	EvOffline: {EvOffline, true}, EvOnline: {EvOffline, false},
 	EvShift: {EvShift, true}, EvShiftOK: {EvShift, false},
 	EvJitter: {EvJitter, true}, EvJitterOK: {EvJitter, false},
+	EvGroup: {EvGroup, true}, EvGroupOK: {EvGroup, false},
 }
 
 // Incidents builds current and past incidents (check = one check only, limit = past entries,
@@ -80,10 +83,13 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 		if ki.open {
 			if open[k] == nil {
 				open[k] = &Incident{Check: e.Check, By: e.By, Name: e.Name, Kind: ki.kind, Start: e.Time, Open: true,
-					StartMsg: e.Message, Notified: e.Notified}
+					StartMsg: e.Message, Notified: e.Notified, Members: e.Members}
 			}
 		} else if in := open[k]; in != nil {
 			in.End, in.EndMsg, in.Open = e.Time, e.Message, false
+			if len(e.Members) > 0 {
+				in.Members, in.Name = e.Members, e.Name // everything that joined while it lasted
+			}
 			past = append(past, *in)
 			delete(open, k)
 		}
@@ -91,6 +97,10 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 	out := Incidents{Current: []Incident{}, Past: []Incident{}}
 	for k, in := range open {
 		if m.stillActive(k.check, k.by, k.kind) {
+			if k.kind == EvGroup {
+				in.Members = m.group.list()
+				in.Name = fmt.Sprintf("%d checks at once", len(in.Members))
+			}
 			out.Current = append(out.Current, *in)
 			continue
 		}
@@ -126,6 +136,12 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 
 // stillActive asks the alert engine whether an open incident is really still going on (m.mu held).
 func (m *Monitor) stillActive(check, by, kind string) bool {
+	if kind == EvGroup {
+		if m.group.open { // the open incident shows everything that joined so far
+			return true
+		}
+		return false
+	}
 	c := m.checks[check]
 	if c == nil {
 		return false
@@ -169,6 +185,8 @@ func severity(kind string) int {
 	case EvDown:
 		return 4
 	case EvLoss, EvLatency:
+		return 3
+	case EvGroup:
 		return 3
 	case EvCert, EvShift, EvJitter:
 		return 2

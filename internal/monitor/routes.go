@@ -81,8 +81,12 @@ func describeChange(old, cur checks.Route) string {
 			b = cur.Hops[i]
 		}
 		if a.IP != b.IP && a.IP != "" && b.IP != "" || (a.IP == "") != (b.IP == "") && i >= min(len(old.Hops), len(cur.Hops)) {
-			o = append(o, hopLabel(a))
-			n = append(n, hopLabel(b))
+			la, lb := hopLabel(a), hopLabel(b)
+			if la == lb && a.IP != b.IP { // same router name, another interface: show the addresses
+				la, lb = la+" "+a.IP, lb+" "+b.IP
+			}
+			o = append(o, la)
+			n = append(n, lb)
 		}
 	}
 	msg := fmt.Sprintf("%d → %d hops", len(old.Hops), len(cur.Hops))

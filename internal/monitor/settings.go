@@ -22,6 +22,8 @@ type Settings struct {
 	CertDays         int     `json:"cert_days"`           // warn this many days before a certificate expires
 	// AnomalySensitivity: off | low | normal | high – how far from its normal a check must be
 	AnomalySensitivity string `json:"anomaly_sensitivity"`
+	// GroupMin: this many checks unusual in the same 5-minute window open one "checks at once" incident (2–100)
+	GroupMin int `json:"group_min"`
 	// Notify says which event kinds are sent to Telegram.
 	Notify map[string]bool           `json:"notify"`
 	Checks map[string]*CheckSettings `json:"checks"`
@@ -55,6 +57,8 @@ const (
 	EvJitterOK  = "jitter_ok"
 	EvPattern   = "pattern" // a known pattern missed, ran long/short or late
 	EvLearned   = "learned" // a recurring deviation became a known pattern
+	EvGroup     = "group"   // several checks unusual at once
+	EvGroupOK   = "group_ok"
 	EvCleared   = "cleared" // an alert ended without a recovery (peer went offline): closes its incident
 )
 
@@ -63,9 +67,9 @@ func defaultSettings() *Settings {
 		RouteConfirm: 2, TraceInterval: 120, CertDays: 14,
 		Notify: map[string]bool{EvDown: true, EvUp: true, EvLatency: true, EvLatencyOK: false, EvLoss: true, EvLossOK: false,
 			EvRoute: true, EvCert: true, EvCertOK: false, EvOffline: false, EvOnline: false,
-			EvShift: true, EvShiftOK: false, EvJitter: true, EvJitterOK: false, EvPattern: true, EvLearned: true},
-		AnomalySensitivity: "normal",
-		Checks:             map[string]*CheckSettings{}}
+			EvShift: true, EvShiftOK: false, EvJitter: true, EvJitterOK: false, EvPattern: true, EvLearned: true, EvGroup: true, EvGroupOK: false},
+		AnomalySensitivity: "normal", GroupMin: 3,
+		Checks: map[string]*CheckSettings{}}
 }
 
 // sanitize keeps values in sane ranges (the file and the API are both inputs).
@@ -94,6 +98,9 @@ func (s *Settings) sanitize() {
 	clampI(&s.RouteConfirm, 1, 20, d.RouteConfirm)
 	clampI(&s.TraceInterval, 60, 3600, d.TraceInterval)
 	clampI(&s.CertDays, 0, 365, d.CertDays)
+	if s.GroupMin < 2 || s.GroupMin > 100 { // also a settings file from before (no value)
+		s.GroupMin = d.GroupMin
+	}
 	switch s.AnomalySensitivity {
 	case "off", "low", "normal", "high":
 	default:

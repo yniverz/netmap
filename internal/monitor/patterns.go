@@ -271,27 +271,45 @@ type IncidentRef struct {
 	End   time.Time `json:"end"`
 }
 
-// MarkExpected turns anomaly incidents into a known pattern (repeat: daily | weekly).
-func (m *Monitor) MarkExpected(refs []IncidentRef, repeat string) (*Pattern, error) {
+// MarkExpected turns anomaly incidents into known patterns (repeat: daily | weekly) – one per kind of
+// deviation (a group incident can mix unusual latency and unusual jitter).
+func (m *Monitor) MarkExpected(refs []IncidentRef, repeat string) ([]*Pattern, error) {
 	if repeat != "daily" && repeat != "weekly" {
 		return nil, errors.New("repeat must be daily or weekly")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var sig string
-	var members []PatternMember
-	var first, last time.Time
-	seen := map[key]bool{}
+	bySig := map[string][]IncidentRef{}
+	var sigs []string
 	for _, r := range refs {
 		s := map[string]string{EvShift: SigShift, EvJitter: SigJitter}[r.Kind]
 		if s == "" || r.Start.IsZero() {
 			continue
 		}
-		if sig == "" {
-			sig = s
+		if bySig[s] == nil {
+			sigs = append(sigs, s)
 		}
+		bySig[s] = append(bySig[s], r)
+	}
+	if len(sigs) == 0 {
+		return nil, errors.New("no unusual-latency or unusual-jitter incident given")
+	}
+	var out []*Pattern
+	for _, sig := range sigs {
+		out = append(out, m.markOne(bySig[sig], sig, repeat))
+	}
+	m.stateDirty = true
+	m.savePatterns()
+	return out, nil
+}
+
+func (m *Monitor) markOne(refs []IncidentRef, sig, repeat string) *Pattern {
+	var members []PatternMember
+	var first, last time.Time
+	seen := map[key]bool{}
+	for _, r := range refs {
 		k := key{r.Check, r.By}
-		if s != sig || seen[k] {
+		if seen[k] {
 			continue
 		}
 		seen[k] = true
@@ -310,9 +328,6 @@ func (m *Monitor) MarkExpected(refs []IncidentRef, repeat string) (*Pattern, err
 		if end.After(last) {
 			last = end
 		}
-	}
-	if len(members) == 0 {
-		return nil, errors.New("no unusual-latency or unusual-jitter incident given")
 	}
 	day := localDay(first, m.loc())
 	startMin := int(first.Sub(day).Minutes()) / 5 * 5
@@ -334,9 +349,7 @@ func (m *Monitor) MarkExpected(refs []IncidentRef, repeat string) (*Pattern, err
 			}
 		}
 	}
-	m.stateDirty = true
-	m.savePatterns()
-	return p, nil
+	return p
 }
 
 func patternName(p *Pattern) string {
