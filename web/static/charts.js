@@ -102,21 +102,27 @@ function latencySVG(d, W, H, o = {}) {
   const ymax = Math.max(1, Math.min(top, p95 * 3)) * 1.1;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
   const bw = Math.max(1, (W - L) * bs * 1000 / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1, o.marks), line = '';
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1, o.marks), line = '', conn = '';
+  let prev = null; // the previous bucket's median, to join the steps like SmokePing does
   list.forEach(b => {
-    const xx = x(b.t); if (xx + bw < L) return;
+    const xx = x(b.t); if (xx + bw < L) { prev = null; return; }
     const x0 = Math.max(L, xx), w = Math.min(bw, xx + bw - x0);
-    if (b.med == null) { s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" class="gdown"><title>${when(b.t)}: no answer</title></rect>`; return; }
+    if (b.med == null) { prev = null; s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" class="gdown"><title>${when(b.t)}: no answer</title></rect>`; return; }
+    const my = y(b.med);
+    if (prev && b.t - prev.t === bs * 1000 && Math.abs(my - prev.my) > 0.4) {
+      conn += `<line x1="${x0}" x2="${x0}" y1="${prev.my.toFixed(1)}" y2="${my.toFixed(1)}" class="gconn"/>`; // vertical step between neighbours
+    }
+    prev = { t: b.t, my };
     const v = b.vals, layers = Math.floor(v.length / 2);
     for (let i = 0; i < layers; i++) {
       const lo = v[i], hi = v[v.length - 1 - i];
       s += `<rect x="${x0}" y="${y(hi)}" width="${w}" height="${Math.max(0.6, y(lo) - y(hi))}" class="gsmoke" style="opacity:${(0.75 / layers).toFixed(3)}"/>`;
     }
-    line += `<rect x="${x0}" y="${y(b.med) - 1}" width="${Math.max(w, 1.2)}" height="2" fill="${lossColor(b.loss)}"/>`;
+    line += `<rect x="${x0}" y="${(my - 0.7).toFixed(1)}" width="${Math.max(w, 1.2)}" height="1.4" fill="${lossColor(b.loss)}"/>`;
     if (v[v.length - 1] > ymax) line += clipMark(x0 + w / 2, 6, `slowest echo ${fmtMs(v[v.length - 1])} – above the scale`);
     s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" fill="transparent"><title>${when(b.t)} (${Math.round(bs / 60)} min): median ${fmtMs(b.med)}, ${fmtMs(v[0])} – ${fmtMs(v[v.length - 1])}, loss ${Math.round(b.loss * 100)}%</title></rect>`;
   });
-  return s + line + '</svg>';
+  return s + conn + line + '</svg>';
 }
 function latencyStats(d) {
   if (!d || !d.points?.length) return '';

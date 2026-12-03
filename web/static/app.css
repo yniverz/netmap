@@ -53,6 +53,7 @@ aside{border-right:1px solid var(--border);background:var(--panel);display:flex;
 .gtext{font-size:10px;fill:var(--faint);font-family:var(--mono)}
 .gband{fill:var(--line);opacity:.45}
 .gsmoke{fill:var(--text);background:var(--text)}
+.gconn{stroke:var(--text);stroke-width:1;opacity:.7}
 .gdown{fill:var(--bad);opacity:.25;background:var(--bad)}
 .gloss{fill:var(--bad);opacity:.6}
 .gjw{fill:var(--text);background:var(--text);opacity:.18}
