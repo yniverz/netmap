@@ -392,12 +392,12 @@ function linkLine(info) {
   if (l.status !== 'Connected') return `<p class="muted">${esc(l.status)}${l.status === 'Idle' ? ' – no tunnel right now (lazy connection: NetBird connects on demand, or the peer is away)' : ''}${at}</p>`;
   const kind = l.type === 'Relayed' ? `<b>relayed</b> via ${esc(l.relay)}` : '<b>direct (P2P)</b>';
   const ago = l.handshake ? ` · last WireGuard handshake ${dur(Date.now() - Date.parse(l.handshake))} ago` : '';
-  return `<p>${kind} · <span class="mono">${esc(l.local || '?')}</span> (${esc(l.local_type || '?')}) → <span class="mono">${esc(l.remote || '?')}</span> (${esc(l.remote_type || '?')})${l.latency_ms ? ` · ${fmtMs(l.latency_ms)}` : ''}${ago}<span class="muted">${at}</span></p>`;
+  return `<p>${kind} · <span class="mono">${esc(l.local || '?')}</span> (${esc(l.local_type || '?')}) → <span class="mono">${esc(l.remote || '?')}</span> (${esc(l.remote_type || '?')})${l.latency_ms ? ` · NetBird latency ${fmtMs(l.latency_ms)}` : ''}${ago}<span class="muted">${at}</span></p>`;
 }
 function routeBlock(info, w, note, showTarget) {
   if (!info.current) return '<span class="muted">No traceroute yet (one every few minutes).</span>';
   const cur = info.current;
-  let h = `<div class="muted">${showTarget ? `to <span class="mono">${esc(cur.target)}</span>: ` : ''}${cur.reached ? 'reaches the target' : showTarget ? 'the endpoint itself doesn\'t answer traceroutes (firewall / NAT) – the path ends at the last router that did' : 'does not reach the target'} in ${cur.hops.length} hop${cur.hops.length === 1 ? '' : 's'} · traced ${when(cur.time)}${cur.error ? ' · ' + esc(cur.error) : ''}${note ? ' · ' + esc(note) : ''}</div>` + hopsTable(cur);
+  let h = `<div class="muted">${showTarget ? `to <span class="mono">${esc(cur.target)}</span>: ` : ''}${cur.hops.length} hop${cur.hops.length === 1 ? '' : 's'}, ${cur.reached ? 'reaches the target' : showTarget ? 'the endpoint itself doesn\'t answer traceroutes (firewall / NAT) – the path ends at the last router that did' : 'does not reach the target'} · traced ${when(cur.time)}${cur.error ? ' · ' + esc(cur.error) : ''}${note ? ' · ' + esc(note) : ''}</div>` + hopsTable(cur);
   if (info.candidate) h += `<p class="warnc">A different route was seen once at ${when(info.candidate.time)} – waiting for confirmation.</p>`;
   const hist = (info.history || []).slice().reverse();
   const targets = new Set(hist.map(e => e.route.target)).size > 1;
