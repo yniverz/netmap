@@ -19,6 +19,7 @@ import (
 
 	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/model"
+	"github.com/yniverz/netmap/internal/nbstatus"
 	"github.com/yniverz/netmap/internal/overlay"
 	"github.com/yniverz/netmap/internal/tsdb"
 )
@@ -46,6 +47,8 @@ type Check struct {
 	Node    string `json:"node,omitempty"`
 	Service string `json:"service,omitempty"`
 	Trace   bool   `json:"trace,omitempty"` // traceroute companion of a ping check
+	// Underlay marks the traceroute of the internet path under a peer's NetBird tunnel (ID "under:peer:…").
+	Underlay bool `json:"underlay,omitempty"`
 	// Group is where the target sits, derived from the map: [site, host] for map boxes, ["Web services",
 	// parent domain] for reverse-proxy services, ["Internet"] for extra checks without a box.
 	Group  []string `json:"group,omitempty"`
@@ -94,6 +97,9 @@ type Monitor struct {
 	anom               map[key]*anomState
 	patterns           []*Pattern
 	group              groupState
+	links              map[string]nbstatus.Link // netmap's own NetBird connections, by mesh IP
+	linksAt            time.Time
+	linksErr           string
 	started            time.Time
 }
 
@@ -222,6 +228,7 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 			m.peerOnline(c, c.online)
 		}
 	}
+	m.syncUnderlay(out)
 	m.checks = out
 	now := time.Now()
 	for id := range out {
@@ -439,6 +446,7 @@ type CheckStatus struct {
 	Baseline   float64        `json:"baseline,omitempty"`
 	RouteHops  int            `json:"route_hops,omitempty"`
 	RouteMoved time.Time      `json:"route_changed,omitzero"`
+	Link       *nbstatus.Link `json:"link,omitempty"` // peers: how netmap's NetBird client reaches it
 	Muted      time.Time      `json:"muted_until,omitzero"`
 	Reason     string         `json:"reason,omitempty"` // the state in words
 }
@@ -617,6 +625,11 @@ func (m *Monitor) Status() Status {
 					cs.RouteHops = len(t.route.Hops)
 				}
 				cs.RouteMoved = t.RouteChange
+			}
+			if c.peer {
+				if l, ok := m.links[c.Target]; ok {
+					cs.Link = &l
+				}
 			}
 			if s := m.settings.Checks[c.ID]; s != nil && now.Before(s.MuteUntil) {
 				cs.Muted = s.MuteUntil

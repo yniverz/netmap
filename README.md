@@ -139,6 +139,16 @@ history keeps only changes; a new route has to be seen twice in a row before it 
 flap otherwise). On Linux traceroute needs no privileges either (unprivileged ICMP socket + `IP_RECVERR`, like
 `tracepath`); `netmap trace <host>` and `netmap ping <host>` run one measurement from the command line.
 
+**The path under the tunnel** – inside NetBird every peer is one hop away, so a peer's traceroute says little. When
+netmap runs on a NetBird peer, it can also trace the *internet* path the tunnel takes: give it the output of
+`netbird status --json` as a file (`NETMAP_NETBIRD_STATUS`) – the container can't ask the daemon itself, a small host
+timer writes it every 30 s (`examples/netbird-status/`: script, service, timer; mount `/var/lib/netmap-nbstatus`
+read-only). For every peer with a tunnel netmap then traces to the peer's endpoint (its public address for a direct
+P2P connection, IPv4 or IPv6) or, for a relayed connection, to the relay – only that half is visible from here. The
+target follows the endpoint, so a laptop that moves gets its new path traced right away; these paths are history in
+the check's route section (with the connection type and ICE candidates), never route-change alerts. Peers without
+a tunnel right now (lazy/idle, away) are not traced; a status file older than 3 minutes stops the traces.
+
 **Alerts** – Kuma-style down/up with retries (down after 3 failed checks, up after 2 good ones), latency jumps
 against each check's own normal level (median of the last 24 h, once a check has 3 h of history: alert above
 2× normal and +20 ms – +100 ms for HTTPS checks – for 3 minutes),

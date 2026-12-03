@@ -367,17 +367,45 @@ function hopsTable(r) {
 }
 function renderRoute(info) {
   const el = $('#route'); if (!el) return;
-  if (!info.current) { el.innerHTML = '<span class="muted">No traceroute yet (every 10 minutes).</span>'; return; }
-  const cur = info.current;
-  let h = `<div class="muted">${cur.reached ? 'reaches the target' : 'does not reach the target'} in ${cur.hops.length} hops · traced ${when(cur.time)}${cur.error ? ' · ' + esc(cur.error) : ''}</div>` + hopsTable(cur);
-  if (info.candidate) h += `<p class="warnc">A different route was seen once at ${when(info.candidate.time)} – waiting for confirmation.</p>`;
-  const hist = (info.history || []).slice().reverse();
-  if (hist.length > 1) {
-    h += '<h3>Route history</h3><table class="t"><tr><th>from</th><th>until</th><th>hops</th><th>path</th></tr>' + hist.map((e, i) =>
-      `<tr class="click" data-hist="${i}"><td>${when(e.from)}</td><td>${when(e.until)}</td><td>${e.route.hops.length}</td><td class="mono">${esc(e.route.hops.filter(x => x.ip).map(x => x.name || x.ip).slice(1, 6).join(' › '))}</td></tr>`).join('') + '</table><div id="histhops"></div>';
+  const peer = info.link || info.underlay || info.link_error;
+  let h = '';
+  if (peer) h += `<h4>NetBird tunnel</h4>${linkLine(info)}`;
+  h += routeBlock(info, 't', peer ? 'Inside the tunnel every peer is one hop away.' : '');
+  if (peer) {
+    h += `<h4>Internet path under the tunnel</h4>`;
+    const l = info.link, relayed = l?.type === 'Relayed';
+    if (relayed) h += `<p class="muted">The tunnel goes through the relay <b>${esc(l.relay)}</b>: this is the path to the relay – the peer's own way to the relay can't be seen from here.</p>`;
+    if (info.underlay) h += routeBlock(info.underlay, 'u', '', true);
+    else h += `<span class="muted">${l?.status === 'Connected' ? 'First trace runs within a minute.' : 'Traced while a tunnel is up – none yet.'}</span>`;
   }
   el.innerHTML = h;
-  el.querySelectorAll('[data-hist]').forEach(tr => tr.addEventListener('click', () => { $('#histhops').innerHTML = hopsTable(hist[+tr.dataset.hist].route); }));
+  el.querySelectorAll('[data-hist]').forEach(tr => tr.addEventListener('click', () => {
+    const [w, i] = tr.dataset.hist.split(':'), src = w === 'u' ? info.underlay : info;
+    $('#histhops-' + w).innerHTML = hopsTable((src.history || []).slice().reverse()[+i].route);
+  }));
+}
+// how netmap's own NetBird client reaches the peer right now (from `netbird status`)
+function linkLine(info) {
+  const l = info.link, at = info.link_at ? ` · status ${when(info.link_at)}` : '';
+  if (info.link_error) return `<p class="warnc">NetBird status not readable: ${esc(info.link_error)}</p>`;
+  if (!l) return `<p class="muted">netmap's NetBird client has no connection to this peer${at}.</p>`;
+  if (l.status !== 'Connected') return `<p class="muted">${esc(l.status)}${l.status === 'Idle' ? ' – no tunnel right now (lazy connection: NetBird connects on demand, or the peer is away)' : ''}${at}</p>`;
+  const kind = l.type === 'Relayed' ? `<b>relayed</b> via ${esc(l.relay)}` : '<b>direct (P2P)</b>';
+  const ago = l.handshake ? ` · last WireGuard handshake ${dur(Date.now() - Date.parse(l.handshake))} ago` : '';
+  return `<p>${kind} · <span class="mono">${esc(l.local || '?')}</span> (${esc(l.local_type || '?')}) → <span class="mono">${esc(l.remote || '?')}</span> (${esc(l.remote_type || '?')})${l.latency_ms ? ` · ${fmtMs(l.latency_ms)}` : ''}${ago}<span class="muted">${at}</span></p>`;
+}
+function routeBlock(info, w, note, showTarget) {
+  if (!info.current) return '<span class="muted">No traceroute yet (one every few minutes).</span>';
+  const cur = info.current;
+  let h = `<div class="muted">${showTarget ? `to <span class="mono">${esc(cur.target)}</span>: ` : ''}${cur.reached ? 'reaches the target' : showTarget ? 'the endpoint itself doesn\'t answer traceroutes (firewall / NAT) – the path ends at the last router that did' : 'does not reach the target'} in ${cur.hops.length} hop${cur.hops.length === 1 ? '' : 's'} · traced ${when(cur.time)}${cur.error ? ' · ' + esc(cur.error) : ''}${note ? ' · ' + esc(note) : ''}</div>` + hopsTable(cur);
+  if (info.candidate) h += `<p class="warnc">A different route was seen once at ${when(info.candidate.time)} – waiting for confirmation.</p>`;
+  const hist = (info.history || []).slice().reverse();
+  const targets = new Set(hist.map(e => e.route.target)).size > 1;
+  if (hist.length > 1) {
+    h += `<h4>Route history</h4><table class="t"><tr><th>from</th><th>until</th>${targets ? '<th>to</th>' : ''}<th>hops</th><th>path</th></tr>` + hist.map((e, i) =>
+      `<tr class="click" data-hist="${w}:${i}"><td>${when(e.from)}</td><td>${when(e.until)}</td>${targets ? `<td class="mono">${esc(e.route.target)}</td>` : ''}<td>${e.route.hops.length}</td><td class="mono">${esc(e.route.hops.filter(x => x.ip).map(x => x.name || x.ip).slice(1, 6).join(' › '))}</td></tr>`).join('') + `</table><div id="histhops-${w}"></div>`;
+  }
+  return h;
 }
 
 // ---------- incidents ----------

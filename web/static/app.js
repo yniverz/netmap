@@ -615,6 +615,8 @@ function monitorHtml(filter) {
   cs.forEach(c => {
     h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b> · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))} <a class="mlink" href="monitor#checks/${encodeURIComponent(c.id + '|' + c.by)}">open in monitoring →</a>${c.state !== 'up' && c.reason ? `<div class="muted" style="font-size:12px">${esc(c.reason)}</div>` : ''}</div>`;
     if (c.last?.cert_expiry) h += `<div class="rule">certificate valid until ${esc(c.last.cert_expiry.slice(0, 10))}</div>`;
+    if (c.link) h += `<div class="rule" style="font-size:12px">${c.link.status !== 'Connected' ? `NetBird: ${esc(c.link.status)} – no tunnel from netmap right now`
+      : `NetBird: ${c.link.type === 'Relayed' ? 'relayed via ' + esc(c.link.relay) : 'direct (P2P)'} to <span class="mono">${esc(c.link.remote || '?')}</span> – internet path in monitoring`}</div>`;
     h += `<div class="graph" data-check="${esc(c.id)}" data-by="${esc(c.by)}"></div>`;
   });
   return h;

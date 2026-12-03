@@ -1,0 +1,13 @@
+[Unit]
+Description=NetBird connection status for netmap
+After=netbird.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/netmap-nbstatus
+StateDirectory=netmap-nbstatus
+StateDirectoryMode=0755
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

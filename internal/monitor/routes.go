@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/nbstatus"
 )
 
 // RouteEntry is one known route of a check: when it was first and last seen.
@@ -142,7 +144,7 @@ func (m *Monitor) recordRoute(c *Check, r checks.Route) {
 	if len(r.Hops) == 0 {
 		return
 	}
-	if pc := m.checks[strings.TrimPrefix(c.ID, "trace:")]; pc != nil && pc.peer && !pc.online {
+	if pc := m.checks[parentCheck(c.ID)]; pc != nil && pc.peer && !pc.online {
 		return // NetBird says the peer is away: there is no route to follow, only "unreachable"
 	}
 	a := m.alerts[k]
@@ -156,9 +158,10 @@ func (m *Monitor) recordRoute(c *Check, r checks.Route) {
 		a.route = &last
 	}
 	switch {
-	case a.route == nil:
+	case a.route == nil, a.route.Target != r.Target:
+		// first route, or another destination (an underlay endpoint moved): nothing to confirm
 		h = append(h, RouteEntry{From: r.Time, Until: r.Time, Route: r})
-		a.route = &r
+		a.route, a.candidate, a.candCount = &r, nil, 0
 	case checks.SameRoute(*a.route, r):
 		a.candidate, a.candCount = nil, 0
 		if len(h) > 0 {
@@ -177,6 +180,9 @@ func (m *Monitor) recordRoute(c *Check, r checks.Route) {
 			from := a.candidate.Time // the first traceroute that showed the new path
 			h = append(h, RouteEntry{From: from, Until: r.Time, Route: r})
 			a.route, a.candidate, a.candCount, a.RouteChange = &r, nil, 0, from
+			if c.Underlay {
+				break // a roaming client's internet path is history, not an incident
+			}
 			m.appendEvent(Event{Time: from.UTC(), Check: c.ID, By: r.Runner, Name: c.Name, Kind: EvRoute, Problem: true,
 				Message: fmt.Sprintf("%s: route changed – %s", c.Name, describeChange(old, r))})
 		}
@@ -193,13 +199,24 @@ type RouteInfo struct {
 	Current   *checks.Route `json:"current,omitempty"`
 	Candidate *checks.Route `json:"candidate,omitempty"`
 	History   []RouteEntry  `json:"history"`
+	// for NetBird peers: the internet path under the tunnel and how the tunnel is connected right now
+	Underlay *RouteInfo     `json:"underlay,omitempty"`
+	Link     *nbstatus.Link `json:"link,omitempty"`
+	LinkAt   time.Time      `json:"link_at,omitzero"`
+	LinkErr  string         `json:"link_error,omitempty"`
 }
 
-// Route returns the route data of a ping check (its traceroute companion) for one runner.
-func (m *Monitor) Route(check, by string) RouteInfo {
-	k := key{"trace:" + check, by}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+// parentCheck: "trace:peer:x" / "under:peer:x" -> "peer:x".
+func parentCheck(id string) string {
+	for _, p := range []string{"trace:", "under:"} {
+		if strings.HasPrefix(id, p) {
+			return id[len(p):]
+		}
+	}
+	return id
+}
+
+func (m *Monitor) routeInfo(k key) RouteInfo {
 	info := RouteInfo{History: append([]RouteEntry{}, m.routeHistory(k)...)}
 	if a := m.alerts[k]; a != nil {
 		info.Current, info.Candidate = a.route, a.candidate
@@ -207,6 +224,73 @@ func (m *Monitor) Route(check, by string) RouteInfo {
 	if info.Current == nil && len(info.History) > 0 {
 		r := info.History[len(info.History)-1].Route
 		info.Current = &r
+	}
+	return info
+}
+
+// SetLinks takes a new read of netmap's NetBird status (see package nbstatus); err keeps the old links
+// for display but stops the underlay traces, as their targets may be stale.
+func (m *Monitor) SetLinks(s nbstatus.Snapshot, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.linksErr = err.Error()
+		m.links = nil
+	} else {
+		m.linksErr, m.links, m.linksAt = "", s.Links, s.Time
+	}
+	m.syncUnderlay(m.checks)
+}
+
+// syncUnderlay keeps one underlay traceroute per NetBird peer that netmap has a tunnel to: to the peer's
+// public endpoint for a direct (P2P) tunnel, to the relay for a relayed one. The target follows the
+// endpoint, so a laptop that moves gets its new path traced right away (m.mu held).
+func (m *Monitor) syncUnderlay(out map[string]*Check) {
+	now := time.Now()
+	for id, c := range out {
+		if c.Underlay {
+			if pc := out[parentCheck(id)]; pc == nil || m.links[pc.Target].UnderlayTarget() == "" {
+				delete(out, id)
+			}
+		}
+	}
+	for _, c := range out {
+		if !c.peer {
+			continue
+		}
+		target := m.links[c.Target].UnderlayTarget()
+		if target == "" {
+			continue
+		}
+		id := "under:" + c.ID
+		if old := out[id]; old != nil && old.Target == target {
+			continue
+		}
+		if old := m.checks[id]; old != nil && old.Target == target {
+			out[id] = old
+			continue
+		}
+		out[id] = &Check{Spec: checks.Spec{ID: id, Kind: checks.Trace, Target: target, Interval: m.settings.TraceInterval},
+			Name: c.Name, Runner: Server, Node: c.Node, Trace: true, Underlay: true, Group: c.Group}
+		m.nextRun[id] = now.Add(time.Duration(rand.IntN(10)) * time.Second) // new endpoint: trace it soon
+	}
+}
+
+// Route returns the route data of a ping check (its traceroute companion) for one runner; for NetBird
+// peers also the underlay path and the tunnel's connection.
+func (m *Monitor) Route(check, by string) RouteInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	info := m.routeInfo(key{"trace:" + check, by})
+	if c := m.checks[check]; c != nil && c.peer && by == Server {
+		u := m.routeInfo(key{"under:" + check, Server})
+		if u.Current != nil || len(u.History) > 0 {
+			info.Underlay = &u
+		}
+		if l, ok := m.links[c.Target]; ok {
+			info.Link = &l
+		}
+		info.LinkAt, info.LinkErr = m.linksAt, m.linksErr
 	}
 	return info
 }

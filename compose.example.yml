@@ -20,12 +20,16 @@ services:
       # NETMAP_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_token
       # NETMAP_TELEGRAM_CHAT: "123456789"
       # NETMAP_PUBLIC_URL: https://netmap.example.com
+      # on a NetBird peer: trace the internet path under each tunnel (host timer in examples/netbird-status/,
+      # plus the volume below):
+      # NETMAP_NETBIRD_STATUS: /nbstatus/status.json
     sysctls:
       net.ipv4.ping_group_range: "0 2147483647"   # ping + traceroute without root
     volumes:
       - data:/data
       - ./overlay.yaml:/config/overlay.yaml:ro
       - ./netbird_token:/run/secrets/netbird_token:ro
+      # - /var/lib/netmap-nbstatus:/nbstatus:ro
 
 volumes:
   data:

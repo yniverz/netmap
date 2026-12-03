@@ -18,6 +18,7 @@ import (
 
 	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/monitor"
+	"github.com/yniverz/netmap/internal/nbstatus"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
 	"github.com/yniverz/netmap/internal/probe"
@@ -238,6 +239,11 @@ func run(log *slog.Logger) error {
 	go srv.Run(ctx)
 	if mon != nil {
 		go mon.Run(ctx)
+		if path := env("NETMAP_NETBIRD_STATUS", ""); path != "" {
+			// `netbird status --json` of the host's NetBird client, refreshed by a host timer (see docs):
+			// gives the underlay traceroutes their targets
+			go readLinks(ctx, log, mon, path)
+		}
 	}
 
 	addr := env("NETMAP_LISTEN", ":8080")
@@ -298,4 +304,31 @@ func healthcheck() int {
 		return 1
 	}
 	return 0
+}
+
+func readLinks(ctx context.Context, log *slog.Logger, mon *monitor.Monitor, path string) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	lastErr := "-"
+	for {
+		snap, err := nbstatus.Read(path, 3*time.Minute)
+		mon.SetLinks(snap, err)
+		e := ""
+		if err != nil {
+			e = err.Error()
+		}
+		if e != lastErr {
+			if err != nil {
+				log.Warn("NetBird status file not usable: no underlay traceroutes", "path", path, "err", err)
+			} else {
+				log.Info("NetBird status file read", "path", path, "peers", len(snap.Links))
+			}
+			lastErr = e
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

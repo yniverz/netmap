@@ -73,6 +73,9 @@ func reverseName(ctx context.Context, ip string) string {
 // unprivTrace is the Linux error-queue tracer (trace_linux.go); nil elsewhere.
 var unprivTrace func(ctx context.Context, dst net.IP, maxHops, base int) (map[int]Hop, error)
 
+// unprivTrace6 is its IPv6 counterpart (trace_linux.go); nil elsewhere.
+var unprivTrace6 func(ctx context.Context, dst net.IP, maxHops, base int) (map[int]Hop, error)
+
 // RunTrace sends one ICMP echo per TTL (all at once) and collects "time exceeded" answers.
 // Needs a raw ICMP socket (CAP_NET_RAW) on Linux; elsewhere it tries an unprivileged one.
 func RunTrace(ctx context.Context, s Spec) Route {
@@ -80,6 +83,18 @@ func RunTrace(ctx context.Context, s Spec) Route {
 	maxHops := s.Count
 	if maxHops <= 0 || maxHops > 30 {
 		maxHops = 20
+	}
+	if ip := net.ParseIP(s.Target); ip != nil && ip.To4() == nil {
+		// IPv6 (e.g. a NetBird peer's public endpoint): unprivileged ICMPv6 tracer
+		if unprivTrace6 == nil {
+			rt.Error = "IPv6 traceroute is only implemented on Linux"
+			return rt
+		}
+		got, err := unprivTrace6(ctx, ip, maxHops, rand.IntN(0x8000))
+		if err != nil {
+			rt.Error = err.Error()
+		}
+		return finishRoute(ctx, rt, got, ip, maxHops)
 	}
 	dst, err := resolve4(ctx, s.Target)
 	if err != nil {

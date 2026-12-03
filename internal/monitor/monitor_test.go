@@ -8,6 +8,7 @@ import (
 
 	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/model"
+	"github.com/yniverz/netmap/internal/nbstatus"
 	"github.com/yniverz/netmap/internal/overlay"
 )
 
@@ -132,5 +133,64 @@ func TestServiceMonitorFalse(t *testing.T) {
 	defer m.mu.Unlock()
 	if m.checks["svc:keep.example.com"] == nil || m.checks["svc:skip.example.com"] != nil {
 		t.Fatalf("checks: %v", m.checks)
+	}
+}
+
+func TestUnderlayFollowsTheEndpoint(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir(), LocalNets: []netip.Prefix{netip.MustParsePrefix("100.64.0.0/16")}})
+	md := &model.Model{Nodes: []*model.Node{{ID: "laptop", Kind: "peer", Label: "laptop", IP: "100.64.0.3", Connected: true}}}
+	m.Derive(md, nil)
+	if _, ok := m.checks["under:peer:laptop"]; ok {
+		t.Fatal("no underlay check without NetBird status")
+	}
+	link := func(remote string) nbstatus.Snapshot {
+		return nbstatus.Snapshot{Time: time.Now(), Links: map[string]nbstatus.Link{"100.64.0.3": {MeshIP: "100.64.0.3", Status: "Connected", Type: "P2P", Remote: remote}}}
+	}
+	m.SetLinks(link("[2001:db8:2::1]:51820"), nil)
+	u := m.checks["under:peer:laptop"]
+	if u == nil || u.Target != "2001:db8:2::1" || !u.Underlay || u.Runner != Server {
+		t.Fatalf("underlay check: %+v", u)
+	}
+	m.Derive(md, nil) // a map refresh keeps it
+	if m.checks["under:peer:laptop"] != u {
+		t.Fatal("Derive dropped or rebuilt the underlay check")
+	}
+	route := func(target, hop string) checks.Route {
+		return checks.Route{Check: u.ID, Runner: Server, Time: time.Now(), Target: target, Reached: true,
+			Hops: []checks.Hop{{TTL: 1, IP: "10.0.0.1"}, {TTL: 2, IP: hop}, {TTL: 3, IP: target}}}
+	}
+	m.recordRoute(u, route("2001:db8:2::1", "2001:db8:9::1"))
+	m.recordRoute(u, route("2001:db8:2::1", "2001:db8:9::2"))
+	m.recordRoute(u, route("2001:db8:2::1", "2001:db8:9::2"))
+	// the laptop moves: new endpoint, traced at once, its path is history right away
+	m.SetLinks(link("198.51.100.20:4500"), nil)
+	u2 := m.checks["under:peer:laptop"]
+	if u2 == nil || u2.Target != "198.51.100.20" {
+		t.Fatalf("moved: %+v", u2)
+	}
+	m.recordRoute(u2, route("198.51.100.20", "198.51.100.1"))
+	info := m.Route("peer:laptop", Server)
+	if info.Underlay == nil || len(info.Underlay.History) != 3 || info.Underlay.Current.Target != "198.51.100.20" || info.Link == nil {
+		t.Fatalf("underlay info: %+v", info.Underlay)
+	}
+	if k := kinds(m); k != "" {
+		t.Fatalf("underlay route changes must not be incidents: %s", k)
+	}
+	// idle: no tunnel, nothing to trace – the history stays readable
+	m.SetLinks(nbstatus.Snapshot{Links: map[string]nbstatus.Link{"100.64.0.3": {MeshIP: "100.64.0.3", Status: "Idle"}}}, nil)
+	if _, ok := m.checks["under:peer:laptop"]; ok {
+		t.Fatal("idle peer still traced")
+	}
+	if info := m.Route("peer:laptop", Server); info.Underlay == nil || len(info.Underlay.History) != 3 {
+		t.Fatal("history lost")
+	}
+	var st CheckStatus
+	for _, c := range m.Status().Checks {
+		if c.ID == "peer:laptop" {
+			st = c
+		}
+	}
+	if st.Link == nil || st.Link.Status != "Idle" {
+		t.Fatalf("status link: %+v", st.Link)
 	}
 }

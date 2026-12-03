@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the NetBird connection status for netmap every 30 s
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=30s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target
