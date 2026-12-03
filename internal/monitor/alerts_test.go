@@ -252,3 +252,29 @@ func TestOneLostEchoIsNotDegraded(t *testing.T) {
 		}
 	}
 }
+
+func TestTraceIntervalSetting(t *testing.T) {
+	m, _ := newTest(t)
+	m.mu.Lock()
+	tr := m.checks["trace:ping:a"]
+	m.mu.Unlock()
+	if tr == nil || tr.Interval != 120 {
+		t.Fatalf("default trace interval: %+v", tr)
+	}
+	s := m.Settings()
+	s.TraceInterval = 300
+	if err := m.SetSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	iv := m.checks["trace:ping:a"].Interval
+	m.mu.Unlock()
+	if iv != 300 {
+		t.Fatalf("interval after change = %d", iv)
+	}
+	s.TraceInterval = 5 // below the minimum
+	m.SetSettings(s)
+	if got := m.Settings().TraceInterval; got != 120 {
+		t.Fatalf("out-of-range value must fall back to the default, got %d", got)
+	}
+}

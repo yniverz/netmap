@@ -205,9 +205,12 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 			c.Group = []string{"Internet"}
 		}
 	}
+	m.mu.RLock()
+	traceIv := m.settings.TraceInterval
+	m.mu.RUnlock()
 	for id, c := range out {
 		if c.Kind == checks.Ping {
-			t := &Check{Spec: checks.Spec{ID: "trace:" + id, Kind: checks.Trace, Target: c.Target, Interval: 600}, Name: c.Name,
+			t := &Check{Spec: checks.Spec{ID: "trace:" + id, Kind: checks.Trace, Target: c.Target, Interval: traceIv}, Name: c.Name,
 				Runner: c.Runner, Node: c.Node, Trace: true, Group: c.Group}
 			out[t.ID] = t
 		}

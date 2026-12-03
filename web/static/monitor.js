@@ -421,7 +421,8 @@ async function renderSettings() {
     ${num('latency_min_ms_http', '… for HTTPS checks', 'ms above normal (web requests vary much more than pings)')}
     ${num('latency_minutes', '… for', 'measurements in a row')}
     ${num('loss_percent', 'Packet loss alert at', '% average over the last 5 measurements')}
-    ${num('route_confirm', 'Route change after', 'traceroutes in a row showing the new route (every 10 min)')}
+    ${num('trace_interval', 'Traceroute every', `seconds per ping target (60–3600; more often = route changes noticed sooner)`)}
+    ${num('route_confirm', 'Route change after', `traceroutes in a row showing the new route (= after ${Math.round(SET.trace_interval * SET.route_confirm / 60)}–${Math.round(SET.trace_interval * (SET.route_confirm + 1) / 60)} min)`)}
     ${num('cert_days', 'Certificate warning', 'days before expiry')}
     <label for="s-anom">Anomaly detection</label><select id="s-anom">${['off', 'low', 'normal', 'high'].map(v => `<option ${SET.anomaly_sensitivity === v ? 'selected' : ''}>${v}</option>`).join('')}</select><span class="h">how far from its own normal (last 24 h and the same time on earlier days) a check's latency level or jitter must move before it is "unusual"</span>
     </div></div>
@@ -514,7 +515,7 @@ document.addEventListener('click', async e => {
     SET = await send('PUT', 'monitor/settings', SET); $('#cs-msg').textContent = 'saved'; return;
   }
   if (e.target.id === 's-save') {
-    ['down_after', 'up_after', 'latency_factor', 'latency_min_ms', 'latency_min_ms_http', 'latency_minutes', 'loss_percent', 'route_confirm', 'cert_days'].forEach(k => SET[k] = parseFloat($('#s-' + k).value));
+    ['down_after', 'up_after', 'latency_factor', 'latency_min_ms', 'latency_min_ms_http', 'latency_minutes', 'loss_percent', 'route_confirm', 'trace_interval', 'cert_days'].forEach(k => SET[k] = parseFloat($('#s-' + k).value));
     document.querySelectorAll('[data-notify]').forEach(cb => SET.notify[cb.dataset.notify] = cb.checked);
     SET.anomaly_sensitivity = $('#s-anom').value;
     try { SET = await send('PUT', 'monitor/settings', SET); $('#s-msg').textContent = 'saved'; renderSettings(); } catch (err) { $('#s-msg').textContent = err.message; }

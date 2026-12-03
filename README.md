@@ -134,7 +134,7 @@ Pings are SmokePing-style bursts (5 echoes every minute) stored as min / median 
 round-robin files: 1 min for 2 days, 5 min for 180 days, 1 h for 5 years, 1 day for 20 years (~2.5 MB per check).
 Each box gets a status dot; the details panel shows the graphs; the *Status* tab lists every check, problems first.
 
-Every pinged target is also **traced every 10 minutes** (ICMP with rising TTL, hop names via reverse DNS). The route
+Every pinged target is also **traced every 2 minutes** (configurable, 1–60 min) (ICMP with rising TTL, hop names via reverse DNS). The route
 history keeps only changes; a new route has to be seen twice in a row before it counts (load-balanced paths would
 flap otherwise). On Linux traceroute needs no privileges either (unprivileged ICMP socket + `IP_RECVERR`, like
 `tracepath`); `netmap trace <host>` and `netmap ping <host>` run one measurement from the command line.

@@ -18,6 +18,7 @@ type Settings struct {
 	LatencyMinutes   int     `json:"latency_minutes"`     // … for this many measurements in a row
 	LossPercent      float64 `json:"loss_percent"`        // alert when the loss over the last 5 measurements is at least this
 	RouteConfirm     int     `json:"route_confirm"`       // a new route must be seen this many times in a row
+	TraceInterval    int     `json:"trace_interval"`      // seconds between traceroutes of one target
 	CertDays         int     `json:"cert_days"`           // warn this many days before a certificate expires
 	// AnomalySensitivity: off | low | normal | high – how far from its normal a check must be
 	AnomalySensitivity string `json:"anomaly_sensitivity"`
@@ -59,7 +60,7 @@ const (
 
 func defaultSettings() *Settings {
 	return &Settings{DownAfter: 3, UpAfter: 2, LatencyFactor: 2, LatencyMinMs: 20, LatencyMinMsHTTP: 100, LatencyMinutes: 3, LossPercent: 20,
-		RouteConfirm: 2, CertDays: 14,
+		RouteConfirm: 2, TraceInterval: 120, CertDays: 14,
 		Notify: map[string]bool{EvDown: true, EvUp: true, EvLatency: true, EvLatencyOK: false, EvLoss: true, EvLossOK: false,
 			EvRoute: true, EvCert: true, EvCertOK: false, EvOffline: false, EvOnline: false,
 			EvShift: true, EvShiftOK: false, EvJitter: true, EvJitterOK: false, EvPattern: true, EvLearned: true},
@@ -91,6 +92,7 @@ func (s *Settings) sanitize() {
 	clampI(&s.LatencyMinutes, 1, 60, d.LatencyMinutes)
 	clampF(&s.LossPercent, 1, 100, d.LossPercent)
 	clampI(&s.RouteConfirm, 1, 20, d.RouteConfirm)
+	clampI(&s.TraceInterval, 60, 3600, d.TraceInterval)
 	clampI(&s.CertDays, 0, 365, d.CertDays)
 	switch s.AnomalySensitivity {
 	case "off", "low", "normal", "high":
@@ -141,6 +143,7 @@ func (m *Monitor) SetSettings(s Settings) error {
 	s.sanitize()
 	m.mu.Lock()
 	m.settings = &s
+	m.applyTraceInterval()
 	m.mu.Unlock()
 	return m.saveSettings()
 }
@@ -174,4 +177,20 @@ func (m *Monitor) Mute(check string, d time.Duration) error {
 	}
 	m.mu.Unlock()
 	return m.saveSettings()
+}
+
+// applyTraceInterval gives every traceroute the configured interval; a shorter one takes effect at
+// once instead of after the old, longer wait (m.mu held).
+func (m *Monitor) applyTraceInterval() {
+	iv := m.settings.TraceInterval
+	now := time.Now()
+	for id, c := range m.checks {
+		if !c.Trace || c.Interval == iv {
+			continue
+		}
+		c.Interval = iv
+		if next := now.Add(time.Duration(iv) * time.Second); m.nextRun[id].After(next) {
+			m.nextRun[id] = next
+		}
+	}
 }
