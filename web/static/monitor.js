@@ -27,7 +27,9 @@ function route() {
   const [tab, ...rest] = h.split('/');
   st.tab = tab === 'events' ? 'incidents' : ['overview', 'checks', 'incidents', 'settings'].includes(tab) ? tab : 'overview';
   if (st.tab === 'checks') {
-    st.sel = rest.length ? decodeURIComponent(rest.join('/')) : null;
+    const r = rest.length ? decodeURIComponent(rest.join('/')) : null;
+    st.folder = r && r.startsWith('~') ? r.slice(1) : null; // a folder: #checks/~Stuttgart›tower-cluster
+    st.sel = r && !st.folder ? r : null;
     // the state filter lives in the URL: #checks?state=degraded (plain #checks = no filter)
     const sf = new URLSearchParams(query).get('state');
     st.states = new Set(sf ? sf.split(',').filter(x => RANK[x] != null) : []);
@@ -42,9 +44,18 @@ function openCheck(k) {
   const h = '#checks/' + encodeURIComponent(k) + stateQuery();
   if (location.hash === h) { st.sel = k; render(); } else location.hash = h;
 }
-function deselect() { st.sel = null; st.mark = null; location.hash = 'checks' + stateQuery(); }
+function deselect() { st.sel = null; st.folder = null; st.mark = null; location.hash = 'checks' + stateQuery(); }
+function openFolder(k) {
+  const h = '#checks/' + encodeURIComponent('~' + k) + stateQuery();
+  if (location.hash === h) { st.folder = k; st.sel = null; render(); } else location.hash = h;
+}
+// the checks in a folder (key "site" or "site›host")
+function folderChecks(k) {
+  const [g1, g2] = k.split('›');
+  return (OV?.checks || []).filter(c => { const [a = 'Other', b = ''] = c.group || []; return a === g1 && (g2 === undefined || b === g2); });
+}
 function syncHash() { // keep the URL in step with the filter without re-routing
-  const base = 'checks' + (st.sel ? '/' + encodeURIComponent(st.sel) : '');
+  const base = 'checks' + (st.sel ? '/' + encodeURIComponent(st.sel) : st.folder ? '/' + encodeURIComponent('~' + st.folder) : '');
   history.replaceState(null, '', '#' + base + stateQuery());
 }
 
@@ -61,7 +72,7 @@ async function load() {
 function render(refresh) {
   if (!OV) return;
   if (st.tab === 'overview') renderOverview();
-  if (st.tab === 'checks') { renderChecks(); if (!refresh || st.sel || !$('#cdetail').innerHTML.trim()) renderDetail(refresh); }
+  if (st.tab === 'checks') { renderChecks(); if (!refresh || st.sel || st.folder || !$('#cdetail').innerHTML.trim()) renderDetail(refresh); }
   if (st.tab === 'incidents' && (!refresh || (!st.incLog && !incPast.before))) renderIncidents();
   if (st.tab === 'settings' && !refresh) renderSettings();
 }
@@ -183,7 +194,7 @@ function renderChecks() {
   let h = '';
   [...tree].map(([g1, sub]) => [g1, [...sub.values()].flat().sort(sorts[st.sort]), sub]).sort(order).forEach(([g1, all, sub]) => {
     const k1 = g1, o1 = isOpen(k1, all);
-    h += `<div class="ghead l1 ${o1 ? 'open' : ''}" data-g="${esc(k1)}"><span class="caret">▸</span><span class="gn">${esc(g1)}</span><span class="gc">${summary(all)}</span></div>`;
+    h += `<div class="ghead l1 ${o1 ? 'open' : ''} ${st.folder === k1 ? 'fsel' : ''}" data-g="${esc(k1)}"><span class="caret">▸</span><span class="gn">${esc(g1)}</span><span class="gc" data-gsel="${esc(k1)}" title="charts of all checks in this folder">${summary(all)}</span></div>`;
     if (!o1) return;
     // single checks and sub-folders are sorted together (a sub-folder ranks like its first check)
     const subs = [...sub], flatten = subs.length === 1 && subs[0][1].length < 4;
@@ -193,7 +204,7 @@ function renderChecks() {
     entries.forEach(e => {
       if (!e.g2) { h += crow(e.c); return; }
       const k2 = g1 + '›' + e.g2, o2 = isOpen(k2, e.list);
-      h += `<div class="ghead l2 ${o2 ? 'open' : ''}" data-g="${esc(k2)}"><span class="caret">▸</span><span class="gn">${esc(e.g2)}</span><span class="gc">${summary(e.list)}</span></div>`;
+      h += `<div class="ghead l2 ${o2 ? 'open' : ''} ${st.folder === k2 ? 'fsel' : ''}" data-g="${esc(k2)}"><span class="caret">▸</span><span class="gn">${esc(e.g2)}</span><span class="gc" data-gsel="${esc(k2)}" title="charts of all checks in this folder">${summary(e.list)}</span></div>`;
       if (o2) h += `<div class="gbody">${e.list.map(crow).join('')}</div>`;
     });
   });
@@ -227,6 +238,7 @@ async function series(k, range) {
 async function renderDetail(refresh) {
   const box = $('#cdetail');
   const c = st.sel && findCheck(st.sel);
+  if (st.folder) return renderFolder(box, refresh);
   if (!c) return renderGallery(box);
   if (refresh && box.dataset.shown === st.sel && box.dataset.shownRange === st.range) { updateDetailHead(c); return; }
   box.dataset.shown = st.sel; box.dataset.shownRange = st.range;
@@ -264,6 +276,37 @@ async function renderDetail(refresh) {
   renderCompare();
   if (c.kind === 'ping') api(`monitor/route?check=${encodeURIComponent(c.id)}&by=${encodeURIComponent(c.by)}`).then(renderRoute).catch(() => $('#route').innerHTML = '<span class="muted">no route data</span>');
 }
+// a folder: all its checks – their medians on top of each other, then one chart per check
+async function renderFolder(box, refresh) {
+  const fk = st.folder, cs = folderChecks(fk);
+  if (refresh && box.dataset.shown === '~' + fk && box.dataset.shownRange === st.range) return;
+  box.dataset.shown = '~' + fk; box.dataset.shownRange = st.range;
+  if (!cs.length) { box.innerHTML = `<h2>${esc(fk.replace('›', ' › '))}<button class="xbtn" data-deselect="1">×</button></h2><p class="muted">No checks in this folder.</p>`; return; }
+  const n = {}; cs.forEach(c => n[c.state] = (n[c.state] || 0) + 1);
+  const states = ['down', 'degraded', 'up', 'offline', 'unknown'].filter(x => n[x]).map(x => `<span class="badge ${x}">${n[x]} ${x}</span>`).join('');
+  // the overlay shows up to 10 lines: checks with problems first, then the slowest
+  const lat = c => c.last?.received ? c.last.med : -1;
+  const pick = [...cs].sort((a, b) => RANK[b.state] - RANK[a.state] || lat(b) - lat(a)).slice(0, 10);
+  let h = `<div id="dhead"><h2>📁 ${esc(fk.replace('›', ' › '))}<button class="xbtn" data-deselect="1" title="close (or click the folder's summary again)">×</button></h2>
+    <div class="badges">${states}<span class="badge">${cs.length} checks</span></div></div>`;
+  h += `<div class="ranges">${RANGES.map(r => `<button data-range="${r}" class="${r === st.range ? 'on' : ''}">${r}</button>`).join('')}</div>`;
+  h += `<h3>Medians on top of each other${cs.length > pick.length ? ` <span class="cnt">(${pick.length} of ${cs.length}: problems first, then the slowest)</span>` : ''}</h3><div id="fcmp"><div class="muted" style="padding:10px">loading…</div></div>`;
+  h += `<h3>Each check</h3><div class="fgrid">` + cs.map((c, i) => `<div class="fcard" data-k="${esc(keyOf(c))}" title="open this check">
+      <div class="ft"><span class="dot ${c.state}"></span><b>${esc(c.name)}</b><span class="muted">${esc(c.kind)}${c.port ? ' :' + c.port : ''} · ${c.last?.received ? fmtMs(c.last.med) : esc((c.last?.error || '–').slice(0, 30))}</span></div>
+      <div class="chart" id="fc-${i}"><div class="muted" style="padding:8px">loading…</div></div></div>`).join('') + '</div>';
+  box.innerHTML = h;
+  const [data, inc] = await Promise.all([Promise.all(cs.map(c => series(keyOf(c), st.range))), api('monitor/incidents?limit=300').catch(() => null)]);
+  if (box.dataset.shown !== '~' + fk) return;
+  const all = inc ? inc.current.concat(inc.past) : [];
+  cs.forEach((c, i) => {
+    const el = $('#fc-' + i); if (!el) return;
+    const marks = all.filter(x => x.check === c.id && (x.by === c.by || x.by === 'netbird')).map(x => incMark(x, false));
+    el.innerHTML = latencySVG(data[i], 760, 130, { range: st.range, marks });
+  });
+  const pk = pick.map(keyOf);
+  $('#fcmp').innerHTML = linesSVG(pk, pk.map(k => data[cs.findIndex(c => keyOf(c) === k)]));
+}
+
 // with no check selected: the latest incidents, each in the smallest range that fits it
 async function renderGallery(box) {
   box.dataset.shown = ''; box.dataset.shownRange = '';
@@ -297,12 +340,9 @@ function updateDetailHead(c) {
 }
 // SmokePing-style: per display bucket, every value of the points in it (min / median / max of each
 // minute) is stacked as grey "smoke" (darker towards the middle), the median is a line coloured by loss.
-async function renderCompare() {
-  const el = $('#cmp'); if (!el) return;
-  const keys = [st.sel, ...[...st.compare].filter(k => k !== st.sel)].slice(0, 8);
-  if (keys.length < 2) { el.innerHTML = '<p class="muted">Alt+click other checks in the list to compare their medians here.</p>'; return; }
-  const data = await Promise.all(keys.map(k => series(k, st.range)));
-  const W = 760, H = 190, L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5;
+// overlaid medians of several checks (one line each)
+function linesSVG(keys, data, W = 760, H = 190) {
+  const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5;
   const all = data.flatMap(d => (d?.points || []).filter(p => p.ok).map(p => p.med)).sort((a, b) => a - b);
   const ymax = Math.max(1, all.length ? all[Math.floor(all.length * 0.98)] * 1.2 : 1);
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
@@ -310,10 +350,16 @@ async function renderCompare() {
   data.forEach((d, i) => {
     let path = '', pen = false;
     (d?.points || []).forEach(p => { const xx = x(Date.parse(p.t)); if (xx < L || !p.ok) { pen = false; return; } path += (pen ? 'L' : 'M') + xx.toFixed(1) + ',' + y(p.med).toFixed(1); pen = true; });
-    s += `<path d="${path}" fill="none" stroke="${PALETTE[i % PALETTE.length]}" stroke-width="1.5"/>`;
+    s += `<path d="${path}" fill="none" stroke="${PALETTE[i % PALETTE.length]}" stroke-width="1.5"><title>${esc(findCheck(keys[i])?.name || keys[i])}</title></path>`;
   });
-  s += '</svg></div><div class="legend2">' + keys.map((k, i) => `<span><i style="background:${PALETTE[i % PALETTE.length]}"></i>${esc(findCheck(k)?.name || k)}</span>`).join('') + '</div>';
-  el.innerHTML = s;
+  return s + '</svg></div><div class="legend2">' + keys.map((k, i) => `<span><i style="background:${PALETTE[i % PALETTE.length]}"></i>${esc(findCheck(k)?.name || k)}</span>`).join('') + '</div>';
+}
+async function renderCompare() {
+  const el = $('#cmp'); if (!el) return;
+  const keys = [st.sel, ...[...st.compare].filter(k => k !== st.sel)].slice(0, 8);
+  if (keys.length < 2) { el.innerHTML = '<p class="muted">Alt+click other checks in the list to compare their medians here.</p>'; return; }
+  const data = await Promise.all(keys.map(k => series(k, st.range)));
+  el.innerHTML = linesSVG(keys, data);
 }
 function hopsTable(r) {
   return `<table class="t hops"><tr><th>#</th><th>address</th><th>name</th><th>rtt</th></tr>` + (r.hops || []).map(h =>
@@ -507,6 +553,8 @@ document.addEventListener('click', async e => {
     } else if (k.dataset.k !== st.sel) st.mark = null;
     openCheck(k.dataset.k); return;
   }
+  const gs = e.target.closest('[data-gsel]');
+  if (gs) { st.folder === gs.dataset.gsel ? deselect() : openFolder(gs.dataset.gsel); return; } // the summary selects the folder
   const gh = e.target.closest('[data-g]');
   if (gh) { st.open[gh.dataset.g] = !gh.classList.contains('open'); saveOpen(); renderChecks(); return; }
   if (e.target.closest('[data-fold]')) { const v = e.target.closest('[data-fold]').dataset.fold === 'open'; document.querySelectorAll('#crows [data-g]').forEach(g => st.open[g.dataset.g] = v); if (v) (OV.checks || []).forEach(c => { const [a, b] = c.group || ['Other']; st.open[a] = true; if (b) st.open[a + '›' + b] = true; }); saveOpen(); renderChecks(); return; }

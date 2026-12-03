@@ -184,7 +184,7 @@ event log is still there.
 
 **The monitoring view** (`/monitor`, linked from the map) is separate from the topology: an overview of open
 problems and recent events, a filterable list of every check with sparklines and 24 h uptime – in folders taken
-from the map (site › host, web services by domain, extra checks under "Internet"; nothing to configure) – and per
+from the map (site › host, web services by domain, extra checks under "Internet"; nothing to configure) – clicking a folder's status summary shows all its checks at once (their medians on top of each other and one chart per check) – and per
 check a jitter chart (how far the slowest echo was above the median, the typical scatter, the usual level) and large latency charts drawn like SmokePing (the spread of all pings as grey smoke, the median coloured by packet
 loss, plus median/min/max/std dev/loss figures) and loss charts from 3 hours to 5 years, uptime for 1/7/30 days, a comparison of several
 checks, the current route and its history, its events and its settings.
