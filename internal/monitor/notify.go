@@ -190,3 +190,29 @@ func (m *Monitor) NotifyStatus() NotifyStatus {
 	}
 	return s
 }
+
+// Health says whether the monitoring itself works – for an outside watchdog (GET /healthz/monitor): checks
+// are being measured and the last notification attempt didn't fail. Reasons are short and name nothing
+// from the network.
+func (m *Monitor) Health(now time.Time) []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var why []string
+	var newest time.Time
+	for _, r := range m.last {
+		if r.Time.After(newest) {
+			newest = r.Time
+		}
+	}
+	if len(m.checks) > 0 && now.Sub(m.started) > 3*time.Minute && now.Sub(newest) > 3*time.Minute {
+		if newest.IsZero() {
+			why = append(why, "no measurements yet")
+		} else {
+			why = append(why, fmt.Sprintf("no measurements for %s", now.Sub(newest).Round(time.Minute)))
+		}
+	}
+	if m.notifier != nil && !m.notifyErrAt.IsZero() && m.notifyErrAt.After(m.notifyOK) {
+		why = append(why, "notifications failing since "+m.notifyErrAt.UTC().Format("15:04 UTC"))
+	}
+	return why
+}

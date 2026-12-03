@@ -51,7 +51,8 @@ type Status struct {
 }
 
 type Server struct {
-	cfg Config
+	cfg     Config
+	started time.Time
 
 	mu    sync.RWMutex
 	snap  *netbird.Snapshot
@@ -72,7 +73,7 @@ func New(cfg Config) *Server {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
-	s := &Server{cfg: cfg, trigger: make(chan chan struct{}), ov: &overlay.Overlay{}}
+	s := &Server{cfg: cfg, trigger: make(chan chan struct{}), ov: &overlay.Overlay{}, started: time.Now()}
 	s.status.Version = cfg.Version
 	s.loadPersisted()
 	return s
@@ -268,6 +269,31 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok"))
 	})
+	// for an outside watchdog (e.g. an uptime service): "ok" only while the map syncs, checks are measured
+	// and notifications go out; 503 and short reasons otherwise. Like /healthz it needs no proxy key, so it
+	// can be let past an SSO proxy on its own.
+	mux.HandleFunc("GET /healthz/monitor", func(w http.ResponseWriter, r *http.Request) {
+		var why []string
+		s.mu.RLock()
+		st := s.status
+		s.mu.RUnlock()
+		limit := max(5*s.cfg.SyncInterval, 5*time.Minute)
+		// one failed sync is no reason (the next one usually works): only a map older than 5 intervals
+		if st.SyncedAt.IsZero() && time.Since(s.started) > limit || !st.SyncedAt.IsZero() && time.Since(st.SyncedAt) > limit {
+			why = append(why, "NetBird sync failing")
+		}
+		if s.cfg.Monitor != nil {
+			why = append(why, s.cfg.Monitor.Health(time.Now())...)
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		if len(why) > 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte("fail: " + strings.Join(why, "; ") + "\n"))
+			return
+		}
+		w.Write([]byte("ok\n"))
+	})
 	mux.HandleFunc("GET /api/model", s.handleModel)
 	mux.HandleFunc("POST /api/sync", s.handleSync)
 	mux.HandleFunc("GET /api/status", s.handleStatus)
@@ -308,7 +334,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// probes authenticate with their own bearer token (checked in the handlers)
-		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && !strings.HasPrefix(r.URL.Path, "/api/probe/") {
+		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && r.URL.Path != "/healthz/monitor" && !strings.HasPrefix(r.URL.Path, "/api/probe/") {
 			got := r.Header.Get("X-Netmap-Key")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.ProxyKey)) != 1 {
 				http.Error(w, "forbidden", http.StatusForbidden)

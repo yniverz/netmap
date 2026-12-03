@@ -373,3 +373,22 @@ func TestNoRouteTrackingForOfflinePeers(t *testing.T) {
 		t.Fatalf("an offline peer must not get a route history: %+v", info)
 	}
 }
+
+func TestHealth(t *testing.T) {
+	m, _ := newTest(t)
+	now := time.Now()
+	m.started = now.Add(-time.Hour)
+	if why := m.Health(now); len(why) != 1 || !strings.Contains(why[0], "no measurements") {
+		t.Fatalf("nothing measured: %v", why)
+	}
+	m.record(checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Received: 5, Med: 1})
+	if why := m.Health(now); len(why) != 0 {
+		t.Fatalf("healthy: %v", why)
+	}
+	m.mu.Lock()
+	m.notifyOK, m.notifyErrAt = now.Add(-time.Hour), now.Add(-time.Minute)
+	m.mu.Unlock()
+	if why := m.Health(now); len(why) != 1 || !strings.Contains(why[0], "notifications failing") {
+		t.Fatalf("failing notifications: %v", why)
+	}
+}

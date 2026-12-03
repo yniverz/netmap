@@ -202,6 +202,11 @@ check a jitter chart (how far the slowest echo was above the median, the typical
 loss, plus median/min/max/std dev/loss figures) and loss charts from 3 hours to 5 years, uptime for 1/7/30 days, a comparison of several
 checks, the current route and its history, its events and its settings.
 
+**Watching the watcher** – `GET /healthz/monitor` answers `ok` (200) only while the NetBird map syncs, checks are
+being measured and the last notification went out; otherwise 503 with short reasons (nothing about the network).
+Like `/healthz` it needs no proxy key, so an external uptime service can watch it: let that one path past your SSO
+proxy.
+
 **Who checks what:** addresses inside `NETMAP_LOCAL_NETS` and public addresses are checked by netmap itself.
 Everything else goes to **probes**: the same binary in probe mode, placed in another network. A probe fetches its
 tasks from the server and posts results back over HTTPS with its token – it needs no inbound port:
