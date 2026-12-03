@@ -93,7 +93,7 @@ func pingTimestamped(ctx context.Context, dst net.IP, n int) ([]time.Duration, e
 			lastErr = err
 		}
 		if i < n-1 {
-			wait(time.Now().Add(200*time.Millisecond), false)
+			wait(time.Now().Add(echoSpacing), false)
 		}
 	}
 	wait(time.Now().Add(time.Second), true)

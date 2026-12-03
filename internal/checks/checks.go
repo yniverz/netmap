@@ -124,7 +124,12 @@ func resolve4(ctx context.Context, host string) (net.IP, error) {
 	return ips[0], nil
 }
 
-// ping sends n echo requests 200 ms apart and collects the replies (1 s timeout after the last).
+// echoSpacing is the time between a burst's echo requests. One per second, like SmokePing's fping: many
+// routers answer pings to their own address only about once a second (shared by everyone pinging them),
+// so a faster burst shows "packet loss" that isn't there.
+const echoSpacing = time.Second
+
+// ping sends n echo requests echoSpacing apart and collects the replies (1 s timeout after the last).
 // kernelPing is the Linux pinger with kernel receive timestamps (ping_linux.go); nil elsewhere.
 var kernelPing func(ctx context.Context, dst net.IP, n int) ([]time.Duration, error)
 
@@ -218,7 +223,7 @@ func ping(ctx context.Context, host string, n int) ([]time.Duration, error) {
 			lastErr = err
 		}
 		if i < n-1 {
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(echoSpacing)
 		}
 	}
 	conn.SetReadDeadline(time.Now().Add(time.Second))

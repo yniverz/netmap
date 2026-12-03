@@ -130,7 +130,8 @@ netmap checks what it draws – no separate monitoring configuration:
 * every **reverse-proxy service** (HTTPS request: up below 500, certificate expiry – degraded 14 days before),
 * extra targets from the overlay's `checks:` (e.g. a site's public address, public resolvers).
 
-Pings are SmokePing-style bursts (5 echoes every minute) stored as min / median / max / loss in fixed-size
+Pings are SmokePing-style bursts (5 echoes every minute, 1 s apart – routers often answer pings to their own
+address only about once a second, so faster bursts would show loss that isn't there) stored as min / median / max / loss in fixed-size
 round-robin files: 1 min for 2 days, 5 min for 180 days, 1 h for 5 years, 1 day for 20 years (~2.5 MB per check).
 Each box gets a status dot; the details panel shows the graphs; the *Status* tab lists every check, problems first.
 
