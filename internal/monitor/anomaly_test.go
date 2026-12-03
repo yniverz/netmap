@@ -33,7 +33,7 @@ func fill(t *testing.T, s *tsdb.Series, from, to time.Time, spike func(time.Time
 		med := 0.2 + r.Float64()*0.02
 		mx := med + 0.1 + r.Float64()*0.05
 		if spike != nil && spike(ts) {
-			mx = med + 2.5 + r.Float64()
+			mx = med + 6 + r.Float64()
 		}
 		if err := s.Add(tsdb.Sample{Time: ts, OK: true, Min: med - 0.05, Med: med, Max: mx}); err != nil {
 			t.Fatal(err)
@@ -167,6 +167,25 @@ func TestLearnsAfterThreeDays(t *testing.T) {
 	ps := m.Patterns()
 	if len(ps) != 1 || ps[0].Source != "learned" || ps[0].Start/60 != 7 {
 		t.Fatalf("pattern %+v", ps)
+	}
+}
+
+// A steady 5.5 ms line (0.2 ms usual spread) with a few echoes 2–4 ms slow in several minutes of a window,
+// over and over: statistically far out, but nothing anyone would act on (seen on the VPS 2026-12-03).
+func TestSmallSpreadOnSteadyLineIsNotJitter(t *testing.T) {
+	m, s, day0 := anomSetup(t)
+	r := rand.New(rand.NewPCG(3, 4))
+	for ts := day0.AddDate(0, 0, -8); ts.Before(day0.Add(14 * time.Hour)); ts = ts.Add(time.Minute) {
+		med := 5.5 + r.Float64()*0.2
+		mx := med + 0.1 + r.Float64()*0.2
+		if !ts.Before(at(day0, "12:00")) && ts.Before(at(day0, "13:00")) && ts.Minute()%5 < 3 {
+			mx = med + 2 + r.Float64()*2 // three minutes of every window
+		}
+		s.Add(tsdb.Sample{Time: ts, OK: true, Min: med - 0.1, Med: med, Max: mx})
+	}
+	ticks(m, at(day0, "11:00"), at(day0, "13:30"))
+	if got := kindsOf(m, EvJitter, EvGroup); got != "" {
+		t.Fatalf("2–4 ms of extra spread on a 5.5 ms line must not count, got %q", got)
 	}
 }
 

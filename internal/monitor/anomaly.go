@@ -69,24 +69,27 @@ func anomalyK(s *Settings) float64 {
 	return 6
 }
 
-// floor is the smallest change that may count, per check kind and signal (ms).
-func floor(kind, sig string, base float64) float64 {
+// floor is the smallest change that may count, per check kind and signal (ms): base is the signal's normal
+// value, level the check's normal latency. Statistics alone would flag a few slow echoes on a very steady
+// line (a 5 ms path with 0.2 ms of usual spread); the floors keep it to what is worth a look – a latency
+// move of at least 1 ms (30 %), extra spread of at least 3 ms (TCP 5, HTTPS 50) and half the latency.
+func floor(kind, sig string, base, level float64) float64 {
 	switch kind {
 	case checks.HTTP:
 		if sig == SigShift {
 			return math.Max(30, 0.3*base)
 		}
-		return math.Max(50, base)
+		return math.Max(50, math.Max(base, 0.5*level))
 	case checks.TCP:
 		if sig == SigShift {
-			return math.Max(0.5, 0.3*base)
+			return math.Max(1, 0.3*base)
 		}
-		return math.Max(1, base)
+		return math.Max(5, math.Max(base, 0.5*level))
 	}
 	if sig == SigShift {
-		return math.Max(0.3, 0.3*base)
+		return math.Max(1, 0.3*base)
 	}
-	return math.Max(0.5, base)
+	return math.Max(3, math.Max(base, 0.5*level))
 }
 
 // robust returns the median and the MAD scaled to a standard deviation.
@@ -106,12 +109,12 @@ func robust(v []float64) (med, sd float64) {
 }
 
 // unusual compares v with a baseline sample.
-func unusual(v float64, base []float64, k float64, kind, sig string) (bool, float64) {
+func unusual(v float64, base []float64, k float64, kind, sig string, level float64) (bool, float64) {
 	if len(base) < 6 {
 		return false, 0
 	}
 	med, sd := robust(base)
-	return v > med+math.Max(k*sd, floor(kind, sig, med)), med
+	return v > med+math.Max(k*sd, floor(kind, sig, med, level)), med
 }
 
 func sigValue(p tsdb.Point, sig string) float64 {
@@ -199,6 +202,11 @@ func (m *Monitor) anomalyTick(now time.Time) {
 		r.valid = true
 		// per-minute values of this window: jitter must show in several minutes, not one stray echo
 		minutes, step, _ := in.s.Read(bucket, bucket.Add(anomStep-time.Second))
+		var meds []float64
+		for _, p := range recent {
+			meds = append(meds, p.Med)
+		}
+		level, _ := robust(meds) // the check's normal latency (jitter floors scale with it)
 		for _, sig := range []string{SigShift, SigJitter} {
 			v := sigValue(*cur, sig)
 			if sig == SigShift && step == time.Minute {
@@ -211,8 +219,8 @@ func (m *Monitor) anomalyTick(now time.Time) {
 			for _, p := range recent {
 				rb = append(rb, sigValue(p, sig))
 			}
-			raw, nrm := unusual(v, rb, math.Max(k, 4.5), in.c.Kind, sig)
-			if raw && sig == SigJitter && step == time.Minute && !spreadInMinutes(minutes, nrm+floor(in.c.Kind, sig, nrm), jitterMinMinutes) {
+			raw, nrm := unusual(v, rb, math.Max(k, 4.5), in.c.Kind, sig, level)
+			if raw && sig == SigJitter && step == time.Minute && !spreadInMinutes(minutes, nrm+floor(in.c.Kind, sig, nrm, level), jitterMinMinutes) {
 				raw = false // the window's spread comes from one or two stray echoes only
 			}
 			r.raw[sig] = raw
@@ -227,12 +235,12 @@ func (m *Monitor) anomalyTick(now time.Time) {
 						tb = append(tb, sigValue(p, sig))
 					}
 				}
-				u, tn := unusual(v, tb, k, in.c.Kind, sig)
+				u, tn := unusual(v, tb, k, in.c.Kind, sig, level)
 				if !u {
 					continue // usual for this time of day
 				}
 				r.normal[sig] = tn
-			} else if u, _ := unusual(v, rb, k, in.c.Kind, sig); !u {
+			} else if u, _ := unusual(v, rb, k, in.c.Kind, sig, level); !u {
 				continue
 			}
 			r.unusual[sig] = true
@@ -299,7 +307,7 @@ func minuteMedian(pts []tsdb.Point) float64 {
 }
 
 // jitterMinMinutes is how many of a window's 5 minutes must have slow echoes for "unusual jitter".
-const jitterMinMinutes = 2
+const jitterMinMinutes = 3
 
 // spreadInMinutes counts minutes whose slowest echo is more than limit above their median.
 func spreadInMinutes(pts []tsdb.Point, limit float64, need int) bool {

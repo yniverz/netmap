@@ -165,9 +165,11 @@ up again after 2 good ones. *offline*: NetBird reports the peer disconnected –
 
 **Anomalies and patterns** – every 5 minutes each check's latency level (median) and spread (the smoke: how far
 the slow echoes are above the median) are compared with its own last 24 hours *and* with the same time of day on
-the previous 7 days, using robust statistics (median + MAD, with absolute floors per check kind). Only what is
-unusual against both counts (for jitter also: slow echoes in at least 2 of a window's 5 minutes, so a single stray
-echo doesn't), and only after 15 minutes – so a nightly backup is normal at its time once it has been
+the previous 7 days, using robust statistics (median + MAD) plus floors for what is worth a look at all: a latency move of at
+least 1 ms and 30 % (HTTPS 30 ms), extra spread of at least 3 ms (TCP 5 ms, HTTPS 50 ms) and half the check's
+latency – a few echoes 2–4 ms slow on a steady 5 ms line are statistically odd but not news. Only what is
+unusual against both counts (for jitter also: slow echoes in at least 3 of a window's 5 minutes, so a few stray
+echoes don't), and only after 15 minutes – so a nightly backup is normal at its time once it has been
 seen on a few days, while the same jitter at noon is reported ("unusual jitter", "unusual latency"). An incident
 of that kind can be marked "this is expected… every day / every <weekday>" to make it a **known pattern** at
 once; netmap also learns one by itself when the same deviation shows up at the same time on 3 days. Known patterns
