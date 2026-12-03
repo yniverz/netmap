@@ -1,7 +1,7 @@
 // netmap monitoring view – no build step.
 (() => {
 'use strict';
-const { INSTANT, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG } = window.NetmapCharts;
+const { INSTANT, jitterSVG, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG } = window.NetmapCharts;
 const $ = s => document.querySelector(s);
 const api = (p, o = {}) => fetch('api/' + p, { cache: 'no-store', ...o }).then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)));
 const send = (method, p, body) => api(p, { method, headers: { 'X-Netmap': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -221,6 +221,7 @@ async function renderDetail(refresh) {
   h += `<div class="ranges">${RANGES.map(r => `<button data-range="${r}" class="${r === st.range ? 'on' : ''}">${r}</button>`).join('')}</div>`;
   h += `<h3>Latency</h3><div class="chart" id="ch-lat"><div class="muted" style="padding:10px">loading…</div></div>`;
   h += `<div id="ch-stats"></div><div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${LOSS_STEPS.map(([, c, l]) => `<span><i style="background:${c}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span><span id="ch-inclegend"></span></div>`;
+  h += `<h3>Jitter</h3><div class="chart" id="ch-jit"></div><div class="legend2"><span><i class="gjw" style="height:9px"></i>slowest echo above the median</span><span><i class="gjt" style="height:9px"></i>typical scatter (what "unusual jitter" judges)</span><span><i class="gusual" style="height:0;border-top:1px dashed var(--accent);width:14px"></i>usual level</span><span><i class="gclip" style="width:8px;height:6px;clip-path:polygon(0 100%,100% 100%,50% 0)"></i>above the scale</span></div>`;
   h += `<h3>Packet loss</h3><div class="chart" id="ch-loss"></div>`;
   h += `<h3>Compare</h3><div id="cmp"></div>`;
   if (c.kind === 'ping') h += `<h3>Route</h3><div id="route" class="card"><span class="muted">loading…</span></div>`;
@@ -242,6 +243,7 @@ async function renderDetail(refresh) {
   $('#ch-lat').innerHTML = latencySVG(d, 760, 190, { range: st.range, marks });
   $('#ch-stats').innerHTML = latencyStats(d);
   $('#ch-loss').innerHTML = lossSVG(d, 760, 60, { range: st.range, marks });
+  $('#ch-jit').innerHTML = jitterSVG(d, 760, 110, { range: st.range, marks }) || '<div class="muted" style="padding:10px">No data in this range yet.</div>';
   $('#ch-inclegend').innerHTML = (inWindow ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>incidents (${inWindow})</span>` : '') +
     (st.mark ? ` <span><i class="gmark k-warn sel" style="height:9px"></i>selected <button class="linkbtn" data-unmark="1">clear</button></span>` : '');
   $('#devents').innerHTML = mine.length ? inc.current.filter(i => mine.includes(i)).map(incRowNow).concat(inc.past.filter(i => mine.includes(i)).map(incRowPast)).join('') : '<span class="muted">No incidents for this check.</span>';

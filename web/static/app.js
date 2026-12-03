@@ -641,8 +641,8 @@ async function loadGraphs() {
       cached(`api/monitor/incidents?check=${encodeURIComponent(check)}&limit=100`)]);
     if (!div.isConnected || range !== graphRange) continue;
     const marks = inc ? inc.current.concat(inc.past).filter(i => i.by === by || i.by === 'netbird').map(i => C.incMark(i, false)) : [];
-    const svg = C.latencySVG(d, 340, 140, { range, marks });
-    div.innerHTML = svg.startsWith('<svg') ? svg.replace('<svg ', '<svg class="gsvg" ') : '<div class="muted">no data yet</div>';
+    const svg = C.latencySVG(d, 340, 140, { range, marks }), jit = C.jitterSVG(d, 340, 70, { range, marks });
+    div.innerHTML = svg.startsWith('<svg') ? svg.replace('<svg ', '<svg class="gsvg" ') + (jit ? '<div class="gsub">jitter (light: slowest echo, dark: typical, dashed: usual)</div>' + jit.replace('<svg ', '<svg class="gsvg" ') : '') : '<div class="muted">no data yet</div>';
   }
 }
 function apply(resp) {

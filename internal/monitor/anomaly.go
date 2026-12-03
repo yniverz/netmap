@@ -193,6 +193,8 @@ func (m *Monitor) anomalyTick(now time.Time) {
 			continue
 		}
 		r.valid = true
+		// per-minute values of this window: jitter must show in several minutes, not one stray echo
+		minutes, step, _ := in.s.Read(bucket, bucket.Add(anomStep-time.Second))
 		for _, sig := range []string{SigShift, SigJitter} {
 			v := sigValue(*cur, sig)
 			r.val[sig] = v
@@ -201,6 +203,9 @@ func (m *Monitor) anomalyTick(now time.Time) {
 				rb = append(rb, sigValue(p, sig))
 			}
 			raw, nrm := unusual(v, rb, math.Max(k, 4.5), in.c.Kind, sig)
+			if raw && sig == SigJitter && step == time.Minute && !spreadInMinutes(minutes, nrm+floor(in.c.Kind, sig, nrm), jitterMinMinutes) {
+				raw = false // the window's spread comes from one or two stray echoes only
+			}
 			r.raw[sig] = raw
 			r.normal[sig] = nrm
 			if k == 0 || !raw {
@@ -264,6 +269,20 @@ func (m *Monitor) anomalyTick(now time.Time) {
 		}
 	}
 	m.trackPatterns(bucket, now)
+}
+
+// jitterMinMinutes is how many of a window's 5 minutes must have slow echoes for "unusual jitter".
+const jitterMinMinutes = 2
+
+// spreadInMinutes counts minutes whose slowest echo is more than limit above their median.
+func spreadInMinutes(pts []tsdb.Point, limit float64, need int) bool {
+	n := 0
+	for _, p := range pts {
+		if p.NOK > 0 && p.Max-p.Med > limit {
+			n++
+		}
+	}
+	return n >= need
 }
 
 func sigEvent(sig string, open bool) string {

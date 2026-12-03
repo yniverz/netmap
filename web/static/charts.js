@@ -34,15 +34,46 @@ function buckets(d, W, L, range) {
   d.points.forEach(p => {
     const t = Date.parse(p.t), k = Math.floor(t / 1000 / bs) * bs;
     let b = out.get(k);
-    if (!b) out.set(k, b = { t: k * 1000, vals: [], meds: [], n: 0, lost: 0, pts: 0 });
+    if (!b) out.set(k, b = { t: k * 1000, vals: [], meds: [], spreads: [], n: 0, lost: 0, pts: 0 });
     b.pts++;
     const n = p.n || 1;
     b.n += n; b.lost += p.loss * n;
-    if (p.ok) { b.vals.push(p.min, p.med, p.max); b.meds.push(p.med); }
+    if (p.ok) { b.vals.push(p.min, p.med, p.max); b.meds.push(p.med); b.spreads.push(Math.max(0, p.max - p.med)); }
   });
   const list = [...out.values()].sort((a, b) => a.t - b.t);
-  list.forEach(b => { b.vals.sort((x, y) => x - y); b.meds.sort((x, y) => x - y); b.med = b.meds.length ? b.meds[Math.floor(b.meds.length / 2)] : null; b.loss = b.n ? b.lost / b.n : 1; });
+  list.forEach(b => { b.vals.sort((x, y) => x - y); b.meds.sort((x, y) => x - y); b.med = b.meds.length ? b.meds[Math.floor(b.meds.length / 2)] : null; b.loss = b.n ? b.lost / b.n : 1;
+    b.spreads.sort((x, y) => x - y);
+    b.worst = b.med == null ? null : Math.max(0, b.vals[b.vals.length - 1] - b.med); // slowest echo above the median
+    b.typical = b.spreads.length ? b.spreads[Math.floor(b.spreads.length / 2)] : null; // typical scatter per measurement
+  });
   return { list, bs, t0, t1 };
+}
+// a small triangle at the top edge for a value the scale cuts off
+const clipMark = (cx, top, title) => `<path d="M${cx - 3.5} ${top} L${cx + 3.5} ${top} L${cx} ${top - 5} Z" class="gclip"><title>${esc(title)}</title></path>`;
+
+// Jitter: per bucket, how far the slowest echo was above the median (light) and the typical scatter of a
+// single measurement (dark – what the anomaly detector judges); dashed = the usual level in this range.
+function jitterSVG(d, W, H, o = {}) {
+  if (!d || !d.points?.length) return '';
+  const range = o.range || '1d', L = 38, B = 16, { list, bs, t0, t1 } = buckets(d, W, L, range);
+  const ok = list.filter(b => b.worst != null);
+  if (!ok.length) return '';
+  const typ = ok.map(b => b.typical).sort((a, b) => a - b), usual = typ[Math.floor(typ.length / 2)];
+  const worst = ok.map(b => b.worst).sort((a, b) => a - b), p90 = worst[Math.floor(worst.length * 0.9)];
+  const ymax = Math.max(0.2, usual * 4, Math.min(worst[worst.length - 1], p90 * 2)) * 1.1;
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
+  const bw = Math.max(1, (W - L) * bs * 1000 / (t1 - t0));
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1, o.marks), top = '';
+  ok.forEach(b => {
+    const xx = x(b.t); if (xx + bw < L) return;
+    const x0 = Math.max(L, xx), w = Math.max(1, Math.min(bw, xx + bw - x0) - (bw > 3 ? 0.5 : 0));
+    s += `<rect x="${x0}" y="${y(b.worst)}" width="${w}" height="${Math.max(0.5, y(0) - y(b.worst))}" class="gjw"/>`;
+    s += `<rect x="${x0}" y="${y(b.typical)}" width="${w}" height="${Math.max(0.5, y(0) - y(b.typical))}" class="gjt"/>`;
+    if (b.worst > ymax) top += clipMark(x0 + w / 2, 6, `slowest echo ${fmtMs(b.worst)} above the median – above the scale`);
+    s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" fill="transparent"><title>${when(b.t)} (${Math.round(bs / 60)} min): slowest echo ${fmtMs(b.worst)} above the median, typical scatter ${fmtMs(b.typical)}</title></rect>`;
+  });
+  s += `<line x1="${L}" x2="${W}" y1="${y(usual)}" y2="${y(usual)}" class="gusual"><title>usual scatter in this range: ${fmtMs(usual)}</title></line>`;
+  return s + top + '</svg>';
 }
 // incident spans: every incident of the check tinted by kind, the selected one outlined
 function markSVG(W, H, L, B, t0, t1, marks) {
@@ -76,6 +107,7 @@ function latencySVG(d, W, H, o = {}) {
       s += `<rect x="${x0}" y="${y(hi)}" width="${w}" height="${Math.max(0.6, y(lo) - y(hi))}" class="gsmoke" style="opacity:${(0.75 / layers).toFixed(3)}"/>`;
     }
     line += `<rect x="${x0}" y="${y(b.med) - 1}" width="${Math.max(w, 1.2)}" height="2" fill="${lossColor(b.loss)}"/>`;
+    if (v[v.length - 1] > ymax) line += clipMark(x0 + w / 2, 6, `slowest echo ${fmtMs(v[v.length - 1])} – above the scale`);
     s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" fill="transparent"><title>${when(b.t)} (${Math.round(bs / 60)} min): median ${fmtMs(b.med)}, ${fmtMs(v[0])} – ${fmtMs(v[v.length - 1])}, loss ${Math.round(b.loss * 100)}%</title></rect>`;
   });
   return s + line + '</svg>';
@@ -98,5 +130,5 @@ function lossSVG(d, W, H, o = {}) {
   d.points.forEach(p => { if (p.loss <= 0) return; const xx = x(Date.parse(p.t)); if (xx < L) return; const h = p.loss * (H - B - 6); s += `<rect x="${xx}" y="${H - B - h}" width="${bw}" height="${h}" class="gloss"><title>${when(p.t)}: ${Math.round(p.loss * 100)}% loss</title></rect>`; });
   return s + '</svg>';
 }
-window.NetmapCharts = { INSTANT, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG };
+window.NetmapCharts = { INSTANT, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG, jitterSVG, clipMark };
 })();

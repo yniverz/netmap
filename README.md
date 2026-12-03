@@ -156,7 +156,8 @@ up again after 2 good ones. *offline*: NetBird reports the peer disconnected –
 **Anomalies and patterns** – every 5 minutes each check's latency level (median) and spread (the smoke: how far
 the slow echoes are above the median) are compared with its own last 24 hours *and* with the same time of day on
 the previous 7 days, using robust statistics (median + MAD, with absolute floors per check kind). Only what is
-unusual against both counts, and only after 15 minutes – so a nightly backup is normal at its time once it has been
+unusual against both counts (for jitter also: slow echoes in at least 2 of a window's 5 minutes, so a single stray
+echo doesn't), and only after 15 minutes – so a nightly backup is normal at its time once it has been
 seen on a few days, while the same jitter at noon is reported ("unusual jitter", "unusual latency"). An incident
 of that kind can be marked "this is expected… every day / every <weekday>" to make it a **known pattern** at
 once; netmap also learns one by itself when the same deviation shows up at the same time on 3 days. Known patterns
@@ -172,7 +173,7 @@ event log is still there.
 **The monitoring view** (`/monitor`, linked from the map) is separate from the topology: an overview of open
 problems and recent events, a filterable list of every check with sparklines and 24 h uptime – in folders taken
 from the map (site › host, web services by domain, extra checks under "Internet"; nothing to configure) – and per
-check large latency charts drawn like SmokePing (the spread of all pings as grey smoke, the median coloured by packet
+check a jitter chart (how far the slowest echo was above the median, the typical scatter, the usual level) and large latency charts drawn like SmokePing (the spread of all pings as grey smoke, the median coloured by packet
 loss, plus median/min/max/std dev/loss figures) and loss charts from 3 hours to 5 years, uptime for 1/7/30 days, a comparison of several
 checks, the current route and its history, its events and its settings.
 

@@ -217,3 +217,16 @@ func TestAnomalySurvivesRestart(t *testing.T) {
 		t.Fatalf("after restart: want no second opening, got %q", got)
 	}
 }
+
+func TestStrayEchoesAreNotJitter(t *testing.T) {
+	m, s, day0 := anomSetup(t)
+	// one slow echo per 5 minutes for 40 minutes: the 5-minute maximum jumps, but it's one minute each time
+	stray := func(ts time.Time) bool {
+		return !ts.Before(at(day0, "12:00")) && ts.Before(at(day0, "12:40")) && ts.Minute()%5 == 2
+	}
+	fill(t, s, day0.AddDate(0, 0, -8), day0.Add(14*time.Hour), stray)
+	ticks(m, at(day0, "11:00"), at(day0, "13:30"))
+	if got := kindsOf(m, EvJitter); got != "" {
+		t.Fatalf("stray single echoes must not be unusual jitter, got %q", got)
+	}
+}
