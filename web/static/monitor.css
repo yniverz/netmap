@@ -111,3 +111,10 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 .gcard .gtitle{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;margin-bottom:6px}
 .gcard .gtitle .grow{flex:1}
 .gcard .chart{margin:0 0 6px}
+.xpect{margin-left:auto;border:1px solid var(--border2);background:transparent;color:var(--muted);border-radius:999px;padding:1px 9px;font-size:11px;cursor:pointer}
+.xpect:hover{color:var(--accent);border-color:var(--accent)}
+.xchoose{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;margin:4px 0 6px 22px;border:1px dashed var(--accent);border-radius:8px;font-size:13px;background:var(--accent-bg)}
+.pat{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px}
+.pat:last-child{border-bottom:0}
+.pat>div{grid-column:1}.pat .muted{font-size:12px}
+.pat button{grid-column:2;grid-row:1/span 2}

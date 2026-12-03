@@ -153,6 +153,17 @@ but the last check failed completely (not yet down), latency or loss is alerting
 up again after 2 good ones. *offline*: NetBird reports the peer disconnected – not an outage, no down alert.
 *unknown*: no result for 3 intervals.
 
+**Anomalies and patterns** – every 5 minutes each check's latency level (median) and spread (the smoke: how far
+the slow echoes are above the median) are compared with its own last 24 hours *and* with the same time of day on
+the previous 7 days, using robust statistics (median + MAD, with absolute floors per check kind). Only what is
+unusual against both counts, and only after 15 minutes – so a nightly backup is normal at its time once it has been
+seen on a few days, while the same jitter at noon is reported ("unusual jitter", "unusual latency"). An incident
+of that kind can be marked "this is expected… every day / every <weekday>" to make it a **known pattern** at
+once; netmap also learns one by itself when the same deviation shows up at the same time on 3 days. Known patterns
+don't alert; each occurrence is watched instead, and one that is missing, much longer or shorter than usual, or
+starts late is an incident ("pattern changed"). Sensitivity (off/low/normal/high), the patterns and a per-check
+opt-out are in the monitoring view. Set `NETMAP_TZ` (e.g. `Europe/Berlin`) so daily patterns follow local time.
+
 **Incidents** – the event log is paired into incidents (down → up, latency → back to normal, …): what is going on
 now with its duration so far, and past incidents with start, end and duration, grouped by day. Incidents of the
 same kind that started and ended together (a site going away, a slow uplink) are folded into one row. The raw

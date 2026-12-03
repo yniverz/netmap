@@ -59,8 +59,9 @@ type Config struct {
 	LocalNets []netip.Prefix    // reachable directly from the server
 	Probes    map[string]string // probe name -> token
 	Log       *slog.Logger
-	Notifier  Notifier // optional (Telegram)
-	PublicURL string   // for links in notifications
+	Notifier  Notifier       // optional (Telegram)
+	PublicURL string         // for links in notifications
+	Location  *time.Location // local time for daily patterns (default: the process's)
 }
 
 type key struct{ check, runner string }
@@ -90,6 +91,9 @@ type Monitor struct {
 	notifyErr          string
 	notifyErrAt        time.Time
 	avail              map[key]*availCache
+	anom               map[key]*anomState
+	patterns           []*Pattern
+	started            time.Time
 }
 
 func New(cfg Config) *Monitor {
@@ -98,8 +102,10 @@ func New(cfg Config) *Monitor {
 	}
 	m := &Monitor{cfg: cfg, checks: map[string]*Check{}, last: map[key]checks.Result{}, nextRun: map[string]time.Time{},
 		running: map[string]bool{}, series: map[key]*tsdb.Series{}, probes: map[string]time.Time{},
-		alerts: map[key]*alertState{}, routes: map[key][]RouteEntry{}, notifier: cfg.Notifier, avail: map[key]*availCache{}}
+		alerts: map[key]*alertState{}, routes: map[key][]RouteEntry{}, notifier: cfg.Notifier, avail: map[key]*availCache{},
+		anom: map[key]*anomState{}, started: time.Now()}
 	m.loadSettings()
+	m.loadPatterns()
 	m.loadEvents()
 	m.loadState()
 	return m
@@ -246,6 +252,7 @@ func slug(s string) string {
 // Run executes the server's checks until ctx ends.
 func (m *Monitor) Run(ctx context.Context) {
 	go m.runNotifier(ctx)
+	go m.anomalyLoop(ctx.Done())
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()

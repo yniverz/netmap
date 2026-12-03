@@ -19,6 +19,8 @@ type Settings struct {
 	LossPercent      float64 `json:"loss_percent"`        // alert when the loss over the last 5 measurements is at least this
 	RouteConfirm     int     `json:"route_confirm"`       // a new route must be seen this many times in a row
 	CertDays         int     `json:"cert_days"`           // warn this many days before a certificate expires
+	// AnomalySensitivity: off | low | normal | high – how far from its normal a check must be
+	AnomalySensitivity string `json:"anomaly_sensitivity"`
 	// Notify says which event kinds are sent to Telegram.
 	Notify map[string]bool           `json:"notify"`
 	Checks map[string]*CheckSettings `json:"checks"`
@@ -29,6 +31,7 @@ type CheckSettings struct {
 	MuteUntil    time.Time `json:"mute_until,omitzero"` // no notifications until then (events are still logged)
 	Notify       *bool     `json:"notify,omitempty"`    // false = never notify for this check, true = always
 	LatencyMinMs float64   `json:"latency_min_ms,omitempty"`
+	NoAnomaly    bool      `json:"no_anomaly,omitempty"` // no unusual-latency/jitter incidents for this check
 	Note         string    `json:"note,omitempty"`
 }
 
@@ -44,7 +47,13 @@ const (
 	EvCert      = "cert"
 	EvOffline   = "offline"
 	EvOnline    = "online"
-	EvCertOK    = "cert_ok" // certificate renewed after a warning
+	EvCertOK    = "cert_ok"  // certificate renewed after a warning
+	EvShift     = "shift"    // latency level unusual (anomaly)
+	EvShiftOK   = "shift_ok" //
+	EvJitter    = "jitter"   // jitter (smoke) unusual (anomaly)
+	EvJitterOK  = "jitter_ok"
+	EvPattern   = "pattern" // a known pattern missed, ran long/short or late
+	EvLearned   = "learned" // a recurring deviation became a known pattern
 	EvCleared   = "cleared" // an alert ended without a recovery (peer went offline): closes its incident
 )
 
@@ -52,8 +61,10 @@ func defaultSettings() *Settings {
 	return &Settings{DownAfter: 3, UpAfter: 2, LatencyFactor: 2, LatencyMinMs: 20, LatencyMinMsHTTP: 100, LatencyMinutes: 3, LossPercent: 20,
 		RouteConfirm: 2, CertDays: 14,
 		Notify: map[string]bool{EvDown: true, EvUp: true, EvLatency: true, EvLatencyOK: false, EvLoss: true, EvLossOK: false,
-			EvRoute: true, EvCert: true, EvCertOK: false, EvOffline: false, EvOnline: false},
-		Checks: map[string]*CheckSettings{}}
+			EvRoute: true, EvCert: true, EvCertOK: false, EvOffline: false, EvOnline: false,
+			EvShift: true, EvShiftOK: false, EvJitter: true, EvJitterOK: false, EvPattern: true, EvLearned: true},
+		AnomalySensitivity: "normal",
+		Checks:             map[string]*CheckSettings{}}
 }
 
 // sanitize keeps values in sane ranges (the file and the API are both inputs).
@@ -81,6 +92,11 @@ func (s *Settings) sanitize() {
 	clampF(&s.LossPercent, 1, 100, d.LossPercent)
 	clampI(&s.RouteConfirm, 1, 20, d.RouteConfirm)
 	clampI(&s.CertDays, 0, 365, d.CertDays)
+	switch s.AnomalySensitivity {
+	case "off", "low", "normal", "high":
+	default:
+		s.AnomalySensitivity = d.AnomalySensitivity
+	}
 	if s.Notify == nil {
 		s.Notify = d.Notify
 	}

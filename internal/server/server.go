@@ -295,6 +295,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/monitor/settings", s.handleSettings)
 	mux.HandleFunc("POST /api/monitor/mute", s.handleMute)
 	mux.HandleFunc("POST /api/monitor/test", s.handleTestNotify)
+	mux.HandleFunc("GET /api/monitor/patterns", s.monitorGet(func(r *http.Request) any { return s.cfg.Monitor.Patterns() }))
+	mux.HandleFunc("POST /api/monitor/patterns", s.handleMarkExpected)
+	mux.HandleFunc("DELETE /api/monitor/patterns/{id}", s.handleDeletePattern)
 	mux.HandleFunc("GET /monitor", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, s.cfg.Web, "monitor.html") // the monitoring view under a clean path
 	})
@@ -476,6 +479,38 @@ func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONResp(w, s.cfg.Monitor.Settings())
+}
+
+// handleMarkExpected turns anomaly incidents into a known pattern ("this is expected").
+func (s *Server) handleMarkExpected(w http.ResponseWriter, r *http.Request) {
+	if !s.monitorWrite(w, r) {
+		return
+	}
+	var req struct {
+		Incidents []monitor.IncidentRef `json:"incidents"`
+		Repeat    string                `json:"repeat"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil || len(req.Incidents) == 0 || len(req.Incidents) > 200 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	p, err := s.cfg.Monitor.MarkExpected(req.Incidents, req.Repeat)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSONResp(w, p)
+}
+
+func (s *Server) handleDeletePattern(w http.ResponseWriter, r *http.Request) {
+	if !s.monitorWrite(w, r) {
+		return
+	}
+	if !s.cfg.Monitor.DeletePattern(r.PathValue("id")) {
+		http.Error(w, "no such pattern", http.StatusNotFound)
+		return
+	}
+	writeJSONResp(w, s.cfg.Monitor.Patterns())
 }
 
 func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {

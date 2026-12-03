@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // NETMAP_TZ works in the distroless image too
 
 	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/monitor"
@@ -196,8 +197,14 @@ func run(log *slog.Logger) error {
 			notifier = &monitor.Telegram{Token: tgToken, ChatID: chat}
 			log.Info("notifications via Telegram")
 		}
+		loc := time.Local
+		if tz := env("NETMAP_TZ", ""); tz != "" { // daily patterns follow this clock (e.g. Europe/Berlin)
+			if loc, err = time.LoadLocation(tz); err != nil {
+				return fmt.Errorf("NETMAP_TZ: %w", err)
+			}
+		}
 		mon = monitor.New(monitor.Config{DataDir: data, LocalNets: nets, Probes: probes, Log: log, Notifier: notifier,
-			PublicURL: env("NETMAP_PUBLIC_URL", "")})
+			PublicURL: env("NETMAP_PUBLIC_URL", ""), Location: loc})
 		log.Info("monitoring on", "local_nets", env("NETMAP_LOCAL_NETS", "-"), "probes", len(probes))
 	}
 	webFS, err := fs.Sub(web.Files, "static")

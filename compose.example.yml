@@ -12,6 +12,8 @@ services:
       # only accept requests carrying this value in X-Netmap-Key (set it in your reverse proxy)
       # NETMAP_PROXY_KEY: change-me
       # NETMAP_SYNC_INTERVAL: 60s
+      # time zone for daily patterns (anomaly detection), default UTC:
+      # NETMAP_TZ: Europe/Berlin
       # alerts to Telegram:
       # NETMAP_TELEGRAM_TOKEN_FILE: /run/secrets/telegram_token
       # NETMAP_TELEGRAM_CHAT: "123456789"

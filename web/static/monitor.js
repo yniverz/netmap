@@ -1,14 +1,14 @@
 // netmap monitoring view – no build step.
 (() => {
 'use strict';
-const { esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG } = window.NetmapCharts;
+const { INSTANT, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG } = window.NetmapCharts;
 const $ = s => document.querySelector(s);
 const api = (p, o = {}) => fetch('api/' + p, { cache: 'no-store', ...o }).then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)));
 const send = (method, p, body) => api(p, { method, headers: { 'X-Netmap': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const pct = v => v == null || v < 0 ? '–' : (v * 100).toFixed(v >= 0.9995 ? 2 : 2) + '%';
 const ago = t => { if (!t) return ''; const s = (Date.now() - new Date(t)) / 1000; return s < 90 ? Math.round(s) + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 129600 ? (s / 3600).toFixed(1) + ' h' : (s / 86400).toFixed(1) + ' days'; };
-const KIND_LABEL = { down: 'down', up: 'up', latency: 'latency high', latency_ok: 'latency ok', loss: 'packet loss', loss_ok: 'loss ok', route: 'route changed', cert: 'certificate', cert_ok: 'certificate renewed', cleared: 'cleared', offline: 'offline', online: 'online' };
-const KIND_ICON = { down: '🔴', up: '🟢', latency: '🟠', latency_ok: '🟢', loss: '🟠', loss_ok: '🟢', route: '🛣', cert: '🔐', cert_ok: '🟢', cleared: '⚪', offline: '⚪', online: '🟢' };
+const KIND_LABEL = { down: 'down', up: 'up', latency: 'latency high', latency_ok: 'latency ok', loss: 'packet loss', loss_ok: 'loss ok', route: 'route changed', cert: 'certificate', cert_ok: 'certificate renewed', cleared: 'cleared', offline: 'offline', online: 'online' , shift: 'unusual latency', shift_ok: 'latency level normal', jitter: 'unusual jitter', jitter_ok: 'jitter normal', pattern: 'pattern changed', learned: 'pattern learned' };
+const KIND_ICON = { down: '🔴', up: '🟢', latency: '🟠', latency_ok: '🟢', loss: '🟠', loss_ok: '🟢', route: '🛣', cert: '🔐', cert_ok: '🟢', cleared: '⚪', offline: '⚪', online: '🟢' , shift: '🟡', shift_ok: '🟢', jitter: '🟡', jitter_ok: '🟢', pattern: '🔁', learned: '🧠' };
 const incKey = i => i.check + '|' + (i.by === 'netbird' ? 'server' : i.by);
 const RANK = { down: 4, degraded: 3, up: 2, offline: 1, unknown: 0 };
 const PALETTE = ['#378ADD', '#D85A30', '#639922', '#7F77DD', '#BA7517', '#D4537E', '#0F6E56', '#993C1D'];
@@ -84,20 +84,25 @@ function renderOverview() {
     `<tr class="click" data-k="${esc(keyOf(x))}"><td>${esc(x.name)}</td><td class="mono">${fmtMs(x.last.med)}</td><td>${x.baseline ? '<span class="muted">normal ' + fmtMs(x.baseline) + '</span>' : ''}</td><td>${sparkSVG(x.spark, 120, 22)}</td></tr>`).join('') + '</table></div>';
   $('#v-overview').innerHTML = h;
 }
+// incidents referenced by "this is expected…" buttons
+const INCREG = [];
+const reg = list => { INCREG.push(list); return INCREG.length - 1; };
+const anomalous = i => i.kind === 'shift' || i.kind === 'jitter';
+const expectBtn = list => `<button class="xpect" data-expect="${reg(list)}" title="mark as a known, recurring pattern – it then no longer alerts, but a missing or changed occurrence will">this is expected…</button>`;
 function incRowNow(i) {
   return `<div class="inc" data-k="${esc(incKey(i))}" data-start="${esc(i.start)}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
-    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge ${i.kind === 'down' ? 'down' : 'warn'}">${esc(INC_LABEL[i.kind] || i.kind)}</span>${i.by !== 'server' && i.by !== 'netbird' ? ` <span class="muted">from ${esc(i.by)}</span>` : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
+    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge ${i.kind === 'down' ? 'down' : 'warn'}">${esc(INC_LABEL[i.kind] || i.kind)}</span>${i.by !== 'server' && i.by !== 'netbird' ? ` <span class="muted">from ${esc(i.by)}</span>` : ''}${anomalous(i) ? expectBtn([i]) : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
     <div class="iw"><b>for ${dur(Date.now() - Date.parse(i.start))}</b><div class="muted">since ${when(i.start)}</div></div></div>`;
 }
 function incRowPast(i) {
   const t0 = Date.parse(i.start), t1 = i.end ? Date.parse(i.end) : 0;
   let right;
-  if (i.kind === 'route') right = `<div class="muted">${when(i.start)}</div>`;
+  if (INSTANT.has(i.kind)) right = `<div class="muted">${when(i.start)}</div>`;
   else if (!t1) right = `<b>ended</b><div class="muted">from ${when(i.start)} · end not recorded</div>`;
   else right = `<b>${dur(t1 - t0)}</b><div class="muted">${when(i.start)} – ${new Date(t1).toDateString() === new Date(t0).toDateString() ? new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : when(i.end)}</div>`;
-  const what = i.kind === 'route' ? i.start_msg : i.cleared && i.end_msg ? i.end_msg : i.start_msg;
+  const what = INSTANT.has(i.kind) ? i.start_msg : i.cleared && i.end_msg ? i.end_msg : i.start_msg;
   return `<div class="inc past" data-k="${esc(incKey(i))}" data-start="${esc(i.start)}" data-end="${esc(i.end || i.start)}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
-    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge">${i.kind === 'route' ? 'route changed' : esc(INC_LABEL[i.kind] || i.kind) + (i.kind === 'offline' ? '' : i.cleared ? ' · cleared' : ' · resolved')}</span></div><div class="im">${esc(what)}</div></div>
+    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge">${INSTANT.has(i.kind) ? esc(INC_LABEL[i.kind] || i.kind) : esc(INC_LABEL[i.kind] || i.kind) + (i.kind === 'offline' ? '' : i.cleared ? ' · cleared' : ' · resolved')}</span>${anomalous(i) && !(i.end_msg || '').includes('marked as expected') ? expectBtn([i]) : ''}</div><div class="im">${esc(what)}</div></div>
     <div class="iw">${right}</div></div>`;
 }
 function evRow(e) {
@@ -219,6 +224,7 @@ async function renderDetail(refresh) {
     <span>Mute notifications:</span>${[[60, '1 h'], [480, '8 h'], [1440, '1 day'], [10080, '7 days'], [0, 'unmute']].map(([m, l]) => `<button class="btn" data-mute="${m}">${l}</button>`).join('')}</div>
     <div class="toggles2"><label>Notifications <select id="cs-notify"><option value="">default</option><option value="true" ${cs.notify === true ? 'selected' : ''}>always</option><option value="false" ${cs.notify === false ? 'selected' : ''}>never</option></select></label>
     <label>Latency alert at least <input id="cs-lat" type="number" min="0" step="1" style="width:70px" value="${cs.latency_min_ms || ''}" placeholder="${(c.kind === 'http' ? SET?.latency_min_ms_http : SET?.latency_min_ms) ?? ''}"> ms above normal</label>
+    <label title="no unusual-latency / unusual-jitter incidents for this check (down, latency and loss alerts stay)"><input type="checkbox" id="cs-noanom" ${cs.no_anomaly ? 'checked' : ''}> no anomaly alerts</label>
     <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div></div>`;
   box.innerHTML = h;
   updateDetailHead(c);
@@ -359,8 +365,21 @@ function clusterRow(c, now) {
   const right = now ? `<b>for ${dur(Date.now() - t0)}</b><div class="muted">since ${when(new Date(t0))}</div>`
     : t1 ? `<b>${dur(t1 - t0)}</b><div class="muted">${when(new Date(t0))} – ${new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>` : `<b>ended</b><div class="muted">from ${when(new Date(t0))}</div>`;
   return `<details class="incg"><summary class="inc ${now ? '' : 'past'}"><span class="ic">${INC_ICON[f.kind] || ''}</span>
-    <div class="ib"><div class="it"><b>${c.length} checks</b> <span class="badge ${now && f.kind === 'down' ? 'down' : now ? 'warn' : ''}">${esc(INC_LABEL[f.kind] || f.kind)}${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span></div><div class="im">${esc(shown)}</div></div>
+    <div class="ib"><div class="it"><b>${c.length} checks</b> <span class="badge ${now && f.kind === 'down' ? 'down' : now ? 'warn' : ''}">${esc(INC_LABEL[f.kind] || f.kind)}${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span>${anomalous(f) ? expectBtn(c) : ''}</div><div class="im">${esc(shown)}</div></div>
     <div class="iw">${right}</div></summary><div class="incg-body">${c.map(now ? incRowNow : incRowPast).join('')}</div></details>`;
+}
+async function renderPatterns() {
+  const el = $('#patlist'); if (!el) return;
+  const ps = await api('monitor/patterns').catch(() => null);
+  if (!ps) { el.innerHTML = '<span class="muted">not available</span>'; return; }
+  if (!ps.length) { el.innerHTML = '<span class="muted">None yet. Mark an unusual-latency/jitter incident with "this is expected…", or netmap learns one after seeing it on 3 days.</span>'; return; }
+  el.innerHTML = ps.map(p => {
+    const hh = n => String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
+    const l = p.last, last = !l ? '' : l.missing ? `last: ${esc(l.day)} – missing` : `last: ${esc(l.day)}${l.note ? ' – ' + esc(l.note) : ' – normal'}`;
+    return `<div class="pat"><div><b>${esc(p.name)}</b> <span class="badge">${p.source === 'user' ? 'marked by you' : 'learned'}</span></div>
+      <div class="muted">${p.weekday < 0 ? 'daily' : ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'][p.weekday]} from ${hh(p.start)}, usually ~${p.expected_min} min · ${p.signal === 'shift' ? 'latency level' : 'jitter'} · ${p.members.length} check${p.members.length > 1 ? 's' : ''}: ${esc(p.members.map(m => m.name || m.check).join(', '))}${last ? ' · ' + last : ''}</div>
+      <button class="btn" data-delpat="${esc(p.id)}">forget</button></div>`;
+  }).join('');
 }
 function dayLabel(d) {
   const t = new Date(); t.setHours(0, 0, 0, 0);
@@ -397,7 +416,9 @@ async function renderSettings() {
     ${num('loss_percent', 'Packet loss alert at', '% average over the last 5 measurements')}
     ${num('route_confirm', 'Route change after', 'traceroutes in a row showing the new route (every 10 min)')}
     ${num('cert_days', 'Certificate warning', 'days before expiry')}
+    <label for="s-anom">Anomaly detection</label><select id="s-anom">${['off', 'low', 'normal', 'high'].map(v => `<option ${SET.anomaly_sensitivity === v ? 'selected' : ''}>${v}</option>`).join('')}</select><span class="h">how far from its own normal (last 24 h and the same time on earlier days) a check's latency level or jitter must move before it is "unusual"</span>
     </div></div>
+    <h3>Known patterns</h3><div class="card" id="patlist"><span class="muted">loading…</span></div>
     <h3>Send to Telegram</h3><div class="card"><div class="toggles2">${Object.keys(KIND_LABEL).map(k => `<label><input type="checkbox" data-notify="${k}" ${SET.notify[k] ? 'checked' : ''}> ${KIND_ICON[k]} ${esc(KIND_LABEL[k])}</label>`).join('')}</div>
     <p class="muted">${n.via ? `Sending via ${esc(n.via)}.` : 'No Telegram bot configured (NETMAP_TELEGRAM_TOKEN + NETMAP_TELEGRAM_CHAT).'} ${n.last_ok ? 'Last message ' + ago(n.last_ok) + ' ago.' : ''} ${n.last_error ? '<span class="bad">Last error: ' + esc(n.last_error) + '</span>' : ''} ${n.pending ? n.pending + ' waiting.' : ''}</p>
     <button class="btn" id="s-test" ${n.via ? '' : 'disabled'}>Send a test message</button> <span id="s-testmsg" class="muted"></span></div>
@@ -407,12 +428,47 @@ async function renderSettings() {
       <div><span class="dot degraded"></span><b>degraded</b> – still reachable, but something is off: the last check got no answer at all (not often enough yet for "down"), latency is far above its normal level, packet loss is high over the last 5 checks, or the certificate expires soon.</div>
       <div><span class="dot down"></span><b>down</b> – no answer ${SET.down_after} checks in a row (about ${SET.down_after} minutes; ping: all echoes lost, TCP: no connection, HTTPS: no response or HTTP 5xx). Up again after ${SET.up_after} good checks. Down is what opens an incident and sends a Telegram message.</div>
       <div><span class="dot offline"></span><b>offline</b> – only for NetBird peers: NetBird itself says the peer isn't connected (laptop closed, client stopped). That's not treated as an outage – no down alert, no Telegram by default; a down that was open is closed as "cleared".</div>
+      <div>🟡 <b>unusual latency / unusual jitter</b> – the latency level or the spread of the echoes (the smoke) is far outside what is normal for this check, compared with its last 24 h <i>and</i> with the same time on earlier days, for 15 minutes. Something that happens every day at the same time is normal at that time.</div>
+      <div>🔁 <b>patterns</b> – known recurring deviations (a nightly backup): marked with "this is expected…" on an incident, or learned after 3 days. They don't alert any more; a missing occurrence, a much longer or shorter one, or a late start is an incident instead.</div>
       <div><span class="dot unknown"></span><b>unknown</b> – no result for 3 intervals (just started, or the target needs a probe nobody runs).</div></div>
     <h3>Muted checks</h3><div class="card">${Object.entries(SET.checks || {}).filter(([, c]) => c.mute_until && new Date(c.mute_until) > new Date()).map(([id, c]) => `<div>${esc(id)} until ${when(c.mute_until)}</div>`).join('') || '<span class="muted">none</span>'}</div>`;
+  renderPatterns();
 }
 
 // ---------- events wiring ----------
 document.addEventListener('click', async e => {
+  const xd = e.target.closest('[data-expect-do]');
+  if (xd) {
+    e.preventDefault(); e.stopPropagation();
+    const list = INCREG[+xd.dataset.ref] || [], box = xd.closest('.xchoose');
+    box.innerHTML = '<span class="muted">saving…</span>';
+    try {
+      const p = await send('POST', 'monitor/patterns', { incidents: list.map(i => ({ check: i.check, by: i.by, kind: i.kind, start: i.start, end: i.end || undefined })), repeat: xd.dataset.expectDo });
+      box.innerHTML = `<span class="ok">✓ saved as pattern "${esc(p.name)}" – it won't alert any more; a missing or changed occurrence will.</span>`;
+      setTimeout(() => { load(); if (st.tab === 'incidents') renderIncidents(); }, 2500);
+    } catch (err) { box.innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+    return;
+  }
+  if (e.target.closest('[data-expect-cancel]')) { e.preventDefault(); e.stopPropagation(); e.target.closest('.xchoose').remove(); return; }
+  const xp = e.target.closest('[data-expect]');
+  if (xp) {
+    e.preventDefault(); e.stopPropagation();
+    const row = xp.closest('.inc'), open = row.nextElementSibling?.classList.contains('xchoose');
+    document.querySelectorAll('.xchoose').forEach(x => x.remove());
+    if (open) return;
+    const list = INCREG[+xp.dataset.expect] || [], t = new Date(list[0].start);
+    const hm = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), wd = t.toLocaleDateString('en', { weekday: 'long' });
+    const div = document.createElement('div');
+    div.className = 'xchoose';
+    div.innerHTML = `<span>${list.length > 1 ? `These ${list.length} checks` : 'This'} normally ${list[0].kind === 'shift' ? 'have a different latency level' : 'get more jitter'} at this time:</span>
+      <button class="btn primary" data-expect-do="daily" data-ref="${xp.dataset.expect}">every day around ${hm}</button>
+      <button class="btn" data-expect-do="weekly" data-ref="${xp.dataset.expect}">every ${wd} around ${hm}</button>
+      <button class="btn" data-expect-cancel="1">cancel</button>`;
+    (row.tagName === 'SUMMARY' ? row.parentElement : row).after(div);
+    return;
+  }
+  const dp = e.target.closest('[data-delpat]');
+  if (dp) { if (confirm('Forget this pattern? Its deviations will alert again until it is marked or learned again.')) { await send('DELETE', 'monitor/patterns/' + encodeURIComponent(dp.dataset.delpat)).catch(() => null); renderPatterns(); } return; }
   const k = e.target.closest('[data-k]');
   if (k && !e.target.closest('input')) {
     if (st.tab === 'checks' && e.altKey) { st.compare.has(k.dataset.k) ? st.compare.delete(k.dataset.k) : st.compare.add(k.dataset.k); renderChecks(); renderCompare(); return; }
@@ -445,12 +501,14 @@ document.addEventListener('click', async e => {
     const cs = SET.checks[c.id] || {}, v = $('#cs-notify').value, lat = parseFloat($('#cs-lat').value);
     cs.notify = v === '' ? undefined : v === 'true';
     cs.latency_min_ms = isNaN(lat) ? undefined : lat;
+    cs.no_anomaly = $('#cs-noanom').checked || undefined;
     SET.checks[c.id] = cs;
     SET = await send('PUT', 'monitor/settings', SET); $('#cs-msg').textContent = 'saved'; return;
   }
   if (e.target.id === 's-save') {
     ['down_after', 'up_after', 'latency_factor', 'latency_min_ms', 'latency_min_ms_http', 'latency_minutes', 'loss_percent', 'route_confirm', 'cert_days'].forEach(k => SET[k] = parseFloat($('#s-' + k).value));
     document.querySelectorAll('[data-notify]').forEach(cb => SET.notify[cb.dataset.notify] = cb.checked);
+    SET.anomaly_sensitivity = $('#s-anom').value;
     try { SET = await send('PUT', 'monitor/settings', SET); $('#s-msg').textContent = 'saved'; renderSettings(); } catch (err) { $('#s-msg').textContent = err.message; }
     return;
   }

@@ -58,26 +58,58 @@ func (t *Telegram) Send(ctx context.Context, text string) error {
 }
 
 var icons = map[string]string{EvDown: "🔴", EvUp: "🟢", EvLatency: "🟠", EvLatencyOK: "🟢", EvLoss: "🟠", EvLossOK: "🟢",
-	EvRoute: "🛣", EvCert: "🔐", EvOffline: "⚪", EvOnline: "🟢"}
+	EvRoute: "🛣", EvCert: "🔐", EvCertOK: "🟢", EvOffline: "⚪", EvOnline: "🟢", EvShift: "🟡", EvShiftOK: "🟢",
+	EvJitter: "🟡", EvJitterOK: "🟢", EvPattern: "🔁", EvLearned: "🧠", EvCleared: "⚪"}
+
+// kindText names an event kind in a summary line ("down on 7 checks: …").
+var kindText = map[string]string{EvDown: "down", EvUp: "up again", EvLatency: "high latency", EvLatencyOK: "latency normal again",
+	EvLoss: "packet loss", EvLossOK: "loss gone", EvRoute: "route changed", EvCert: "certificate expiring",
+	EvCertOK: "certificate renewed", EvOffline: "offline in NetBird", EvOnline: "back in NetBird",
+	EvShift: "unusual latency level", EvShiftOK: "latency level normal again", EvJitter: "unusual jitter",
+	EvJitterOK: "jitter normal again", EvPattern: "pattern changed", EvLearned: "pattern learned", EvCleared: "cleared"}
 
 func (m *Monitor) formatEvents(es []Event) string {
 	var b strings.Builder
 	if len(es) > 1 {
 		fmt.Fprintf(&b, "<b>netmap: %d events</b>\n", len(es))
 	}
-	shown := es
-	if len(shown) > 15 {
-		shown = shown[:15]
+	// many checks with the same kind of event in one batch = one cause: one line with the names
+	byKind := map[string][]Event{}
+	for _, e := range es {
+		byKind[e.Kind] = append(byKind[e.Kind], e)
 	}
-	for _, e := range shown {
+	lines := 0
+	done := map[string]bool{}
+	for _, e := range es {
+		if lines >= 15 {
+			break
+		}
+		if group := byKind[e.Kind]; len(group) >= 4 {
+			if done[e.Kind] {
+				continue
+			}
+			done[e.Kind] = true
+			names := make([]string, 0, 6)
+			for i, g := range group {
+				if i == 6 {
+					names = append(names, fmt.Sprintf("+%d more", len(group)-6))
+					break
+				}
+				names = append(names, html.EscapeString(g.Name))
+			}
+			fmt.Fprintf(&b, "%s %s on %d checks: %s\n", icons[e.Kind], kindText[e.Kind], len(group), strings.Join(names, ", "))
+			lines++
+			continue
+		}
 		by := ""
 		if e.By != Server && e.By != "netbird" {
 			by = " <i>(from " + html.EscapeString(e.By) + ")</i>"
 		}
 		fmt.Fprintf(&b, "%s %s%s\n", icons[e.Kind], html.EscapeString(e.Message), by)
+		lines++
 	}
-	if len(es) > len(shown) {
-		fmt.Fprintf(&b, "… and %d more\n", len(es)-len(shown))
+	if lines >= 15 {
+		fmt.Fprintf(&b, "… and more – see the monitoring view\n")
 	}
 	if m.cfg.PublicURL != "" {
 		fmt.Fprintf(&b, "<a href=\"%s\">open the monitoring view</a>", html.EscapeString(strings.TrimRight(m.cfg.PublicURL, "/")+"/monitor"))

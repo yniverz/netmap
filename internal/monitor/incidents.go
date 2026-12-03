@@ -38,6 +38,8 @@ var incidentKind = map[string]struct {
 	EvLoss: {EvLoss, true}, EvLossOK: {EvLoss, false},
 	EvCert: {EvCert, true}, EvCertOK: {EvCert, false},
 	EvOffline: {EvOffline, true}, EvOnline: {EvOffline, false},
+	EvShift: {EvShift, true}, EvShiftOK: {EvShift, false},
+	EvJitter: {EvJitter, true}, EvJitterOK: {EvJitter, false},
 }
 
 // Incidents builds current and past incidents (check = one check only, limit = past entries,
@@ -55,8 +57,8 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 		if check != "" && e.Check != check && e.Check != "trace:"+check {
 			continue
 		}
-		if e.Kind == EvRoute {
-			past = append(past, Incident{Check: trimTrace(e.Check), By: e.By, Name: e.Name, Kind: EvRoute, Start: e.Time, End: e.Time,
+		if e.Kind == EvRoute || e.Kind == EvPattern || e.Kind == EvLearned {
+			past = append(past, Incident{Check: trimTrace(e.Check), By: e.By, Name: e.Name, Kind: e.Kind, Start: e.Time, End: e.Time,
 				StartMsg: e.Message, Notified: e.Notified})
 			continue
 		}
@@ -131,6 +133,9 @@ func (m *Monitor) stillActive(check, by, kind string) bool {
 	if kind == EvOffline {
 		return c.peer && !c.online
 	}
+	if kind == EvShift || kind == EvJitter {
+		return m.anomalyActive(check, by, kind) && !(c.peer && !c.online)
+	}
 	if c.peer && !c.online {
 		return false // an offline peer is not an outage; a down from before it left is over
 	}
@@ -151,13 +156,21 @@ func (m *Monitor) stillActive(check, by, kind string) bool {
 	return false
 }
 
+func (m *Monitor) anomalyActive(check, by, kind string) bool {
+	st := m.anom[key{check, by}]
+	if st == nil {
+		return false
+	}
+	return st.get(map[string]string{EvShift: SigShift, EvJitter: SigJitter}[kind]).open
+}
+
 func severity(kind string) int {
 	switch kind {
 	case EvDown:
 		return 4
 	case EvLoss, EvLatency:
 		return 3
-	case EvCert:
+	case EvCert, EvShift, EvJitter:
 		return 2
 	}
 	return 1
