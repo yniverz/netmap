@@ -63,7 +63,8 @@ func traceErrQueue(ctx context.Context, dst net.IP, maxHops, base int) (map[int]
 				ip := net.IPv4(off[4], off[5], off[6], off[7]).String()
 				if ttl >= 1 && ttl <= maxHops {
 					if _, dup := got[ttl]; !dup {
-						got[ttl] = Hop{TTL: ttl, IP: ip, RTT: float64(time.Since(sent[ttl]).Microseconds()) / 1000}
+						// struct sock_extended_err: errno u32, origin u8, type u8 (3 = destination unreachable), code u8
+						got[ttl] = Hop{TTL: ttl, IP: ip, RTT: float64(time.Since(sent[ttl]).Microseconds()) / 1000, Unreachable: m.Data[5] == 3}
 					}
 				}
 			}

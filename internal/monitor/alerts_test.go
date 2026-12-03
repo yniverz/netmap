@@ -283,7 +283,9 @@ func TestIncidentsBackdatedToTheFirstMeasurement(t *testing.T) {
 	m, _ := newTest(t)
 	t0 := time.Now().Add(-time.Hour).Truncate(time.Minute)
 	min := func(i int) time.Time { return t0.Add(time.Duration(i) * time.Minute) }
-	fail := func(i int) checks.Result { return checks.Result{Check: "ping:a", Runner: Server, Time: min(i), Sent: 5, Loss: 1} }
+	fail := func(i int) checks.Result {
+		return checks.Result{Check: "ping:a", Runner: Server, Time: min(i), Sent: 5, Loss: 1}
+	}
 	ok := func(i int, loss float64) checks.Result {
 		rcv := 5 - int(loss*5)
 		return checks.Result{Check: "ping:a", Runner: Server, Time: min(i), Sent: 5, Received: rcv, Loss: loss, Min: 9, Med: 10, Max: 11}
@@ -338,5 +340,36 @@ func TestRouteChangeStampedAtFirstTrace(t *testing.T) {
 	e := m.Events("", 1, 0)[0]
 	if e.Kind != EvRoute || !e.Time.Equal(r(1, "").Time.UTC()) {
 		t.Fatalf("route change stamped %s, want the first trace with the new path %s", e.Time, r(1, "").Time.UTC())
+	}
+}
+
+func TestRouteHistoryCleanup(t *testing.T) {
+	t0 := time.Now().Add(-5 * time.Hour)
+	good := checks.Route{Target: "100.90.51.187", Reached: true, Hops: []checks.Hop{{TTL: 1, IP: "100.90.51.187"}}}
+	var junk []checks.Hop
+	for i := 1; i <= 20; i++ {
+		junk = append(junk, checks.Hop{TTL: i, IP: "100.90.59.4"})
+	}
+	bad := checks.Route{Target: "100.90.51.187", Hops: junk}
+	h := cleanHistory([]RouteEntry{
+		{From: t0, Until: t0.Add(time.Hour), Route: good},
+		{From: t0.Add(time.Hour), Until: t0.Add(2 * time.Hour), Route: bad},
+		{From: t0.Add(2 * time.Hour), Until: t0.Add(3 * time.Hour), Route: good},
+	})
+	if len(h) != 1 || !h[0].Until.Equal(t0.Add(3*time.Hour)) {
+		t.Fatalf("history %+v", h)
+	}
+}
+
+func TestNoRouteTrackingForOfflinePeers(t *testing.T) {
+	m, _ := newTest(t)
+	m.mu.Lock()
+	m.checks["peer:x"] = &Check{Spec: checks.Spec{ID: "peer:x", Kind: checks.Ping, Target: "100.64.0.9"}, Name: "x", peer: true, online: false}
+	tr := &Check{Spec: checks.Spec{ID: "trace:peer:x", Kind: checks.Trace, Target: "100.64.0.9"}, Name: "x", Trace: true}
+	m.checks[tr.ID] = tr
+	m.mu.Unlock()
+	m.recordRoute(tr, checks.Route{Check: tr.ID, Runner: Server, Time: time.Now(), Hops: []checks.Hop{{TTL: 1, IP: "100.64.0.1"}}})
+	if info := m.Route("peer:x", Server); len(info.History) != 0 {
+		t.Fatalf("an offline peer must not get a route history: %+v", info)
 	}
 }

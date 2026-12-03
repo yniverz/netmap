@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,8 @@ type Hop struct {
 	IP   string  `json:"ip,omitempty"`
 	Name string  `json:"name,omitempty"`
 	RTT  float64 `json:"rtt,omitempty"` // ms
+	// Unreachable: this hop answered "destination unreachable" – the path ends here
+	Unreachable bool `json:"unreachable,omitempty"`
 }
 
 // Route is the result of one traceroute.
@@ -127,15 +130,21 @@ func RunTrace(ctx context.Context, s Spec) Route {
 				continue
 			}
 			var seq int
+			unreach := false
 			switch body := m.Body.(type) {
 			case *icmp.Echo:
 				if m.Type != ipv4.ICMPTypeEchoReply {
 					continue
 				}
 				seq = body.Seq
-			case *icmp.TimeExceeded:
+			case *icmp.TimeExceeded, *icmp.DstUnreach:
 				// the original IP header + the first 8 bytes of our echo request
-				d := body.Data
+				var d []byte
+				if te, ok := body.(*icmp.TimeExceeded); ok {
+					d = te.Data
+				} else {
+					d, unreach = body.(*icmp.DstUnreach).Data, true
+				}
 				if len(d) < 20 {
 					continue
 				}
@@ -160,7 +169,7 @@ func RunTrace(ctx context.Context, s Spec) Route {
 			}
 			mu.Lock()
 			if _, dup := got[ttl]; !dup {
-				got[ttl] = Hop{TTL: ttl, IP: ip, RTT: float64(now.Sub(sent[ttl]).Microseconds()) / 1000}
+				got[ttl] = Hop{TTL: ttl, IP: ip, RTT: float64(now.Sub(sent[ttl]).Microseconds()) / 1000, Unreachable: unreach}
 			}
 			mu.Unlock()
 		}
@@ -213,6 +222,7 @@ func finishRoute(ctx context.Context, rt Route, got map[int]Hop, dst net.IP, max
 		}
 		rt.Hops = append(rt.Hops, h)
 	}
+	rt.Normalize()
 	for i := range rt.Hops {
 		if rt.Hops[i].IP != "" {
 			rt.Hops[i].Name = reverseName(ctx, rt.Hops[i].IP)
@@ -222,6 +232,37 @@ func finishRoute(ctx context.Context, rt Route, got map[int]Hop, dst net.IP, max
 		rt.Error = "no answers"
 	}
 	return rt
+}
+
+// Normalize ends the path where it really ends: at the first hop that answered "destination unreachable",
+// or before a hop that repeats an earlier one (an unreachable target makes the local host or the last
+// router answer for every TTL – seen with an offline NetBird peer: 20 × the own address). It reports
+// whether hops were cut off.
+func (r *Route) Normalize() bool {
+	seen := map[string]bool{}
+	for i, h := range r.Hops {
+		if h.IP != "" && seen[h.IP] && !(r.Reached && i == len(r.Hops)-1) {
+			r.Hops = r.Hops[:i]
+			r.Reached = false
+			if r.Error == "" {
+				r.Error = "no further hops"
+			}
+			return true
+		}
+		seen[h.IP] = h.IP != ""
+		if h.Unreachable {
+			cut := i < len(r.Hops)-1
+			r.Hops = r.Hops[:i+1]
+			if h.IP != r.Target {
+				r.Reached = false
+				if r.Error == "" {
+					r.Error = "unreachable after hop " + strconv.Itoa(h.TTL)
+				}
+			}
+			return cut || !r.Reached
+		}
+	}
+	return false
 }
 
 // Signature is the route's identity for change detection: the answering hops in order.

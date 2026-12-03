@@ -11,7 +11,9 @@ func TestIncidents(t *testing.T) {
 	m, _ := newTest(t)
 	clock := time.Now().Add(-time.Hour) // one result per minute, like the real scheduler
 	next := func() time.Time { clock = clock.Add(time.Minute); return clock }
-	failAt := func() checks.Result { return checks.Result{Check: "ping:a", Runner: Server, Time: next(), Sent: 5, Loss: 1} }
+	failAt := func() checks.Result {
+		return checks.Result{Check: "ping:a", Runner: Server, Time: next(), Sent: 5, Loss: 1}
+	}
 	okAt := func() checks.Result {
 		return checks.Result{Check: "ping:a", Runner: Server, Time: next(), Sent: 5, Received: 5, Min: 9, Med: 10, Max: 11}
 	}

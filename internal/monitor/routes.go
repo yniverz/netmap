@@ -45,11 +45,32 @@ func (m *Monitor) routeHistory(k key) []RouteEntry {
 		}
 		f.Close()
 	}
+	h = cleanHistory(h)
 	if len(h) > maxRouteHistory {
 		h = h[len(h)-maxRouteHistory:]
 	}
 	m.routes[k] = h
 	return h
+}
+
+// cleanHistory applies Route.Normalize to stored entries (older versions kept "routes" made of an unreachable
+// target answering for every TTL), drops entries that were only that, and merges neighbours that are the
+// same route again.
+func cleanHistory(h []RouteEntry) []RouteEntry {
+	var out []RouteEntry
+	for _, e := range h {
+		if e.Route.Normalize() && !e.Route.Reached && len(e.Route.Hops) <= 1 {
+			continue // the target wasn't reachable at all: no route to remember
+		}
+		if n := len(out); n > 0 && checks.SameRoute(out[n-1].Route, e.Route) {
+			if e.Until.After(out[n-1].Until) {
+				out[n-1].Until = e.Until
+			}
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func (m *Monitor) writeRoutes(k key, h []RouteEntry) {
@@ -120,6 +141,9 @@ func (m *Monitor) recordRoute(c *Check, r checks.Route) {
 	defer m.mu.Unlock()
 	if len(r.Hops) == 0 {
 		return
+	}
+	if pc := m.checks[strings.TrimPrefix(c.ID, "trace:")]; pc != nil && pc.peer && !pc.online {
+		return // NetBird says the peer is away: there is no route to follow, only "unreachable"
 	}
 	a := m.alerts[k]
 	if a == nil {
