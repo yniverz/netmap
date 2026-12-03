@@ -24,6 +24,8 @@ type Settings struct {
 	AnomalySensitivity string `json:"anomaly_sensitivity"`
 	// GroupMin: this many checks unusual in the same 5-minute window open one "checks at once" incident (2–100)
 	GroupMin int `json:"group_min"`
+	// BaselineSince: what is "normal" is learned only from data after this (after a change of path or line)
+	BaselineSince time.Time `json:"baseline_since,omitzero"`
 	// Notify says which event kinds are sent to Telegram.
 	Notify map[string]bool           `json:"notify"`
 	Checks map[string]*CheckSettings `json:"checks"`
@@ -98,6 +100,9 @@ func (s *Settings) sanitize() {
 	clampI(&s.RouteConfirm, 1, 20, d.RouteConfirm)
 	clampI(&s.TraceInterval, 60, 3600, d.TraceInterval)
 	clampI(&s.CertDays, 0, 365, d.CertDays)
+	if s.BaselineSince.After(time.Now().Add(time.Minute)) {
+		s.BaselineSince = time.Time{}
+	}
 	if s.GroupMin < 2 || s.GroupMin > 100 { // also a settings file from before (no value)
 		s.GroupMin = d.GroupMin
 	}
@@ -149,6 +154,11 @@ func (m *Monitor) Settings() Settings {
 func (m *Monitor) SetSettings(s Settings) error {
 	s.sanitize()
 	m.mu.Lock()
+	if !s.BaselineSince.Equal(m.settings.BaselineSince) {
+		for _, a := range m.alerts {
+			a.baseline, a.baselineAt = 0, time.Time{} // recompute from the new start
+		}
+	}
 	m.settings = &s
 	m.applyTraceInterval()
 	m.mu.Unlock()

@@ -1,0 +1,101 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// Name resolution for checks. By default the system resolver is used. With SetDNS the checks ask the
+// given public resolvers first – so they see what an outside visitor sees, independent of local DNS
+// overrides – and fall back to the system resolver only for names the public ones don't know (local-only
+// names). An unreachable public resolver is not a reason to fall back: that is part of what is measured.
+
+var public atomic.Pointer[net.Resolver]
+
+// localResolver is the system resolver (a variable for tests).
+var localResolver = net.DefaultResolver
+var publicServers atomic.Value // []string, for display
+
+// SetDNS makes checks resolve via these servers (host or host:port); empty = system resolver.
+func SetDNS(servers []string) error {
+	var addrs []string
+	for _, s := range servers {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, _, err := net.SplitHostPort(s); err != nil {
+			s = net.JoinHostPort(s, "53")
+		}
+		if host, _, _ := net.SplitHostPort(s); net.ParseIP(host) == nil {
+			return fmt.Errorf("DNS server %q must be an IP address", s)
+		}
+		addrs = append(addrs, s)
+	}
+	publicServers.Store(addrs)
+	if len(addrs) == 0 {
+		public.Store(nil)
+		return nil
+	}
+	var next atomic.Uint32
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		// rotate through the servers; the Go resolver retries, so a dead one is skipped
+		a := addrs[int(next.Add(1))%len(addrs)]
+		d := net.Dialer{Timeout: 2 * time.Second}
+		return d.DialContext(ctx, network, a)
+	}}
+	public.Store(r)
+	return nil
+}
+
+// DNSServers returns the configured public resolvers (nil = system resolver).
+func DNSServers() []string {
+	s, _ := publicServers.Load().([]string)
+	return s
+}
+
+// lookup4 resolves host to IPv4 addresses (public resolvers first, see above).
+func lookup4(ctx context.Context, host string) ([]net.IP, error) {
+	if r := public.Load(); r != nil {
+		ips, err := r.LookupIP(ctx, "ip4", host)
+		if err == nil && len(ips) > 0 {
+			return ips, nil
+		}
+		var de *net.DNSError
+		if err != nil && !(errors.As(err, &de) && de.IsNotFound) {
+			return nil, err // resolver unreachable, timeout …: no local fallback
+		}
+		// unknown to the public resolvers: a local-only name
+	}
+	return localResolver.LookupIP(ctx, "ip4", host)
+}
+
+// dial connects to host:port, resolving host like the other checks.
+func dial(ctx context.Context, network, addr string, timeout time.Duration) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	d := net.Dialer{Timeout: timeout}
+	if net.ParseIP(host) != nil {
+		return d.DialContext(ctx, network, addr)
+	}
+	ips, err := lookup4(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var last error
+	for _, ip := range ips {
+		c, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return c, nil
+		}
+		last = err
+	}
+	return nil, last
+}

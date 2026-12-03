@@ -165,6 +165,13 @@ don't alert; each occurrence is watched instead, and one that is missing, much l
 starts late is an incident ("pattern changed"). Sensitivity (off/low/normal/high), the patterns and a per-check
 opt-out are in the monitoring view. Set `NETMAP_TZ` (e.g. `Europe/Berlin`) so daily patterns follow local time.
 
+**Name resolution** – `NETMAP_DNS` (e.g. `1.1.1.1,1.0.0.1`) makes the checks resolve names through these public
+resolvers first, so they measure what an outside visitor gets – independent of local DNS overrides (split DNS,
+router entries). Names the public resolvers don't know (NXDOMAIN) fall back to the system resolver (local-only
+names); an unreachable public resolver does *not* fall back – that is a real outside problem and is reported.
+netmap's own API connections (NetBird, Proxmox) always use the system resolver. After such a change of path,
+"Normal level → restart from now" in the settings makes the detectors learn the new level instead of alerting.
+
 **Many checks at once** – when several checks (default 3, configurable) are unusual in the same 5-minute window,
 one incident opens right away, even for an event too short for the per-check rule: a full uplink, a failing line, a
 busy router. It names the sites involved and the deepest route hop most of the affected checks share, collects all

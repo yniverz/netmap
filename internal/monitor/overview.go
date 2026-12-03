@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"github.com/yniverz/netmap/internal/checks"
 	"math"
 	"time"
 )
@@ -20,6 +21,7 @@ type Overview struct {
 	Incidents Incidents            `json:"incidents"` // current + the latest 15 past
 	Notify    NotifyStatus         `json:"notify"`
 	Probes    map[string]time.Time `json:"probes"`
+	DNS       []string             `json:"dns,omitempty"` // public resolvers the checks use (NETMAP_DNS)
 }
 
 type availCache struct {
@@ -30,7 +32,7 @@ type availCache struct {
 // Overview builds the rows (availability is cached for 5 minutes per check).
 func (m *Monitor) Overview() Overview {
 	st := m.Status()
-	ov := Overview{Checks: []CheckOverview{}, Counts: map[string]int{}, Events: m.Events("", 20, 0), Incidents: m.Incidents("", 15, time.Time{}), Notify: m.NotifyStatus(), Probes: st.Probes}
+	ov := Overview{Checks: []CheckOverview{}, Counts: map[string]int{}, Events: m.Events("", 20, 0), Incidents: m.Incidents("", 15, time.Time{}), DNS: checks.DNSServers(), Notify: m.NotifyStatus(), Probes: st.Probes}
 	now := time.Now()
 	for _, cs := range st.Checks {
 		ov.Counts[cs.State]++

@@ -250,7 +250,15 @@ func (m *Monitor) baselineFor(k key, a *alertState) float64 {
 		return a.baseline
 	}
 	now := time.Now()
-	pts, _, err := s.Read(now.Add(-24*time.Hour), now.Add(-15*time.Minute))
+	from := now.Add(-24 * time.Hour)
+	if b := m.settings.BaselineSince; b.After(from) {
+		from = b // the normal level was restarted
+	}
+	if !from.Before(now.Add(-15 * time.Minute)) {
+		a.baseline, a.baselineAt = 0, now
+		return 0
+	}
+	pts, _, err := s.Read(from, now.Add(-15*time.Minute))
 	if err != nil {
 		return a.baseline
 	}

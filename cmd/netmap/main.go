@@ -197,6 +197,12 @@ func run(log *slog.Logger) error {
 			notifier = &monitor.Telegram{Token: tgToken, ChatID: chat}
 			log.Info("notifications via Telegram")
 		}
+		if v := env("NETMAP_DNS", ""); v != "" { // e.g. 1.1.1.1,1.0.0.1: checks see what the outside sees
+			if err := checks.SetDNS(strings.Split(v, ",")); err != nil {
+				return fmt.Errorf("NETMAP_DNS: %w", err)
+			}
+			log.Info("checks resolve names via public DNS first", "servers", checks.DNSServers())
+		}
 		loc := time.Local
 		if tz := env("NETMAP_TZ", ""); tz != "" { // daily patterns follow this clock (e.g. Europe/Berlin)
 			if loc, err = time.LoadLocation(tz); err != nil {
@@ -254,6 +260,11 @@ func run(log *slog.Logger) error {
 }
 
 func runProbe(log *slog.Logger) error {
+	if v := env("NETMAP_DNS", ""); v != "" {
+		if err := checks.SetDNS(strings.Split(v, ",")); err != nil {
+			return fmt.Errorf("NETMAP_DNS: %w", err)
+		}
+	}
 	server := env("NETMAP_SERVER", "")
 	if server == "" {
 		return errors.New("NETMAP_SERVER is required (the netmap server's URL)")

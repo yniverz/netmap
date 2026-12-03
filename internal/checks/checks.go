@@ -114,7 +114,7 @@ func resolve4(ctx context.Context, host string) (net.IP, error) {
 		}
 		return nil, errors.New("IPv6 is not supported yet")
 	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	ips, err := lookup4(ctx, host)
 	if err != nil {
 		return nil, err
 	}
@@ -232,11 +232,11 @@ func tcp(ctx context.Context, host string, port, n int) ([]time.Duration, error)
 	}
 	var rtts []time.Duration
 	var lastErr error
-	d := net.Dialer{Timeout: 3 * time.Second}
+
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	for i := 0; i < n; i++ {
 		start := time.Now()
-		c, err := d.DialContext(ctx, "tcp4", addr)
+		c, err := dial(ctx, "tcp4", addr, 3*time.Second)
 		if err != nil {
 			lastErr = err
 			continue
@@ -258,6 +258,9 @@ var httpClient = &http.Client{
 		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
 		DisableKeepAlives: true,
 		Proxy:             nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dial(ctx, "tcp4", addr, 5*time.Second) // names resolved like the other checks (see dns.go)
+		},
 	},
 }
 

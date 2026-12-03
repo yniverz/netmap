@@ -231,3 +231,30 @@ func TestStrayEchoesAreNotJitter(t *testing.T) {
 		t.Fatalf("stray single echoes must not be unusual jitter, got %q", got)
 	}
 }
+
+func TestBaselineRestart(t *testing.T) {
+	// a permanent step (e.g. checks now take the public path): an incident without a restart, none with one
+	step := func(restart bool) string {
+		m, s, day0 := anomSetup(t)
+		for ts := day0.AddDate(0, 0, -8); ts.Before(day0.Add(15 * time.Hour)); ts = ts.Add(time.Minute) {
+			med := 5.0 + float64(ts.Minute()%3)*0.05
+			if !ts.Before(at(day0, "12:00")) {
+				med += 35
+			}
+			s.Add(tsdb.Sample{Time: ts, OK: true, Min: med - 0.1, Med: med, Max: med + 0.2})
+		}
+		if restart {
+			st := m.Settings()
+			st.BaselineSince = at(day0, "12:00")
+			m.SetSettings(st)
+		}
+		ticks(m, at(day0, "11:30"), at(day0, "14:30"))
+		return kindsOf(m, EvShift)
+	}
+	if got := step(false); got != "shift" {
+		t.Fatalf("without restart: %q", got)
+	}
+	if got := step(true); got != "" {
+		t.Fatalf("with restart: %q", got)
+	}
+}

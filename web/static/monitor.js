@@ -13,7 +13,7 @@ const incKey = i => i.check + '|' + (i.by === 'netbird' ? 'server' : i.by);
 const RANK = { down: 4, degraded: 3, up: 2, offline: 1, unknown: 0 };
 const PALETTE = ['#378ADD', '#D85A30', '#639922', '#7F77DD', '#BA7517', '#D4537E', '#0F6E56', '#993C1D'];
 
-let OV = null, SET = null;
+let OV = null, SET = null, DNSINFO = '';
 function loadOpen() { try { return JSON.parse(localStorage.getItem('netmap.monitor.open') || '{}') || {}; } catch (e) { return {}; } }
 function saveOpen() { try { localStorage.setItem('netmap.monitor.open', JSON.stringify(st.open)); } catch (e) { } }
 const st = { open: loadOpen(), tab: 'overview', sel: null, range: '1d', compare: new Set(), q: '', group: '', sort: 'state', states: new Set(), evKind: '', evProblem: false };
@@ -52,6 +52,7 @@ function syncHash() { // keep the URL in step with the filter without re-routing
 async function load() {
   try {
     OV = await api('monitor/overview');
+    DNSINFO = (OV.dns || []).join(', ');
     $('#mstatus').textContent = `${OV.checks.length} checks · updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     $('#mstatus').classList.remove('bad');
   } catch (e) { $('#mstatus').textContent = 'monitoring unavailable: ' + e.message; $('#mstatus').classList.add('bad'); return; }
@@ -438,6 +439,7 @@ async function renderSettings() {
     ${num('route_confirm', 'Route change after', `traceroutes in a row showing the new route (= after ${Math.round(SET.trace_interval * SET.route_confirm / 60)}–${Math.round(SET.trace_interval * (SET.route_confirm + 1) / 60)} min)`)}
     ${num('cert_days', 'Certificate warning', 'days before expiry')}
     ${num('group_min', 'Many checks at once', 'checks unusual in the same 5-minute window open one incident right away, even for a short event (2–100; off with anomaly detection off)')}
+    <label>Normal level</label><button class="btn" data-relearn="1" title="after a change of path or line (other DNS, new uplink): forget what was normal before">restart from now</button><span class="h">${SET.baseline_since ? `learned from data since ${esc(when(SET.baseline_since))}` : 'learned from the last 24 h and the same time on earlier days'}${DNSINFO ? ` · checks resolve names via ${esc(DNSINFO)}` : ''}</span>
     <label for="s-anom">Anomaly detection</label><select id="s-anom">${['off', 'low', 'normal', 'high'].map(v => `<option ${SET.anomaly_sensitivity === v ? 'selected' : ''}>${v}</option>`).join('')}</select><span class="h">how far from its own normal (last 24 h and the same time on earlier days) a check's latency level or jitter must move before it is "unusual"</span>
     </div></div>
     <h3>Known patterns</h3><div class="card" id="patlist"><span class="muted">loading…</span></div>
@@ -516,6 +518,12 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-clear-filters]')) { st.states.clear(); st.q = ''; st.group = ''; $('#cq').value = ''; $('#cgroup').value = ''; syncHash(); renderChecks(); return; }
   if (e.target.closest('[data-clear-compare]')) { st.compare.clear(); renderChecks(); renderCompare(); return; }
   if (e.target.closest('[data-deselect]')) { deselect(); return; }
+  if (e.target.closest('[data-relearn]')) {
+    if (!confirm('Restart the normal level from now? Latency and jitter will be compared only with data from now on; anomaly alerts resume after about 30 minutes, the time-of-day comparison after 3 days.')) return;
+    SET.baseline_since = new Date().toISOString();
+    try { SET = await send('PUT', 'monitor/settings', SET); renderSettings(); } catch (err) { alert(err.message); }
+    return;
+  }
   if (e.target.closest('[data-unmark]')) { st.mark = null; $('#cdetail').dataset.shown = ''; renderDetail(); return; }
   const rg = e.target.closest('[data-range]');
   if (rg) { st.range = rg.dataset.range; renderDetail(); return; }

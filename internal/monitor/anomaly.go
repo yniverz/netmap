@@ -143,6 +143,7 @@ func (m *Monitor) anomalyTick(now time.Time) {
 	bucket := now.Truncate(anomStep).Add(-anomStep)
 	m.mu.Lock()
 	k := anomalyK(m.settings)
+	since := m.settings.BaselineSince
 	var ins []anomInput
 	for kk, s := range m.series {
 		c := m.checks[kk.check]
@@ -174,6 +175,9 @@ func (m *Monitor) anomalyTick(now time.Time) {
 			p := pts[i]
 			if p.NOK == 0 {
 				continue
+			}
+			if p.Time.Before(since) && !p.Time.Equal(bucket) {
+				continue // from before the normal level was restarted
 			}
 			switch {
 			case p.Time.Equal(bucket):
