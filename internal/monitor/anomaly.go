@@ -150,7 +150,7 @@ func (m *Monitor) anomalyTick(now time.Time) {
 	var ins []anomInput
 	for kk, s := range m.series {
 		c := m.checks[kk.check]
-		if c == nil || c.Trace || (c.Kind != checks.Ping && c.Kind != checks.TCP && c.Kind != checks.HTTP) {
+		if !anomalyEligible(c) {
 			continue
 		}
 		if c.peer && !c.online {
@@ -401,4 +401,14 @@ func (m *Monitor) restoreAnomalies() {
 			x.n = anomOpenN
 		}
 	}
+}
+
+// anomalyEligible: checks whose latency level and spread are worth watching. Not traceroutes, and not the
+// slow end-to-end service checks (one request every 10 minutes is no latency signal – after a restart they
+// all run within a minute on cold connections; the front door and the backends cover latency every minute).
+func anomalyEligible(c *Check) bool {
+	if c == nil || c.Trace || c.Layer == LayerService {
+		return false
+	}
+	return c.Kind == checks.Ping || c.Kind == checks.TCP || c.Kind == checks.HTTP
 }

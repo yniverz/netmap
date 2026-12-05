@@ -184,3 +184,13 @@ func TestPublicAddressChecks(t *testing.T) {
 		t.Fatalf("an address that never answered (ICMP blocked) is no outage: %s", k)
 	}
 }
+
+func TestEndToEndChecksAreNoAnomalySignal(t *testing.T) {
+	m := servicesSetup(t)
+	if anomalyEligible(m.checks["svc:wiki.example.com"]) {
+		t.Error("the 10-minute end-to-end check must not feed the anomaly/group detection")
+	}
+	if !anomalyEligible(m.checks["svc:pbx.example.com"]) {
+		t.Error("the front door is watched")
+	}
+}
