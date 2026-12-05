@@ -28,6 +28,9 @@ const LAYER_TEXT = {
   service: 'The domain end to end through the proxy: certificate and "this service works in the proxy". Every 10 minutes (every minute while it fails); its alerts wait while the front door or the backend is down.',
 };
 const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
+// phones: charts are drawn at the width they're shown at (desktop keeps 760, scaled by the browser)
+const PHONE = matchMedia('(max-width: 760px)');
+const cw = el => PHONE.matches ? Math.max(300, Math.round((typeof el === 'string' ? $(el) : el)?.clientWidth || 340)) : 760;
 
 // ---------- routing ----------
 function route() {
@@ -42,10 +45,16 @@ function route() {
     const sf = new URLSearchParams(query).get('state');
     st.states = new Set(sf ? sf.split(',').filter(x => RANK[x] != null) : []);
   }
+  // phones: a selected check / folder replaces the list; the list keeps its scroll position
+  const sel = st.tab === 'checks' && !!(st.sel || st.folder), was = document.body.classList.contains('msel');
+  if (sel && !was) listScroll = scrollY;
+  document.body.classList.toggle('msel', sel);
+  if (PHONE.matches && sel !== was) requestAnimationFrame(() => scrollTo(0, sel ? 0 : listScroll));
   document.querySelectorAll('#mtabs a').forEach(a => a.classList.toggle('on', a.dataset.t === st.tab));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + st.tab));
   render();
 }
+let listScroll = 0;
 window.addEventListener('hashchange', route);
 const stateQuery = () => st.states.size ? '?state=' + [...st.states].join(',') : '';
 function openCheck(k) {
@@ -72,9 +81,9 @@ async function load() {
   try {
     OV = await api('monitor/overview');
     DNSINFO = (OV.dns || []).join(', ');
-    $('#mstatus').textContent = `${OV.checks.length} checks · updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    $('#mstatus').classList.remove('bad');
-  } catch (e) { $('#mstatus').textContent = 'monitoring unavailable: ' + e.message; $('#mstatus').classList.add('bad'); return; }
+    $('#status').textContent = `${OV.checks.length} checks · updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    $('#status').classList.remove('bad');
+  } catch (e) { $('#status').textContent = 'monitoring unavailable: ' + e.message; $('#status').classList.add('bad'); return; }
   render(true);
 }
 function render(refresh) {
@@ -276,10 +285,10 @@ async function renderDetail(refresh) {
   const marks = mine.map(i => { const mk = incMarkFor(i, c.id, false); mk.sel = !!st.mark && Math.abs(mk.t0 - st.mark.t0) < 1000; return mk; });
   if (st.mark && !marks.some(m => m.sel)) marks.push({ ...st.mark, sel: true });
   const t0 = Date.now() - RANGE_H[st.range] * 36e5, inWindow = marks.filter(m => (m.open ? Date.now() : m.t1) >= t0).length;
-  $('#ch-lat').innerHTML = latencySVG(d, 760, 190, { range: st.range, marks });
+  $('#ch-lat').innerHTML = latencySVG(d, cw('#ch-lat'), 190, { range: st.range, marks });
   $('#ch-stats').innerHTML = latencyStats(d);
-  $('#ch-loss').innerHTML = lossSVG(d, 760, 60, { range: st.range, marks });
-  $('#ch-jit').innerHTML = jitterSVG(d, 760, 110, { range: st.range, marks }) || '<div class="muted" style="padding:10px">No data in this range yet.</div>';
+  $('#ch-loss').innerHTML = lossSVG(d, cw('#ch-loss'), 60, { range: st.range, marks });
+  $('#ch-jit').innerHTML = jitterSVG(d, cw('#ch-jit'), 110, { range: st.range, marks }) || '<div class="muted" style="padding:10px">No data in this range yet.</div>';
   $('#ch-inclegend').innerHTML = (inWindow ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>incidents (${inWindow})</span>` : '') +
     (st.mark ? ` <span><i class="gmark k-warn sel" style="height:9px"></i>selected <button class="linkbtn" data-unmark="1">clear</button></span>` : '');
   $('#devents').innerHTML = mine.length ? inc.current.filter(i => mine.includes(i)).map(incRowNow).concat(inc.past.filter(i => mine.includes(i)).map(incRowPast)).join('') : '<span class="muted">No incidents for this check.</span>';
@@ -311,7 +320,7 @@ async function renderFolder(box, refresh) {
   cs.forEach((c, i) => {
     const el = $('#fc-' + i); if (!el) return;
     const marks = all.filter(x => (x.check === c.id || x.kind === 'group' && (x.members || []).some(mb => mb.check === c.id)) && (x.by === c.by || x.by === 'netbird')).map(x => incMarkFor(x, c.id, false));
-    el.innerHTML = latencySVG(data[i], 760, 130, { range: st.range, marks });
+    el.innerHTML = latencySVG(data[i], cw(el), 130, { range: st.range, marks });
   });
   const pk = pick.map(keyOf);
   $('#fcmp').innerHTML = linesSVG(pk, pk.map(k => data[cs.findIndex(c => keyOf(c) === k)]));
@@ -335,7 +344,7 @@ async function renderGallery(box) {
   }).join('');
   cl.forEach((c, n) => {
     const i = c[0], range = rangeFor(i.start), ck = i.kind === 'group' && i.members?.length ? memberKey(i.members[0]) : incKey(i);
-    series(ck, range).then(d => { const el = $('#gc-' + n); if (el) el.innerHTML = latencySVG(d, 760, 120, { range, marks: [incMark(i, true)] }); });
+    series(ck, range).then(d => { const el = $('#gc-' + n); if (el) el.innerHTML = latencySVG(d, cw(el), 120, { range, marks: [incMark(i, true)] }); });
   });
 }
 function updateDetailHead(c) {
@@ -352,7 +361,7 @@ function updateDetailHead(c) {
 // SmokePing-style: per display bucket, every value of the points in it (min / median / max of each
 // minute) is stacked as grey "smoke" (darker towards the middle), the median is a line coloured by loss.
 // overlaid medians of several checks (one line each)
-function linesSVG(keys, data, W = 760, H = 190) {
+function linesSVG(keys, data, W = cw('.cdetail .chart'), H = 190) {
   const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[st.range] * 36e5;
   const all = data.flatMap(d => (d?.points || []).filter(p => p.ok).map(p => p.med)).sort((a, b) => a - b);
   const ymax = Math.max(1, all.length ? all[Math.floor(all.length * 0.98)] * 1.2 : 1);
@@ -656,6 +665,13 @@ document.addEventListener('input', e => {
 });
 
 api('monitor/settings').then(s => SET = s).catch(() => { });
+try { const t = localStorage.getItem('netmap.title'); if (t) { $('#title').textContent = t; document.title = t + ' · monitoring'; } } catch (e) { }
+$('#syncBtn').addEventListener('click', async () => {
+  const b = $('#syncBtn'); b.disabled = true; b.textContent = 'Syncing…';
+  try { await fetch('api/sync', { method: 'POST', headers: { 'X-Netmap': '1' } }); await load(); }
+  finally { b.disabled = false; b.textContent = 'Sync'; }
+});
+new ResizeObserver(() => document.body.style.setProperty('--hdr', $('header.top').offsetHeight + 'px')).observe($('header.top'));
 route();
 load();
 setInterval(load, 30000);

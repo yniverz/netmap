@@ -208,7 +208,7 @@ function renderStatic() {
     if (c.label) el('text', { x: c.x + 12, y: c.y + 17, class: 'c-title' }, g).textContent = c.label;
     if (c.sub) el('text', { x: c.x + c.w - 12, y: c.y + 17, class: 'c-sub', 'text-anchor': 'end' }, g).textContent = c.sub;
     if (c.note) el('title', {}, g).textContent = c.note;
-    g.addEventListener('click', e => { e.stopPropagation(); showDetail({ type: 'node', id: c.id }); });
+    g.addEventListener('click', e => { e.stopPropagation(); showDetail({ type: 'node', id: c.id }); toPane('detail'); });
     contEls[c.id] = { g, r };
   });
   drawUnderlay(LU);
@@ -233,7 +233,7 @@ function renderStatic() {
     }
     const dot = el('circle', { cx: n.x + n.w - 7, cy: n.y + (n.layout === 'top' ? 9 : 7), r: 3.5, fill: 'none' }, g);
     el('title', {}, g).textContent = n.label + (n.ip ? ' · ' + n.ip : '') + (n.kind === 'peer' && !n.missing ? (n.connected ? ' · online' : ' · offline') : '') + (n.note ? '\n' + n.note : '');
-    g.addEventListener('click', e => { e.stopPropagation(); showDetail({ type: 'node', id: n.id }); });
+    g.addEventListener('click', e => { e.stopPropagation(); showDetail({ type: 'node', id: n.id }); toPane('detail'); });
     g.addEventListener('dblclick', e => { e.stopPropagation(); if (n.kind === 'peer' && !n.missing) { state.tab = 'peers'; if (!state.sel.peers.includes(n.id)) toggle('peers', n.id); state.detail = null; update(); } });
     nodeEls[n.id] = { g, r, fill, stroke, dot };
   });
@@ -380,7 +380,7 @@ function update() {
     if (s.bi) p.setAttribute('marker-start', mk);
     if (anim && !faint && s.style === 'mesh') el('path', { d: p.getAttribute('d'), class: 'seg flowing', stroke: 'var(--panel)', 'stroke-width': 1, 'stroke-dasharray': '2 13', opacity: 0.85 }, LS);
   });
-  renderTabs(); renderList(F); renderCrumbs(F);
+  renderTabs(); renderList(F); renderCrumbs(F); renderPanes();
   if (state.detail) showDetail(state.detail, true);
   else if (state.sel[state.tab].length) showDetail({ type: 'item', tab: state.tab, id: state.sel[state.tab].at(-1) }, true);
   else showDetail(null, true);
@@ -566,7 +566,7 @@ function showDetail(d, silent) {
   const box = $('#detail');
   if (!d) {
     const warn = D ? D.findings.filter(f => f.level === 'warn').length : 0;
-    box.innerHTML = `<h2>Nothing selected</h2><p class="muted">Pick items on the left, or click anything on the map. Double-click a peer to select it. Scroll to zoom, drag to pan.</p>` +
+    box.innerHTML = `<h2>Nothing selected</h2><p class="muted">${PHONE.matches ? 'Pick items in the list, or tap anything on the map. Pinch to zoom, drag to pan.' : 'Pick items on the left, or click anything on the map. Double-click a peer to select it. Scroll to zoom, drag to pan.'}</p>` +
       (D ? `<p class="muted">${peers.length} peers (${peers.filter(p => p.connected).length} online) · ${D.groups.length} groups · ${D.policies.length} policies · ${D.networks.length} networks · ${D.services.length} services</p>` : '') +
       (warn ? `<p>${chip('findings', '__tab', warn + ' finding' + (warn > 1 ? 's' : '') + ' need a look')}</p>` : '');
     return;
@@ -586,6 +586,7 @@ $('#list').addEventListener('click', e => {
   toggle(state.tab, it.dataset.id, e.altKey);
   state.detail = state.sel[state.tab].includes(it.dataset.id) ? { type: 'item', tab: state.tab, id: it.dataset.id } : null;
   update();
+  if (state.detail) toPane('detail');
 });
 $('#q').addEventListener('input', e => { state.q = e.target.value; renderList(focusPeers()); });
 $('#clearTab').addEventListener('click', () => { state.sel[state.tab] = []; state.detail = null; update(); });
@@ -611,6 +612,30 @@ $('#detail').addEventListener('click', e => {
 });
 map.addEventListener('click', () => showDetail(null));
 
+// ---------- panels on phones ----------
+const PHONE = matchMedia('(max-width: 760px)');
+function setPane(p) {
+  document.body.dataset.pane = p;
+  document.querySelectorAll('#panes button').forEach(b => b.classList.toggle('on', b.dataset.pane === p));
+  $('.mapbar').classList.remove('open'); $('#optBtn').setAttribute('aria-expanded', 'false');
+}
+function toPane(p) { // switch on phones only, as a history step so "back" returns
+  if (!PHONE.matches || document.body.dataset.pane === p) return;
+  history.replaceState({ pane: document.body.dataset.pane }, '');
+  history.pushState({ pane: p }, '');
+  setPane(p);
+}
+function renderPanes() {
+  $('#paneListLabel').textContent = TAB[state.tab]?.label || 'List';
+  const n = TABS.reduce((s, t) => s + state.sel[t.id].length, 0);
+  $('#paneSel').textContent = n || '';
+}
+$('#panes').addEventListener('click', e => { const b = e.target.closest('button[data-pane]'); if (b) { history.replaceState({ pane: b.dataset.pane }, ''); setPane(b.dataset.pane); } });
+window.addEventListener('popstate', e => setPane(e.state?.pane || 'map'));
+$('#optBtn').addEventListener('click', e => { e.stopPropagation(); const o = $('.mapbar').classList.toggle('open'); $('#optBtn').setAttribute('aria-expanded', o); });
+document.addEventListener('click', e => { if (!e.target.closest('.mapbar')) { $('.mapbar').classList.remove('open'); $('#optBtn').setAttribute('aria-expanded', 'false'); } });
+setPane(history.state?.pane || 'map');
+
 // ---------- zoom / pan ----------
 let vb = { x: 0, y: 0, w: 100, h: 100 };
 const setVB = () => map.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
@@ -627,16 +652,50 @@ map.addEventListener('wheel', e => {
   const p = pt.matrixTransform(map.getScreenCTM().inverse());
   zoom(f, p.x, p.y);
 }, { passive: false });
-let drag = null;
-map.addEventListener('pointerdown', e => { if (e.button) return; drag = { x: e.clientX, y: e.clientY, vb: { ...vb }, moved: false }; });
+let drag = null, pinch = null;
+const ptrs = new Map();
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+map.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button) return;
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 1) drag = { x: e.clientX, y: e.clientY, vb: { ...vb }, moved: false, slop: e.pointerType === 'mouse' ? 3 : 8 };
+  else if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()], ctm = map.getScreenCTM(); if (!ctm) return;
+    pinch = { d: dist(a, b), m: mid(a, b), vb: { ...vb }, ctm: { a: ctm.a, d: ctm.d, e: ctm.e, f: ctm.f } };
+    if (drag) drag.moved = true;
+  }
+});
 window.addEventListener('pointermove', e => {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && ptrs.size >= 2) {
+    // keep the map point under the fingers' first midpoint under their current midpoint
+    const [a, b] = [...ptrs.values()], m = mid(a, b), P = pinch, c = P.ctm;
+    const f = Math.min(8, Math.max(0.05, P.d / Math.max(1, dist(a, b))));
+    const ox = c.e + P.vb.x * c.a, oy = c.f + P.vb.y * c.d;
+    const px = (P.m.x - c.e) / c.a, py = (P.m.y - c.f) / c.d;
+    vb = { x: px - (m.x - ox) / c.a * f, y: py - (m.y - oy) / c.d * f, w: P.vb.w * f, h: P.vb.h * f }; setVB();
+    return;
+  }
   if (!drag) return;
   const ctm = map.getScreenCTM(); const s = ctm ? 1 / ctm.a : 1;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (Math.abs(dx) + Math.abs(dy) > 3) { drag.moved = true; map.classList.add('drag'); }
+  if (Math.abs(dx) + Math.abs(dy) > drag.slop) { drag.moved = true; map.classList.add('drag'); }
   if (drag.moved) { vb.x = drag.vb.x - dx * s; vb.y = drag.vb.y - dy * s; setVB(); }
 });
-window.addEventListener('pointerup', () => { if (drag?.moved) { const stop = ev => { ev.stopPropagation(); map.removeEventListener('click', stop, true); }; map.addEventListener('click', stop, true); } drag = null; map.classList.remove('drag'); });
+function pointerEnd(e) {
+  if (!ptrs.delete(e.pointerId)) return;
+  if (ptrs.size >= 1) { // a finger lifted after a pinch: carry on panning with the other one
+    pinch = null; const [r] = [...ptrs.values()];
+    drag = { x: r.x, y: r.y, vb: { ...vb }, moved: true, slop: 8 };
+    return;
+  }
+  pinch = null;
+  if (drag?.moved) { const stop = ev => { ev.stopPropagation(); map.removeEventListener('click', stop, true); }; map.addEventListener('click', stop, true); setTimeout(() => map.removeEventListener('click', stop, true), 400); }
+  drag = null; map.classList.remove('drag');
+}
+window.addEventListener('pointerup', pointerEnd);
+window.addEventListener('pointercancel', pointerEnd);
 $('#zIn').onclick = () => zoom(1 / 1.25); $('#zOut').onclick = () => zoom(1.25); $('#zFit').onclick = fit;
 
 // ---------- loading ----------
@@ -726,6 +785,7 @@ function apply(resp) {
   index(); buildTabs();
   TABS.forEach(t => { const valid = new Set(t.items().map(i => i.id)); state.sel[t.id] = (state.sel[t.id] || []).filter(id => valid.has(id)); });
   document.title = D.meta.title; $('#title').textContent = D.meta.title;
+  try { localStorage.setItem('netmap.title', D.meta.title); } catch (e) { }
   renderStatic();
   applyStatus();
   if (firstLoad) { fit(); firstLoad = false; }

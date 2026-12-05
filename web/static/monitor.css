@@ -1,11 +1,5 @@
 body.mon{overflow:hidden}
-.home{color:inherit;text-decoration:none}
-.crumb2{font-weight:400;color:var(--muted);font-size:14px;margin-left:4px}
-.mtabs{display:flex;gap:4px;flex:1}
-.mtabs a{padding:4px 10px;border-radius:6px;color:var(--muted);text-decoration:none;font-size:13px;border:1px solid transparent}
-.mtabs a.on{color:var(--accent);background:var(--accent-bg);border-color:var(--accent)}
-.btnlink{text-decoration:none;display:inline-block}
-.mmain{display:block;height:calc(100% - 53px);overflow:hidden} /* app.css makes <main> a 3-column grid for the map */
+.mmain{display:block;flex:1;min-height:0;overflow:hidden} /* app.css makes <main> a 3-column grid for the map */
 .view{display:none;height:100%;overflow:auto;padding:16px 20px}
 .view.on{display:block}
 .view.split.on{display:grid;grid-template-columns:minmax(320px,440px) minmax(0,1fr);padding:0}
@@ -78,7 +72,9 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 .dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--off)}
 .dot.up{background:var(--on)}.dot.degraded{background:var(--warn)}.dot.down{background:var(--bad)}.dot.unknown{background:none;border:1px solid var(--off)}
 .spark{display:block}
-.cdetail{overflow:auto;padding:14px 20px}
+.cside{display:flex;flex-direction:column;min-height:0;min-width:0}
+.mback{display:none}
+.cdetail{overflow:auto;padding:14px 20px;flex:1;min-height:0}
 .cdetail h2{font-size:17px;margin:0}
 .badges{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
 .badge{font-size:11px;border-radius:999px;padding:1px 8px;background:var(--chip);color:var(--muted)}
@@ -102,7 +98,53 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 .toggles2{display:flex;flex-wrap:wrap;gap:10px 18px;font-size:13px;margin:6px 0}
 .toggles2 label{display:flex;gap:5px;align-items:center}
 .ok{color:var(--on)}.bad{color:var(--bad)}.warnc{color:var(--warn)}
-@media (max-width:1000px){body.mon{overflow:auto}.mmain{height:auto;overflow:visible}.view.split.on{grid-template-columns:1fr}.clist{max-height:50vh}}
+@media (max-width:1000px){body.mon{overflow:visible;height:auto;min-height:100%}.mmain{flex:none;overflow:visible}.view{height:auto;overflow:visible}.view.split.on{grid-template-columns:1fr}.clist{max-height:50vh;border-right:0;border-bottom:1px solid var(--border)}.cdetail{overflow:visible}}
+/* phones: the checks list, or the selected check / folder with a way back */
+@media (max-width:760px){
+  .view{padding:12px 12px 28px}
+  .view.split.on{display:block}
+  .clist{max-height:none;border-bottom:0}
+  body.msel .clist{display:none}
+  body:not(.msel) .cside{border-top:1px solid var(--border)}
+  body.msel .mback{display:block;position:sticky;top:var(--hdr,92px);z-index:5;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+  .mback .btn{padding:6px 12px;font-size:13px}
+  .cdetail{padding:12px 12px 28px}
+  .cdetail h2{font-size:16px}
+  .cfilter{flex-wrap:wrap;padding:8px 10px}
+  .cfilter input{flex-basis:100%}
+  .cfilter select{flex:1;min-width:0}
+  .cfilter input,.cfilter select,.sform input,.sform select,.inctools input:not([type]),.inctools select{font-size:16px;padding:7px 9px}
+  .cstates{padding:6px 10px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .cstates button{flex:none;padding:4px 11px;font-size:13px}
+  .crow{grid-template-columns:10px minmax(0,1fr) 72px;padding:10px 10px}
+  .crow .n{font-size:14px}
+  .crow .spark{width:72px;height:24px}
+  .gbody .crow{padding-left:20px}
+  .ghead{padding:10px 10px}
+  .ghead .gc{gap:6px}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px}
+  .tile{min-width:0;padding:8px 12px}
+  .tile .v{font-size:21px}
+  .card{padding:8px 10px;overflow-x:auto}
+  table.t{font-size:12px}
+  table.t td,table.t th{padding:5px 6px}
+  .ev{grid-template-columns:78px 18px minmax(0,1fr);gap:6px;font-size:12px}
+  .inc{grid-template-columns:20px minmax(0,1fr);gap:4px 8px}
+  .inc .iw{grid-column:2;text-align:left;white-space:normal}
+  .incg-body{padding-left:10px}
+  .xchoose{margin-left:0}
+  .avail{flex-wrap:wrap;gap:8px 16px}
+  .avail b{font-size:16px}
+  .ranges button,.btn{padding:6px 11px;font-size:13px}
+  .xbtn{width:32px;height:32px}
+  .sform{grid-template-columns:1fr;gap:4px}
+  .sform .h{margin-bottom:8px}
+  .sform input[type=number],.sform select{max-width:160px}
+  .fgrid{grid-template-columns:minmax(0,1fr)}
+  .gcard .gtitle .grow{display:none}
+  h3 .more{float:none;display:block;margin-top:4px}
+  .toggles2{gap:8px 12px}
+}
 .states-help div{font-size:13px;padding:4px 0;line-height:1.45}
 .states-help .dot{margin-right:6px}
 .xbtn{float:right;border:1px solid var(--border2);background:transparent;color:var(--muted);border-radius:6px;width:26px;height:26px;font-size:16px;line-height:1;cursor:pointer}
