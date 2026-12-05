@@ -3,6 +3,7 @@ package monitor
 import (
 	"fmt"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -10,32 +11,52 @@ import (
 	"github.com/yniverz/netmap/internal/checks"
 )
 
-// Mirror probes (Config.Mirror) run, besides the checks only a probe can reach, a second copy of everything
-// that makes sense from another place: public addresses, domains, DNS names, the front door, extra checks with
-// public targets and the mesh pings to NetBird peers – not LAN hosts or service backends (from outside those
-// only go through a routing peer and would need broad access). Each runner keeps its own history, alerts and
-// incidents; the monitoring view switches between them and a check's detail shows how every runner sees it.
+// Mirror probes (Config.Mirror) run, besides the checks only a probe can reach, a second copy of netmap's own checks
+// from another place: everything public (addresses, domains, DNS names, front door, extra checks) and the mesh pings
+// to NetBird peers; the pings (and traceroutes) of LAN hosts in every site – through that site's routing peers, like
+// netmap reaches the other sites (an ICMP-only policy for the probe's peer); and everything in the networks the
+// probe sits in itself (it reports them: NETMAP_LOCAL_NETS of the probe), ports and service backends included. TCP
+// and HTTP to other sites' LANs stay with netmap – they'd need a NetBird policy per backend. Each runner keeps its
+// own history, alerts and incidents; the monitoring view switches between them and a check's detail shows how
+// every runner sees it.
 
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
-// mirrorable: a server check a mirror probe repeats.
-func mirrorable(c *Check) bool {
-	if c == nil || c.Runner != Server || c.Underlay || c.Layer == LayerBackend {
+// checkHost: the host a check goes to (a URL's host, else the target itself).
+func checkHost(c *Check) string {
+	if u, err := url.Parse(c.Target); err == nil && u.Host != "" {
+		return u.Hostname()
+	}
+	return c.Target
+}
+
+// mirrorable: a server check a mirror probe with these local networks repeats.
+func mirrorable(c *Check, local []netip.Prefix) bool {
+	if c == nil || c.Runner != Server || c.Underlay {
 		return false
 	}
 	switch c.Kind {
-	case checks.HTTP, checks.DNS:
-		return true // a URL or name, resolved by the probe itself
-	case checks.Ping, checks.TCP, checks.Trace:
+	case checks.HTTP, checks.DNS, checks.Ping, checks.TCP, checks.Trace, checks.Backend:
 	default:
 		return false
 	}
-	a, err := netip.ParseAddr(c.Target)
+	a, err := netip.ParseAddr(checkHost(c))
 	if err != nil {
-		return true // a host name
+		return true // a host name, resolved by the probe itself
 	}
-	return cgnat.Contains(a) || (!a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast())
+	if cgnat.Contains(a) || (!a.IsPrivate() && !a.IsLoopback() && !a.IsLinkLocalUnicast()) {
+		return true // public or mesh
+	}
+	for _, p := range local {
+		if p.Contains(a) {
+			return true // the probe's own LAN: everything
+		}
+	}
+	return c.Kind == checks.Ping || c.Kind == checks.Trace // another site's LAN: through its routing peers, ICMP only
 }
+
+// localNets: the networks a probe sits in, as it reported them (m.mu held).
+func (m *Monitor) localNets(probe string) []netip.Prefix { return m.probeNets[probe] }
 
 func (m *Monitor) isMirror(probe string) bool {
 	for _, p := range m.cfg.Mirror {
@@ -58,11 +79,9 @@ func (m *Monitor) runnersOf(c *Check) []string {
 		return rs
 	}
 	rs := []string{Server}
-	if mirrorable(c) {
-		for _, p := range m.cfg.Mirror {
-			if m.isMirror(p) {
-				rs = append(rs, p)
-			}
+	for _, p := range m.cfg.Mirror {
+		if m.isMirror(p) && mirrorable(c, m.localNets(p)) {
+			rs = append(rs, p)
 		}
 	}
 	return rs
@@ -73,7 +92,7 @@ func (m *Monitor) acceptsFrom(c *Check, probe string) bool {
 	if c == nil {
 		return false
 	}
-	return c.Runner == Probe || (m.isMirror(probe) && mirrorable(c))
+	return c.Runner == Probe || (m.isMirror(probe) && mirrorable(c, m.localNets(probe)))
 }
 
 // slotFor: when a mirror probe runs a server check – half an interval after the server's own run, so two

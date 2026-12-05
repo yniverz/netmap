@@ -110,7 +110,8 @@ type Monitor struct {
 	linksAt            time.Time
 	linksErr           string
 	started            time.Time
-	probeLost          map[string]bool // probes reported as silent
+	probeLost          map[string]bool           // probes reported as silent
+	probeNets          map[string][]netip.Prefix // the private networks each probe sits in (it reports them)
 }
 
 func New(cfg Config) *Monitor {
@@ -381,10 +382,16 @@ func (m *Monitor) ProbeName(token string) string {
 }
 
 // ProbeTasks lists what a probe should measure.
-func (m *Monitor) ProbeTasks(probe string) []checks.Spec {
+// ProbeTasks lists a probe's checks. local: the private networks it sits in itself (a mirror probe repeats
+// everything there, see mirror.go).
+func (m *Monitor) ProbeTasks(probe string, local []netip.Prefix) []checks.Spec {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.probes[probe] = time.Now()
+	if m.probeNets == nil {
+		m.probeNets = map[string][]netip.Prefix{}
+	}
+	m.probeNets[probe] = local
 	var out []checks.Spec
 	now := time.Now()
 	mirror := m.isMirror(probe)
@@ -392,7 +399,7 @@ func (m *Monitor) ProbeTasks(probe string) []checks.Spec {
 		switch {
 		case c.Runner == Probe:
 			out = append(out, c.Spec)
-		case mirror && mirrorable(c):
+		case mirror && mirrorable(c, local):
 			s := c.Spec
 			s.Slot = m.slotFor(c, now)
 			out = append(out, s)

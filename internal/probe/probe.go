@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ import (
 type Probe struct {
 	Server string // base URL of the netmap server
 	Token  string
+	Local  string // the private networks it sits in (comma-separated), told to the server
 	Log    *slog.Logger
 	HTTP   *http.Client
 
@@ -67,7 +69,7 @@ func (p *Probe) refresh(ctx context.Context) error {
 		Probe  string        `json:"probe"`
 		Checks []checks.Spec `json:"checks"`
 	}
-	if err := p.do(ctx, http.MethodGet, "/api/probe/tasks", nil, &resp); err != nil {
+	if err := p.do(ctx, http.MethodGet, "/api/probe/tasks?local="+url.QueryEscape(p.Local), nil, &resp); err != nil {
 		return err
 	}
 	p.mu.Lock()

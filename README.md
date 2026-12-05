@@ -254,9 +254,11 @@ userspace client can't send ICMP) with a policy that allows ICMP to the peers.
 
 **Mirror probes – a second vantage point.** A probe named in `NETMAP_PROBES_MIRROR` also repeats what makes sense
 from somewhere else: public addresses, domains (front door and end to end), DNS names (`public_name`), extra checks
-with public targets and the mesh pings to NetBird peers, with their traceroutes. LAN hosts and service backends are
-left out – from outside they'd only be reached through a routing peer, which needs broad access and measures the
-gateway rather than the host. Each copy runs half an interval after netmap's own run (routers often answer only
+with public targets, the mesh pings to NetBird peers and the pings of LAN hosts in every site (through that site's
+routing peers – give the probe's peer an ICMP-only policy to the LAN resources and leave its client routes on), all
+with their traceroutes. In the networks the probe sits in itself (set `NETMAP_LOCAL_NETS` on the probe, it reports
+them) it repeats everything, ports and service backends included; TCP/HTTP to other sites' LANs stays with netmap
+(that would need a NetBird policy per backend). Each copy runs half an interval after netmap's own run (routers often answer only
 about one ping per second to their own address, so two bursts at once would look like loss) and keeps its own
 history, alerts and incidents. In the monitoring view **Seen from** switches overview and checks list between netmap
 and each mirror; a check's detail shows how every checker sees it and switches with one click – the quickest way to

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -447,7 +448,14 @@ func (s *Server) handleProbeTasks(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		return
 	}
-	writeJSONResp(w, map[string]any{"probe": name, "checks": s.cfg.Monitor.ProbeTasks(name)})
+	// the private networks the probe sits in (?local=10.1.0.0/16,…): a mirror probe repeats everything there
+	var local []netip.Prefix
+	for _, v := range strings.Split(r.URL.Query().Get("local"), ",") {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(v)); err == nil && p.Addr().IsPrivate() && len(local) < 16 {
+			local = append(local, p.Masked())
+		}
+	}
+	writeJSONResp(w, map[string]any{"probe": name, "checks": s.cfg.Monitor.ProbeTasks(name, local)})
 }
 
 func (s *Server) monitorGet(f func(*http.Request) any) http.HandlerFunc {

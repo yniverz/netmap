@@ -295,7 +295,8 @@ func runProbe(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.Info("netmap probe", "server", server, "version", version)
-	(&probe.Probe{Server: server, Token: tok, Log: log}).Run(ctx)
+	// NETMAP_LOCAL_NETS: the private networks the probe sits in – a mirror probe repeats everything there
+	(&probe.Probe{Server: server, Token: tok, Local: env("NETMAP_LOCAL_NETS", ""), Log: log}).Run(ctx)
 	return nil
 }
 

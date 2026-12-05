@@ -49,7 +49,7 @@ func TestDeriveAndProbe(t *testing.T) {
 	if m.ProbeName("wrong") != "" || m.ProbeName("secret-token") != "p1" {
 		t.Fatal("probe token check")
 	}
-	tasks := m.ProbeTasks("p1")
+	tasks := m.ProbeTasks("p1", nil)
 	if len(tasks) != 6 { // 3 checks + their traceroutes
 		t.Fatalf("probe tasks = %v", tasks)
 	}

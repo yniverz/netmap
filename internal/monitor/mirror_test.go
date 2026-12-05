@@ -18,6 +18,8 @@ func mirrorSetup(t *testing.T) (*Monitor, *fakeNotifier) {
 		{ID: "site", Kind: "external", Label: "Site", Address: "203.0.113.5"},
 		{ID: "nas", Kind: "device", Label: "NAS", Address: "10.0.4.20"},
 		{ID: "gw", Kind: "peer", Label: "gw", IP: "100.64.0.2", OS: "Debian", Connected: true},
+		{ID: "ka-web", Kind: "service", Label: "ka web", Endpoint: "10.1.1.5:8080"},   // in the probe's own LAN
+		{ID: "stg-web", Kind: "service", Label: "stg web", Endpoint: "10.0.4.9:9000"}, // another site's LAN
 	}}, nil)
 	return m, fn
 }
@@ -25,10 +27,11 @@ func mirrorSetup(t *testing.T) (*Monitor, *fakeNotifier) {
 func TestMirrorTasks(t *testing.T) {
 	m, _ := mirrorSetup(t)
 	got := map[string]checks.Spec{}
-	for _, s := range m.ProbeTasks("fra") {
+	probeLAN := []netip.Prefix{netip.MustParsePrefix("10.1.0.0/16")}
+	for _, s := range m.ProbeTasks("fra", probeLAN) {
 		got[s.ID] = s
 	}
-	for _, id := range []string{"ping:site", "trace:ping:site", "peer:gw"} {
+	for _, id := range []string{"ping:site", "trace:ping:site", "peer:gw", "ping:nas", "trace:ping:nas", "tcp:ka-web"} {
 		s, ok := got[id]
 		if !ok {
 			t.Fatalf("mirror probe repeats %s (public / mesh): %v", id, got)
@@ -37,8 +40,8 @@ func TestMirrorTasks(t *testing.T) {
 			t.Errorf("%s: slot %d, want 1..%d", id, s.Slot, s.Interval)
 		}
 	}
-	if _, ok := got["ping:nas"]; ok {
-		t.Error("LAN hosts are not mirrored")
+	if _, ok := got["tcp:stg-web"]; ok {
+		t.Error("TCP to another site's LAN stays with netmap (would need a policy per backend)")
 	}
 	// the slot is half an interval after the server's next run
 	m.mu.Lock()
@@ -49,8 +52,8 @@ func TestMirrorTasks(t *testing.T) {
 	if want := int((next.Unix()+30)%60) + 1; slot != want {
 		t.Errorf("slot %d, want %d", slot, want)
 	}
-	if n := m.ProbeResults("fra", []checks.Result{{Check: "ping:site", Sent: 5, Received: 5, Med: 9}, {Check: "ping:nas", Sent: 5, Received: 5}}); n != 1 {
-		t.Errorf("accepted %d results, want 1 (mirrored only)", n)
+	if n := m.ProbeResults("fra", []checks.Result{{Check: "ping:site", Sent: 5, Received: 5, Med: 9}, {Check: "tcp:ka-web", Sent: 3, Received: 3}, {Check: "tcp:stg-web", Sent: 3, Received: 3}}); n != 2 {
+		t.Errorf("accepted %d results, want 2 (mirrored only)", n)
 	}
 }
 
