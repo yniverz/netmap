@@ -107,6 +107,35 @@ func TestLatencyJump(t *testing.T) {
 	}
 }
 
+// "no latency alerts" (laptops, phones) switches off the latency-high alert too, and closes an open one
+func TestNoLatencyAlerts(t *testing.T) {
+	m, _ := newTest(t)
+	k := key{"ping:a", Server}
+	m.mu.Lock()
+	s := m.seriesFor(k)
+	m.mu.Unlock()
+	now := time.Now()
+	for i := 30; i < 600; i += 5 {
+		s.Add(tsdb.Sample{Time: now.Add(-time.Duration(i) * time.Minute), OK: true, Min: 9, Med: 10, Max: 12})
+	}
+	slow := checks.Result{Check: "ping:a", Runner: Server, Time: now, Sent: 5, Received: 5, Min: 60, Med: 80, Max: 90}
+	for i := 0; i < 4; i++ {
+		m.record(slow)
+	}
+	if kinds(m) != "latency" {
+		t.Fatalf("expected a latency event, got %q", kinds(m))
+	}
+	m.mu.Lock()
+	m.settings.Checks = map[string]*CheckSettings{"ping:a": {NoAnomaly: true}}
+	m.mu.Unlock()
+	for i := 0; i < 6; i++ {
+		m.record(slow)
+	}
+	if kinds(m) != "latency,latency_ok" {
+		t.Errorf("switched off: the open incident closes once and nothing new opens, got %q", kinds(m))
+	}
+}
+
 func TestRouteChangeConfirmed(t *testing.T) {
 	m, _ := newTest(t)
 	c := m.checks["trace:ping:a"]
@@ -151,12 +180,17 @@ func TestNotifyBatchAndMute(t *testing.T) {
 		t.Fatalf("pending = %d, want 1 (latency_ok off by default, the third muted)", len(batch))
 	}
 	m.notifier.Send(context.Background(), m.formatEvents(batch))
-	if len(fn.msgs) != 1 || !strings.Contains(fn.msgs[0], "Site A is down") || !strings.Contains(fn.msgs[0], "/monitor\"") {
+	if len(fn.msgs) != 1 || !strings.Contains(fn.msgs[0], "Site A is down") || !strings.Contains(fn.msgs[0], "/monitor#") {
 		t.Errorf("message = %q", fn.msgs)
 	}
-	// each line links to its check, the incident shaded from its start
-	if want := fmt.Sprintf(`<a href="https://netmap.example.com/monitor#checks/ping:a%%7Cserver?at=%d">Site A is down</a>`, batch[0].Time.UnixMilli()); !strings.Contains(fn.msgs[0], want) {
-		t.Errorf("message = %q, want link %s", fn.msgs[0], want)
+	// plain text, one link at the end: straight to the check, the incident shaded from its start
+	if want := fmt.Sprintf(`Site A is down
+<a href="https://netmap.example.com/monitor#checks/ping:a%%7Cserver?at=%d">open the monitoring view</a>`, batch[0].Time.UnixMilli()); !strings.Contains(fn.msgs[0], want) || strings.Count(fn.msgs[0], "<a ") != 1 {
+		t.Errorf("message = %q, want %s", fn.msgs[0], want)
+	}
+	// several checks in one message: the incidents tab
+	if l := m.batchLink([]Event{batch[0], {Check: "ping:b", By: Server, Kind: EvDown}}); !strings.HasSuffix(l, "/monitor#incidents") {
+		t.Errorf("batch link = %s", l)
 	}
 	// a recovery links to the whole incident: from the event that opened it to the recovery
 	m.mu.Lock()

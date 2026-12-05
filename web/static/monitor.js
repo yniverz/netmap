@@ -285,7 +285,7 @@ async function renderDetail(refresh) {
     <span>Mute notifications:</span>${[[60, '1 h'], [480, '8 h'], [1440, '1 day'], [10080, '7 days'], [0, 'unmute']].map(([m, l]) => `<button class="btn" data-mute="${m}">${l}</button>`).join('')}</div>
     <div class="toggles2"><label>Notifications <select id="cs-notify"><option value="">default</option><option value="true" ${cs.notify === true ? 'selected' : ''}>always</option><option value="false" ${cs.notify === false ? 'selected' : ''}>never</option></select></label>
     <label>Latency alert at least <input id="cs-lat" type="number" min="0" step="1" style="width:70px" value="${cs.latency_min_ms || ''}" placeholder="${(c.kind === 'http' ? SET?.latency_min_ms_http : SET?.latency_min_ms) ?? ''}"> ms above normal</label>
-    <label title="no unusual-latency / unusual-jitter incidents for this check (down, latency and loss alerts stay)"><input type="checkbox" id="cs-noanom" ${cs.no_anomaly ? 'checked' : ''}> no anomaly alerts</label>
+    <label title="no latency incidents for this check – neither &quot;latency high&quot; nor unusual latency / jitter (down and packet-loss alerts stay). For laptops and phones, whose latency depends on where they are."><input type="checkbox" id="cs-noanom" ${cs.no_anomaly ? 'checked' : ''}> no latency alerts</label>
     <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div></div>`;
   box.innerHTML = h;
   updateDetailHead(c);

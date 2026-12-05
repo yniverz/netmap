@@ -91,6 +91,31 @@ func (m *Monitor) eventLink(e Event) string {
 	return base + "#checks/" + url.PathEscape(trimTrace(e.Check)+"|"+by) + q
 }
 
+// batchLink: the one link of a message – straight to the check (or group incident) when everything in it is
+// about one, else the incidents tab with what is going on now.
+func (m *Monitor) batchLink(es []Event) string {
+	if m.cfg.PublicURL == "" || len(es) == 0 {
+		return ""
+	}
+	target := func(e Event) string {
+		by := e.By
+		if by == "netbird" {
+			by = Server
+		}
+		return trimTrace(e.Check) + "|" + by
+	}
+	first := es[0]
+	for _, e := range es {
+		if target(e) != target(es[0]) {
+			return strings.TrimRight(m.cfg.PublicURL, "/") + "/monitor#incidents"
+		}
+		if e.Problem && !first.Problem {
+			first = e // the problem decides what is shaded
+		}
+	}
+	return m.eventLink(first)
+}
+
 // incidentSpan: when the incident an event belongs to started and (for a recovery) ended. An opening event
 // starts it; a closing one looks back for the event that opened it; instant events are a point in time.
 func (m *Monitor) incidentSpan(e Event) (start, end time.Time) {
@@ -114,12 +139,6 @@ func (m *Monitor) incidentSpan(e Event) (start, end time.Time) {
 
 func (m *Monitor) formatEvents(es []Event) string {
 	var b strings.Builder
-	a := func(link, text string) string { // text is already escaped
-		if link == "" {
-			return text
-		}
-		return "<a href=\"" + html.EscapeString(link) + "\">" + text + "</a>"
-	}
 	if len(es) > 1 {
 		fmt.Fprintf(&b, "<b>netmap: %d events</b>\n", len(es))
 	}
@@ -145,7 +164,7 @@ func (m *Monitor) formatEvents(es []Event) string {
 					names = append(names, fmt.Sprintf("+%d more", len(group)-6))
 					break
 				}
-				names = append(names, a(m.eventLink(g), html.EscapeString(g.Name)))
+				names = append(names, html.EscapeString(g.Name))
 			}
 			fmt.Fprintf(&b, "%s %s on %d checks: %s\n", icons[e.Kind], kindText[e.Kind], len(group), strings.Join(names, ", "))
 			lines++
@@ -155,14 +174,14 @@ func (m *Monitor) formatEvents(es []Event) string {
 		if e.By != Server && e.By != "netbird" {
 			by = " <i>(from " + html.EscapeString(e.By) + ")</i>"
 		}
-		fmt.Fprintf(&b, "%s %s%s\n", icons[e.Kind], a(m.eventLink(e), html.EscapeString(e.Message)), by)
+		fmt.Fprintf(&b, "%s %s%s\n", icons[e.Kind], html.EscapeString(e.Message), by)
 		lines++
 	}
 	if lines >= 15 {
 		fmt.Fprintf(&b, "… and more – see the monitoring view\n")
 	}
-	if m.cfg.PublicURL != "" {
-		fmt.Fprintf(&b, "<a href=\"%s\">open the monitoring view</a>", html.EscapeString(strings.TrimRight(m.cfg.PublicURL, "/")+"/monitor"))
+	if link := m.batchLink(es); link != "" {
+		fmt.Fprintf(&b, "<a href=\"%s\">open the monitoring view</a>", html.EscapeString(link))
 	}
 	return b.String()
 }

@@ -378,9 +378,16 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 	if a.Down {
 		return
 	}
-	// latency jump against the check's own normal level
+	// latency jump against the check's own normal level (not for checks with latency alerts switched off –
+	// a laptop or phone whose latency depends on where it is)
 	a.recent = push(a.recent, r.Med, 5)
 	base := m.baselineFor(k, a)
+	if cs := s.Checks[c.ID]; cs != nil && cs.NoAnomaly {
+		if a.LatHigh {
+			ev(r.Time, EvLatencyOK, false, fmt.Sprintf("%s: latency alerts switched off for this check", c.Name))
+		}
+		a.LatHigh, a.latCount, base = false, 0, -1
+	}
 	if base <= 0 {
 		a.LatHigh, a.latCount = false, 0 // no normal level (yet): nothing to compare against
 	}

@@ -36,7 +36,7 @@ type CheckSettings struct {
 	MuteUntil    time.Time `json:"mute_until,omitzero"` // no notifications until then (events are still logged)
 	Notify       *bool     `json:"notify,omitempty"`    // false = never notify for this check, true = always
 	LatencyMinMs float64   `json:"latency_min_ms,omitempty"`
-	NoAnomaly    bool      `json:"no_anomaly,omitempty"` // no unusual-latency/jitter incidents for this check
+	NoAnomaly    bool      `json:"no_anomaly,omitempty"` // no latency alerts for this check: neither "latency high" nor unusual latency/jitter (down + loss stay)
 	Note         string    `json:"note,omitempty"`
 }
 
