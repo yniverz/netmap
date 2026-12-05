@@ -171,3 +171,7 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 .fcard .ft{display:flex;gap:6px;align-items:center;font-size:13px;margin-bottom:4px;flex-wrap:wrap}
 .fcard .ft .muted{font-size:11px;margin-left:auto}
 #route h4{margin:12px 0 4px;font-size:13px}#route h4:first-child{margin-top:0}#route p{margin:4px 0 6px}
+
+/* an incident opened from a link (alert message) */
+@keyframes flash{0%,40%{background:var(--accent-bg);box-shadow:inset 3px 0 0 var(--accent)}100%{background:transparent;box-shadow:inset 3px 0 0 transparent}}
+.inc.flash{animation:flash 4s ease-out}

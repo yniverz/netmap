@@ -78,7 +78,7 @@ target).
 | `NETMAP_PROBES` / `_FILE` | – | probes allowed to report: `name=token;name2=token2` (tokens ≥ 24 characters) |
 | `NETMAP_TELEGRAM_TOKEN` / `_FILE` | – | Telegram bot token for alerts (like Uptime Kuma's Telegram notification) |
 | `NETMAP_TELEGRAM_CHAT` | – | chat ID the bot writes to |
-| `NETMAP_PUBLIC_URL` | – | netmap's address, for the link in alert messages |
+| `NETMAP_PUBLIC_URL` | – | netmap's address, for links in alert messages (each line opens its check with the incident shaded; group incidents open in the incidents tab) |
 | `NETMAP_LISTEN` | `:8080` | listen address |
 | `NETMAP_DATA` | `/data` (image) | keeps `snapshot.json`, the last NetBird read (no secrets) |
 

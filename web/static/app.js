@@ -384,7 +384,22 @@ function update() {
   if (state.detail) showDetail(state.detail, true);
   else if (state.sel[state.tab].length) showDetail({ type: 'item', tab: state.tab, id: state.sel[state.tab].at(-1) }, true);
   else showDetail(null, true);
+  syncURL();
 }
+// the address bar names the box whose details are open (#node=<id>), so it can be shared or bookmarked
+function syncURL() {
+  const h = state.detail?.type === 'node' ? '#node=' + encodeURIComponent(state.detail.id) : '';
+  if (location.hash !== h) history.replaceState(history.state, '', h || location.pathname + location.search);
+}
+const nodeFromHash = () => { const m = location.hash.match(/^#node=(.+)$/); return m ? decodeURIComponent(m[1]) : null; };
+function focusNode(id) { // details + the box in the middle of the map, zoomed in a little
+  const b = nodes[id] || conts[id]; if (!b) return;
+  showDetail({ type: 'node', id });
+  const w = Math.min(D.meta.w, Math.max(b.w * 2.5, 700)), h = w * D.meta.h / D.meta.w;
+  vb = { x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - h / 2, w, h }; setVB();
+  if (PHONE.matches) setPane('detail');
+}
+window.addEventListener('hashchange', () => { const id = nodeFromHash(); if (id && D) { focusNode(id); update(); } });
 
 // ---------- sidebar ----------
 function renderTabs() {
@@ -562,7 +577,7 @@ function itemHtml(tab, id) {
   return h;
 }
 function showDetail(d, silent) {
-  if (!silent) state.detail = d;
+  if (!silent) { state.detail = d; syncURL(); }
   const box = $('#detail');
   if (!d) {
     const warn = D ? D.findings.filter(f => f.level === 'warn').length : 0;
@@ -788,13 +803,13 @@ function apply(resp) {
   try { localStorage.setItem('netmap.title', D.meta.title); } catch (e) { }
   renderStatic();
   applyStatus();
-  if (firstLoad) { fit(); firstLoad = false; }
+  if (firstLoad) { fit(); firstLoad = false; const id = nodeFromHash(); if (id) focusNode(id); }
   update();
 }
 async function load() {
   try { const r = await fetch('api/model', { cache: 'no-store' }); if (r.ok) apply(await r.json()); else { STATUS = { ok: false, error: 'HTTP ' + r.status }; renderStatus(); } }
   catch (e) { STATUS = { ok: false, error: String(e) }; renderStatus(); }
-  try { const r = await fetch('api/status', { cache: 'no-store' }); if (r.ok) { MON = await r.json(); applyStatus(); if (D) { renderTabs(); if (state.tab === 'status') renderList(focusPeers()); } } } catch (e) { }
+  try { const r = await fetch('api/status', { cache: 'no-store' }); if (r.ok) { MON = await r.json(); applyStatus(); if (D) { renderTabs(); if (state.tab === 'status') renderList(focusPeers()); loadGraphs(); } } } catch (e) { }
 }
 $('#syncBtn').addEventListener('click', async () => {
   const b = $('#syncBtn'); b.disabled = true; b.textContent = 'Syncing…';
@@ -804,5 +819,6 @@ $('#syncBtn').addEventListener('click', async () => {
 TABS = []; ['peers', 'groups', 'policies', 'networks', 'routes', 'services', 'zones', 'physical', 'flows', 'findings', 'status'].forEach(t => state.sel[t] = []);
 load();
 setInterval(load, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 setInterval(renderStatus, 10000);
 })();

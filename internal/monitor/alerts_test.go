@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -152,6 +153,21 @@ func TestNotifyBatchAndMute(t *testing.T) {
 	m.notifier.Send(context.Background(), m.formatEvents(batch))
 	if len(fn.msgs) != 1 || !strings.Contains(fn.msgs[0], "Site A is down") || !strings.Contains(fn.msgs[0], "/monitor\"") {
 		t.Errorf("message = %q", fn.msgs)
+	}
+	// each line links to its check, the incident shaded from its start
+	if want := fmt.Sprintf(`<a href="https://netmap.example.com/monitor#checks/ping:a%%7Cserver?at=%d">Site A is down</a>`, batch[0].Time.UnixMilli()); !strings.Contains(fn.msgs[0], want) {
+		t.Errorf("message = %q, want link %s", fn.msgs[0], want)
+	}
+	// a recovery links to the whole incident: from the event that opened it to the recovery
+	m.mu.Lock()
+	opened := m.events[len(m.events)-1].Time // the latest "down" opened the incident
+	m.mu.Unlock()
+	up := Event{Check: "ping:a", By: Server, Name: "Site A", Kind: EvUp, Time: opened.Add(time.Minute)}
+	if l := m.eventLink(up); !strings.HasSuffix(l, fmt.Sprintf("?at=%d&end=%d", opened.UnixMilli(), up.Time.UnixMilli())) {
+		t.Errorf("recovery link = %s", l)
+	}
+	if l := m.eventLink(Event{Check: groupCheck, By: Server, Kind: EvGroup, Time: up.Time}); !strings.Contains(l, "/monitor#incidents?at=") {
+		t.Errorf("group link = %s", l)
 	}
 	st := m.Settings()
 	if st.Checks["ping:a"] == nil || st.Checks["ping:a"].MuteUntil.IsZero() {

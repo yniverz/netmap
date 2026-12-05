@@ -45,6 +45,16 @@ function route() {
     const sf = new URLSearchParams(query).get('state');
     st.states = new Set(sf ? sf.split(',').filter(x => RANK[x] != null) : []);
   }
+  // links from alerts: ?at=<start ms>[&end=<ms>] – the check in the range that fits, the incident shaded;
+  // in the incidents tab the incident is unfolded and highlighted. Taken once, then dropped from the URL.
+  const at = +new URLSearchParams(query).get('at'), end = +new URLSearchParams(query).get('end');
+  if (at) {
+    if (st.tab === 'checks' && st.sel) {
+      st.range = rangeFor(new Date(at).toISOString());
+      st.mark = { t0: at, t1: end || Date.now(), open: !end };
+      history.replaceState(null, '', '#checks/' + encodeURIComponent(st.sel) + stateQuery());
+    } else if (st.tab === 'incidents') { st.incAt = at; history.replaceState(null, '', '#incidents'); }
+  }
   // phones: a selected check / folder replaces the list; the list keeps its scroll position
   const sel = st.tab === 'checks' && !!(st.sel || st.folder), was = document.body.classList.contains('msel');
   if (sel && !was) listScroll = scrollY;
@@ -132,7 +142,7 @@ function groupIncRow(i, now) {
   const right = now ? `<b>for ${dur(Date.now() - t0)}</b><div class="muted">since ${when(i.start)}</div>`
     : t1 ? `<b>${dur(t1 - t0)}</b><div class="muted">${when(i.start)} – ${new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>` : `<b>ended</b><div class="muted">from ${when(i.start)}</div>`;
   const refs = ms.map(mb => ({ check: mb.check, by: mb.by, kind: mb.kind, start: i.start, end: i.end, name: mb.name }));
-  return `<details class="incg"><summary class="inc ${now ? '' : 'past'}"><span class="ic">${INC_ICON.group}</span>
+  return `<details class="incg"><summary class="inc ${now ? '' : 'past'}" data-gstart="${esc(i.start)}"><span class="ic">${INC_ICON.group}</span>
     <div class="ib"><div class="it"><b>${ms.length} checks at once</b> <span class="badge ${now ? 'warn' : ''}">${esc(INC_LABEL.group)}${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span>${refs.length ? expectBtn(refs) : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
     <div class="iw">${right}</div></summary><div class="incg-body">${ms.map(mb => `<div class="inc ${now ? '' : 'past'}" data-k="${esc(memberKey(mb))}" data-start="${esc(mb.from || i.start)}"${(mb.to || i.end) ? ` data-end="${esc(mb.to || i.end)}"` : ''}><span class="ic">${INC_ICON[mb.kind] || ''}</span><div class="ib"><div class="it"><b>${esc(mb.name)}</b> <span class="badge">${esc(INC_LABEL[mb.kind] || mb.kind)}</span></div></div><div class="iw">${mb.from ? `<div class="muted" title="when this check itself was unusual – the incident lasts as long as several checks are">unusual ${new Date(mb.from).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${mb.to ? new Date(mb.to).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'now'}</div>` : ''}</div></div>`).join('')}</div></details>`;
 }
@@ -259,7 +269,7 @@ async function renderDetail(refresh) {
   const c = st.sel && findCheck(st.sel);
   if (st.folder) return renderFolder(box, refresh);
   if (!c) return renderGallery(box);
-  if (refresh && box.dataset.shown === st.sel && box.dataset.shownRange === st.range) { updateDetailHead(c); return; }
+  if (refresh && box.dataset.shown === st.sel && box.dataset.shownRange === st.range) { updateDetailHead(c); return drawCheck(c, box, true); }
   box.dataset.shown = st.sel; box.dataset.shownRange = st.range;
   const cs = SET?.checks?.[c.id] || {};
   let h = `<div id="dhead"></div>`;
@@ -279,8 +289,11 @@ async function renderDetail(refresh) {
     <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div></div>`;
   box.innerHTML = h;
   updateDetailHead(c);
+  return drawCheck(c, box, false);
+}
+async function drawCheck(c, box, refresh) {
   const [d, inc] = await Promise.all([series(st.sel, st.range), api(`monitor/incidents?check=${encodeURIComponent(c.id)}&limit=100`).catch(() => null)]);
-  if (box.dataset.shown !== keyOf(c)) return;
+  if (box.dataset.shown !== keyOf(c) || !$('#ch-lat')) return;
   const mine = inc ? inc.current.concat(inc.past).filter(i => i.by === c.by || i.by === 'netbird') : [];
   const marks = mine.map(i => { const mk = incMarkFor(i, c.id, false); mk.sel = !!st.mark && Math.abs(mk.t0 - st.mark.t0) < 1000; return mk; });
   if (st.mark && !marks.some(m => m.sel)) marks.push({ ...st.mark, sel: true });
@@ -293,13 +306,13 @@ async function renderDetail(refresh) {
     (st.mark ? ` <span><i class="gmark k-warn sel" style="height:9px"></i>selected <button class="linkbtn" data-unmark="1">clear</button></span>` : '');
   $('#devents').innerHTML = mine.length ? inc.current.filter(i => mine.includes(i)).map(incRowNow).concat(inc.past.filter(i => mine.includes(i)).map(incRowPast)).join('') : '<span class="muted">No incidents for this check.</span>';
   renderCompare();
-  if (c.kind === 'ping') api(`monitor/route?check=${encodeURIComponent(c.id)}&by=${encodeURIComponent(c.by)}`).then(renderRoute).catch(() => $('#route').innerHTML = '<span class="muted">no route data</span>');
+  if (c.kind === 'ping' && !refresh) api(`monitor/route?check=${encodeURIComponent(c.id)}&by=${encodeURIComponent(c.by)}`).then(renderRoute).catch(() => $('#route').innerHTML = '<span class="muted">no route data</span>');
 }
 // a folder: all its checks – their medians on top of each other, then one chart per check
 async function renderFolder(box, refresh) {
   const fk = st.folder, cs = folderChecks(fk);
-  if (refresh && box.dataset.shown === '~' + fk && box.dataset.shownRange === st.range) return;
-  box.dataset.shown = '~' + fk; box.dataset.shownRange = st.range;
+  if (refresh && box.dataset.shown === '~' + fk && box.dataset.shownRange === st.range && box.dataset.keys === cs.map(keyOf).join(',')) return fillFolder(box, cs, fk);
+  box.dataset.shown = '~' + fk; box.dataset.shownRange = st.range; box.dataset.keys = cs.map(keyOf).join(',');
   if (!cs.length) { box.innerHTML = `<h2>${esc(fk.replace('›', ' › '))}<button class="xbtn" data-deselect="1">×</button></h2><p class="muted">No checks in this folder.</p>`; return; }
   const n = {}; cs.forEach(c => n[c.state] = (n[c.state] || 0) + 1);
   const states = ['down', 'degraded', 'up', 'offline', 'unknown'].filter(x => n[x]).map(x => `<span class="badge ${x}">${n[x]} ${x}</span>`).join('');
@@ -314,6 +327,11 @@ async function renderFolder(box, refresh) {
       <div class="ft"><span class="dot ${c.state}"></span><b>${esc(c.name)}</b><span class="muted">${esc(c.kind)}${c.port ? ' :' + c.port : ''} · ${c.last?.received ? fmtMs(c.last.med) : esc((c.last?.error || '–').slice(0, 30))}</span></div>
       <div class="chart" id="fc-${i}"><div class="muted" style="padding:8px">loading…</div></div></div>`).join('') + '</div>';
   box.innerHTML = h;
+  return fillFolder(box, cs, fk);
+}
+async function fillFolder(box, cs, fk) {
+  const lat = c => c.last?.received ? c.last.med : -1;
+  const pick = [...cs].sort((a, b) => RANK[b.state] - RANK[a.state] || lat(b) - lat(a)).slice(0, 10);
   const [data, inc] = await Promise.all([Promise.all(cs.map(c => series(keyOf(c), st.range))), api('monitor/incidents?limit=300').catch(() => null)]);
   if (box.dataset.shown !== '~' + fk) return;
   const all = inc ? inc.current.concat(inc.past) : [];
@@ -351,7 +369,7 @@ function updateDetailHead(c) {
   const el = $('#dhead'); if (!el) return;
   const l = c.last || {};
   el.innerHTML = `<h2><span class="dot ${c.state}"></span> ${esc(c.name)}<button class="xbtn" data-deselect="1" title="close (or click the check in the list again)">×</button></h2>
-    <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''}${c.host ? ' (Host: ' + esc(c.host) + ')' : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./">on the map</a>` : ''}</div>
+    <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''}${c.host ? ' (Host: ' + esc(c.host) + ')' : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./#node=${encodeURIComponent(c.node)}">on the map</a>` : ''}</div>
     ${LAYER_TEXT[c.layer] ? `<div class="muted" style="font-size:12px;margin-top:2px">${LAYER_TEXT[c.layer]}</div>` : ''}
     <div class="badges"><span class="badge ${c.state}">${esc(c.state)}</span>${(c.alerts || []).filter(a => a !== c.state).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join('')}${c.muted_until ? `<span class="badge">muted until ${when(c.muted_until)}</span>` : ''}${c.since ? `<span class="badge down">down for ${ago(c.since)}</span>` : ''}</div>
     <div class="avail"><div>now<b>${l.received ? fmtMs(l.med) : '–'}</b></div><div>normal (24 h)<b>${fmtMs(c.baseline)}</b></div><div>loss<b>${l.sent ? Math.round(l.loss * 100) + '%' : '–'}</b></div>${['1d', '7d', '30d'].map(r => `<div>uptime ${r}<b>${pct(c.avail?.[r])}</b></div>`).join('')}${l.cert_expiry ? `<div>certificate<b>${esc(l.cert_expiry.slice(0, 10))}</b></div>` : ''}${c.route_hops ? `<div>route<b>${c.route_hops} hops</b></div>` : ''}</div>
@@ -461,6 +479,15 @@ async function renderIncidents(more) {
   if (day) h += '</div>';
   if (incPast.more) h += '<button class="btn" id="incmore">load older</button>';
   box.innerHTML = h;
+  if (st.incAt) focusIncident(st.incAt);
+}
+function focusIncident(at) {
+  st.incAt = null;
+  const el = [...document.querySelectorAll('#v-incidents [data-start], #v-incidents [data-gstart]')].find(x => Math.abs(Date.parse(x.dataset.start || x.dataset.gstart) - at) < 1500);
+  if (!el) return;
+  for (let d = el.tagName === 'SUMMARY' ? el.parentElement : el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  el.classList.add('flash');
+  el.scrollIntoView({ block: 'center' });
 }
 // incidents of the same kind that started (and ended) within 3 minutes of each other are one event
 // seen by several checks – a site going away, a slow uplink – and are shown as one foldable row
@@ -675,4 +702,5 @@ new ResizeObserver(() => document.body.style.setProperty('--hdr', $('header.top'
 route();
 load();
 setInterval(load, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
 })();

@@ -68,8 +68,58 @@ var kindText = map[string]string{EvDown: "down", EvUp: "up again", EvLatency: "h
 	EvShift: "unusual latency level", EvShiftOK: "latency level normal again", EvJitter: "unusual jitter",
 	EvJitterOK: "jitter normal again", EvPattern: "pattern changed", EvLearned: "pattern learned", EvCleared: "cleared", EvGroup: "many checks at once", EvGroupOK: "checks back to normal"}
 
+// eventLink is the monitoring view's address for an event: the check with the incident shaded in the
+// range that fits it (#checks/<id|by>?at=<start ms>[&end=<ms>]), a group incident highlighted in the
+// incidents tab (#incidents?at=<start ms>). Empty without NETMAP_PUBLIC_URL.
+func (m *Monitor) eventLink(e Event) string {
+	if m.cfg.PublicURL == "" {
+		return ""
+	}
+	base := strings.TrimRight(m.cfg.PublicURL, "/") + "/monitor"
+	start, end := m.incidentSpan(e)
+	q := fmt.Sprintf("?at=%d", start.UnixMilli())
+	if !end.IsZero() {
+		q += fmt.Sprintf("&end=%d", end.UnixMilli())
+	}
+	if e.Check == groupCheck {
+		return base + "#incidents" + q
+	}
+	by := e.By
+	if by == "netbird" {
+		by = Server
+	}
+	return base + "#checks/" + url.PathEscape(trimTrace(e.Check)+"|"+by) + q
+}
+
+// incidentSpan: when the incident an event belongs to started and (for a recovery) ended. An opening event
+// starts it; a closing one looks back for the event that opened it; instant events are a point in time.
+func (m *Monitor) incidentSpan(e Event) (start, end time.Time) {
+	ki, ok := incidentKind[e.Kind]
+	if !ok {
+		return e.Time, e.Time // route, pattern, learned, cleared
+	}
+	if ki.open {
+		return e.Time, time.Time{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.events) - 1; i >= 0; i-- {
+		o := m.events[i]
+		if o.Check == e.Check && o.By == e.By && o.Kind == ki.kind && !o.Time.After(e.Time) {
+			return o.Time, e.Time
+		}
+	}
+	return e.Time, e.Time
+}
+
 func (m *Monitor) formatEvents(es []Event) string {
 	var b strings.Builder
+	a := func(link, text string) string { // text is already escaped
+		if link == "" {
+			return text
+		}
+		return "<a href=\"" + html.EscapeString(link) + "\">" + text + "</a>"
+	}
 	if len(es) > 1 {
 		fmt.Fprintf(&b, "<b>netmap: %d events</b>\n", len(es))
 	}
@@ -95,7 +145,7 @@ func (m *Monitor) formatEvents(es []Event) string {
 					names = append(names, fmt.Sprintf("+%d more", len(group)-6))
 					break
 				}
-				names = append(names, html.EscapeString(g.Name))
+				names = append(names, a(m.eventLink(g), html.EscapeString(g.Name)))
 			}
 			fmt.Fprintf(&b, "%s %s on %d checks: %s\n", icons[e.Kind], kindText[e.Kind], len(group), strings.Join(names, ", "))
 			lines++
@@ -105,7 +155,7 @@ func (m *Monitor) formatEvents(es []Event) string {
 		if e.By != Server && e.By != "netbird" {
 			by = " <i>(from " + html.EscapeString(e.By) + ")</i>"
 		}
-		fmt.Fprintf(&b, "%s %s%s\n", icons[e.Kind], html.EscapeString(e.Message), by)
+		fmt.Fprintf(&b, "%s %s%s\n", icons[e.Kind], a(m.eventLink(e), html.EscapeString(e.Message)), by)
 		lines++
 	}
 	if lines >= 15 {
