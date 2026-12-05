@@ -273,9 +273,7 @@ func Build(s *netbird.Snapshot, o *overlay.Overlay, pve []proxmox.Cluster) *Mode
 	if o == nil {
 		o = &overlay.Overlay{}
 	}
-	if o.Lean != nil { // the short format: place things from the live data
-		o = expandLean(o.Lean, s, pve)
-	}
+	o = Expand(o, s, pve)
 	b := &builder{s: s, o: o, m: &Model{}, ids: map[string]bool{},
 		nodes: map[string]*Node{}, items: map[string]*layout.Item{},
 		peerByID: map[string]*netbird.Peer{}, peerByName: map[string]*netbird.Peer{}, peerNode: map[string]string{},

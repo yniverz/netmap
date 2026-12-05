@@ -11,6 +11,15 @@ import (
 	"github.com/yniverz/netmap/internal/proxmox"
 )
 
+// Expand returns the full overlay: the lean format expanded with the live data, the full format unchanged.
+// Everything that reads the overlay (map, checks) must use this.
+func Expand(o *overlay.Overlay, s *netbird.Snapshot, pve []proxmox.Cluster) *overlay.Overlay {
+	if o == nil || o.Lean == nil {
+		return o
+	}
+	return expandLean(o.Lean, s, pve)
+}
+
 // expandLean turns the short overlay format into a full overlay, placing everything it can from the live
 // data:
 //

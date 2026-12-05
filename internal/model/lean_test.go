@@ -118,6 +118,9 @@ checks:
 	if !ep {
 		t.Error("a part named \"web :8080\" in a guest with a known address gets that endpoint")
 	}
+	if x := Expand(o, &snap, pve); len(x.Checks) != 1 || x.Checks[0].Box != "shop" {
+		t.Errorf("checks must reach the monitor: %+v", x.Checks)
+	}
 	if len(m.Flows) != 1 {
 		t.Fatalf("flows: %+v", m.Flows)
 	}

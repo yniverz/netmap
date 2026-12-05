@@ -173,9 +173,10 @@ func (s *Server) rebuild() {
 	if s.snap == nil {
 		return
 	}
-	m := model.Build(s.snap, s.ov, s.pve)
+	ov := model.Expand(s.ov, s.snap, s.pve) // the lean format: expanded with the live data, for map and checks
+	m := model.Build(s.snap, ov, s.pve)
 	if s.cfg.Monitor != nil {
-		s.cfg.Monitor.Derive(m, s.ov)
+		s.cfg.Monitor.Derive(m, ov)
 	}
 	if s.status.OverlayError != "" {
 		m.Findings = append([]model.Finding{{Level: "warn", Text: "Overlay file has an error, showing the last good version: " + s.status.OverlayError}}, m.Findings...)
