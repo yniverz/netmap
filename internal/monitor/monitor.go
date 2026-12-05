@@ -52,6 +52,8 @@ type Check struct {
 	// Layer of a reverse-proxy service check: "front" (the proxy cluster's public path, one per cluster),
 	// "backend" (the service's target, requested directly) or "service" (the domain end to end, slowly).
 	Layer string `json:"layer,omitempty"`
+	// PublicName: on a public-address check, the site's / server's DNS name (overlay public_name)
+	PublicName string `json:"public_name,omitempty"`
 	front string // service layer: the front-door check of its cluster
 	// Group is where the target sits, derived from the map: [site, host] for map boxes, ["Web services",
 	// parent domain] for reverse-proxy services, ["Internet"] for extra checks without a box.

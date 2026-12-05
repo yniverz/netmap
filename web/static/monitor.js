@@ -200,7 +200,7 @@ function renderChecks() {
   }
   const crow = c => {
     const k = keyOf(c);
-    const sub = [(LAYER_SHORT[c.layer] || c.kind) + (c.port ? ' :' + c.port : ''), c.by, c.last?.received ? fmtMs(c.last.med) : (c.last?.error || '').slice(0, 30), c.last?.loss > 0 && c.last.loss < 1 ? Math.round(c.last.loss * 100) + '% loss' : '', c.avail?.['1d'] >= 0 ? pct(c.avail['1d']) + ' 24h' : ''].filter(Boolean).join(' · ');
+    const sub = [(LAYER_SHORT[c.layer] || c.kind) + (c.port ? ' :' + c.port : ''), c.layer === 'public' ? c.public_name : '', c.by, c.last?.received ? fmtMs(c.last.med) : (c.last?.error || '').slice(0, 30), c.last?.loss > 0 && c.last.loss < 1 ? Math.round(c.last.loss * 100) + '% loss' : '', c.avail?.['1d'] >= 0 ? pct(c.avail['1d']) + ' 24h' : ''].filter(Boolean).join(' · ');
     return `<div class="crow ${k === st.sel ? 'sel' : ''}" data-k="${esc(k)}"><span class="dot ${c.state}" title="${esc(c.state + (c.reason ? ': ' + c.reason : ''))}"></span><span><div class="n">${esc(c.name)}${c.muted_until ? ' 🔕' : ''}</div><div class="s">${esc(sub)}</div></span>${sparkSVG(c.spark, 110, 24)}</div>`;
   };
   if (!rows.length) { $('#crows').innerHTML = `<div class="muted" style="padding:12px">No checks match${filtered ? ` the filter${st.states.size ? ' (state: ' + esc([...st.states].join(', ')) + ')' : ''}. <button class="btn" data-clear-filters="1">clear filters</button>` : '.'}</div>`; return; }
@@ -366,11 +366,27 @@ async function renderGallery(box) {
     series(ck, range).then(d => { const el = $('#gc-' + n); if (el) el.innerHTML = latencySVG(d, cw(el), 120, { range, marks: [incMark(i, true)] }); });
   });
 }
+// public address ↔ DNS name: each check names the other (overlay public_name)
+function publicNameLine(c) {
+  const all = OV?.checks || [];
+  if (c.layer === 'public' && c.public_name) {
+    const d = all.find(x => x.kind === 'dns' && x.target === c.public_name);
+    const how = !d ? (c.target === c.public_name ? ' – the address is looked up through this name' : '')
+      : ` · DNS <span class="dot ${d.state}"></span> <button class="linkbtn" data-k="${esc(keyOf(d))}">${d.state === 'up' ? 'points to this address' : d.state === 'unknown' ? 'not checked yet' : 'points elsewhere'}</button>`;
+    return `<div class="reason">reached from outside as <b class="mono">${esc(c.public_name)}</b>${how}</div>`;
+  }
+  if (c.kind === 'dns') {
+    const p = all.find(x => x.layer === 'public' && x.public_name === c.target);
+    return `<div class="reason">should point to ${esc((c.expect || []).join(' or '))}${p ? ` – <button class="linkbtn" data-k="${esc(keyOf(p))}">${esc(p.name)}</button>` : ''}</div>`;
+  }
+  return '';
+}
 function updateDetailHead(c) {
   const el = $('#dhead'); if (!el) return;
   const l = c.last || {};
   el.innerHTML = `<h2><span class="dot ${c.state}"></span> ${esc(c.name)}<button class="xbtn" data-deselect="1" title="close (or click the check in the list again)">×</button></h2>
     <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''}${c.host ? ' (Host: ' + esc(c.host) + ')' : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./#node=${encodeURIComponent(c.node)}">on the map</a>` : ''}</div>
+    ${publicNameLine(c)}
     ${LAYER_TEXT[c.layer] ? `<div class="muted" style="font-size:12px;margin-top:2px">${LAYER_TEXT[c.layer]}</div>` : ''}
     <div class="badges"><span class="badge ${c.state}">${esc(c.state)}</span>${(c.alerts || []).filter(a => a !== c.state).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join('')}${c.muted_until ? `<span class="badge">muted until ${when(c.muted_until)}</span>` : ''}${c.since ? `<span class="badge down">down for ${ago(c.since)}</span>` : ''}</div>
     <div class="avail"><div>now<b>${l.received ? fmtMs(l.med) : '–'}</b></div><div>normal (24 h)<b>${fmtMs(c.baseline)}</b></div><div>loss<b>${l.sent ? Math.round(l.loss * 100) + '%' : '–'}</b></div>${['1d', '7d', '30d'].map(r => `<div>uptime ${r}<b>${pct(c.avail?.[r])}</b></div>`).join('')}${l.cert_expiry ? `<div>certificate<b>${esc(l.cert_expiry.slice(0, 10))}</b></div>` : ''}${c.route_hops ? `<div>route<b>${c.route_hops} hops</b></div>` : ''}</div>

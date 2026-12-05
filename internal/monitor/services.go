@@ -212,8 +212,9 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 		if g := place(ns[0].ID); len(g) > 0 {
 			name = g[0]
 		}
-		add(&Check{Spec: checks.Spec{ID: uniq("pub:" + slug(name)), Kind: checks.Ping, Target: ip}, Name: name + " public address", Runner: Server,
-			Node: ns[0].ID, Layer: LayerPublic})
+		pub := &Check{Spec: checks.Spec{ID: uniq("pub:" + slug(name)), Kind: checks.Ping, Target: ip}, Name: name + " public address", Runner: Server,
+			Node: ns[0].ID, Layer: LayerPublic}
+		add(pub)
 		for _, n := range ns {
 			pn, _, _ := publicName(n.ID)
 			if pn == "" {
@@ -227,6 +228,9 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 			}
 			if !slices.Contains(x.ips, ip) {
 				x.ips = append(x.ips, ip)
+			}
+			if pub.PublicName == "" {
+				pub.PublicName = pn
 			}
 		}
 	}
@@ -251,7 +255,7 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 		names[pn] = &named{}
 		label := ownerLabel[id]
 		add(&Check{Spec: checks.Spec{ID: uniq("pub:" + slug(label)), Kind: checks.Ping, Target: pn}, Name: label + " public address", Runner: Server,
-			Node: id, Layer: LayerPublic})
+			Node: id, Layer: LayerPublic, PublicName: pn})
 	}
 	for _, pn := range order {
 		x := names[pn]

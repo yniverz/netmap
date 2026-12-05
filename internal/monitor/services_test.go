@@ -215,6 +215,9 @@ func TestPublicNameChecks(t *testing.T) {
 	if d == nil || d.Kind != checks.DNS || d.Target != "ka.example.com" || !slices.Equal(d.Expect, []string{"203.0.113.5"}) || d.Interval != 120 || d.Name != "Karlsruhe DNS name (ka.example.com)" {
 		t.Fatalf("DNS check against the site's NetBird address: %+v", d)
 	}
+	if p := m.checks["pub:karlsruhe"]; p == nil || p.PublicName != "ka.example.com" {
+		t.Fatalf("the address check knows its name: %+v", p)
+	}
 	if v := m.checks["dns:vps.example.com"]; v == nil || !slices.Equal(v.Expect, []string{"198.51.100.9"}) {
 		t.Fatalf("a server's own public_name: %+v", v)
 	}
