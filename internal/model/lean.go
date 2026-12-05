@@ -425,7 +425,7 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 		}
 		// laptops and phones move: where they are right now is no place on the map. Anything else netmap can't
 		// place is left to the usual rules (by subnet, else "Unplaced peers" + a finding)
-		if !clientOS(p.OS) {
+		if !ClientOS(p.OS) {
 			continue
 		}
 		pb := &overlay.Box{Peer: p.Name}
@@ -560,8 +560,8 @@ func columnsOf(bs []*overlay.Box, n int) []*overlay.Box {
 	return out
 }
 
-// clientOS: laptops and phones (they move between networks), as opposed to servers.
-func clientOS(os string) bool {
+// ClientOS: laptops and phones (they move between networks), as opposed to servers.
+func ClientOS(os string) bool {
 	o := strings.ToLower(os)
 	for _, k := range []string{"darwin", "mac", "ios", "android", "windows"} {
 		if strings.Contains(o, k) {

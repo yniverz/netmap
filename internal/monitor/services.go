@@ -27,6 +27,8 @@ const (
 	LayerFront   = "front"
 	LayerBackend = "backend"
 	LayerService = "service"
+	// LayerPublic: a site's (or a server's) public address, from where NetBird sees its peers connect
+	LayerPublic = "public"
 )
 
 // ServiceInterval is how often a domain is checked end to end (seconds).
@@ -161,4 +163,39 @@ func neturl(s string) (string, error) {
 		return "", err
 	}
 	return u.Host, nil
+}
+
+// derivePublic adds a ping (and so a traceroute) per public address that servers and gateways connect to
+// NetBird from: a site's NAT address (shared by its peers) or a server's own address. Laptops and phones are
+// left out (their addresses are wherever they are). Named after the site the first peer sits in, so the
+// check keeps its history when the address changes. An address that has never answered (ICMP blocked at the
+// router) shows as unknown and doesn't alert – its traceroute still records the path.
+func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(string) []string) {
+	byIP := map[string][]*model.Node{}
+	for _, n := range md.Nodes {
+		if n.Kind == "peer" && n.PublicIP != "" && !n.NoMonitor && !model.ClientOS(n.OS) {
+			byIP[n.PublicIP] = append(byIP[n.PublicIP], n)
+		}
+	}
+	ips := make([]string, 0, len(byIP))
+	for ip := range byIP {
+		ips = append(ips, ip)
+	}
+	sort.Strings(ips)
+	used := map[string]bool{}
+	for _, ip := range ips {
+		ns := byIP[ip]
+		sort.Slice(ns, func(i, j int) bool { return ns[i].ID < ns[j].ID })
+		name := ns[0].Label
+		if g := place(ns[0].ID); len(g) > 0 {
+			name = g[0]
+		}
+		id := "pub:" + slug(name)
+		for i := 2; used[id]; i++ {
+			id = "pub:" + slug(name) + "-" + strconv.Itoa(i)
+		}
+		used[id] = true
+		add(&Check{Spec: checks.Spec{ID: id, Kind: checks.Ping, Target: ip}, Name: name + " public address", Runner: Server,
+			Node: ns[0].ID, Layer: LayerPublic})
+	}
 }

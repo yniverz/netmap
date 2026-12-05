@@ -152,3 +152,35 @@ func TestBackendNeverAnsweredIsNoOutage(t *testing.T) {
 		t.Fatalf("after answering once, a failure is an outage: %q", k)
 	}
 }
+
+func TestPublicAddressChecks(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir()})
+	md := &model.Model{Nodes: []*model.Node{
+		{ID: "gw1", Kind: "peer", Label: "gw1", IP: "100.64.0.2", OS: "Debian", PublicIP: "203.0.113.5", Connected: true},
+		{ID: "gw2", Kind: "peer", Label: "gw2", IP: "100.64.0.3", OS: "Debian", PublicIP: "203.0.113.5", Connected: true},
+		{ID: "vps", Kind: "peer", Label: "vps", IP: "100.64.0.4", OS: "Ubuntu", PublicIP: "198.51.100.9", Connected: true},
+		{ID: "mac", Kind: "peer", Label: "mac", IP: "100.64.0.5", OS: "Darwin 27", PublicIP: "192.0.2.77", Connected: true},
+	}}
+	m.Derive(md, nil)
+	var pubs []*Check
+	for _, c := range m.checks {
+		if c.Layer == LayerPublic {
+			pubs = append(pubs, c)
+		}
+	}
+	if len(pubs) != 2 {
+		t.Fatalf("one check per server/gateway public address, laptops left out: %d", len(pubs))
+	}
+	g := m.checks["pub:gw1"]
+	if g == nil || g.Target != "203.0.113.5" || m.checks["trace:pub:gw1"] == nil {
+		t.Fatalf("shared address named after the first peer, with a traceroute: %+v", g)
+	}
+	now := time.Now().Add(-10 * time.Minute)
+	for i := 0; i < 4; i++ {
+		m.record(checks.Result{Check: "pub:vps", Runner: Server, Time: now, Sent: 5, Loss: 1, Error: "no reply"})
+		now = now.Add(time.Minute)
+	}
+	if k := kinds(m); strings.Contains(k, "down") {
+		t.Fatalf("an address that never answered (ICMP blocked) is no outage: %s", k)
+	}
+}

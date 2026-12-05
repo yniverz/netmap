@@ -320,8 +320,8 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		a.recent, a.recentLoss, a.latCount = nil, nil, 0
 		return
 	}
-	if c.Layer == LayerBackend {
-		// a backend that has never answered netmap is most likely closed to it on purpose (a host firewall,
+	if c.Layer == LayerBackend || c.Layer == LayerPublic {
+		// a backend (or public address) that has never answered netmap is most likely closed to it on purpose (a host firewall,
 		// a rule NetBird doesn't show): no alerts until it answers once
 		if r.Received > 0 && !a.Answered {
 			a.Answered, m.stateDirty = true, true

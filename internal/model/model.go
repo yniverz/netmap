@@ -76,13 +76,16 @@ type Node struct {
 	LoginExpired bool      `json:"login_expired,omitempty"`
 	OS           string    `json:"os,omitempty"`
 	Version      string    `json:"version,omitempty"`
-	Missing      bool      `json:"missing,omitempty"` // overlay names a peer NetBird doesn't have
-	Unplaced     bool      `json:"unplaced,omitempty"`
-	AutoPlaced   string    `json:"auto_placed,omitempty"` // why a peer the overlay doesn't mention was put here
-	Status       string    `json:"status,omitempty"`      // e.g. "stopped" for a Proxmox guest
-	Address      string    `json:"address,omitempty"`     // LAN/public address of a non-peer box (what checks ping)
-	Endpoint     string    `json:"endpoint,omitempty"`    // host:port a service chip stands for (TCP check)
-	NoMonitor    bool      `json:"no_monitor,omitempty"`  // overlay: monitor: false
+	// PublicIP: where NetBird management sees the peer connect from, when that is a public address (its own,
+	// or its site's NAT address)
+	PublicIP   string `json:"public_ip,omitempty"`
+	Missing    bool   `json:"missing,omitempty"` // overlay names a peer NetBird doesn't have
+	Unplaced   bool   `json:"unplaced,omitempty"`
+	AutoPlaced string `json:"auto_placed,omitempty"` // why a peer the overlay doesn't mention was put here
+	Status     string `json:"status,omitempty"`      // e.g. "stopped" for a Proxmox guest
+	Address    string `json:"address,omitempty"`     // LAN/public address of a non-peer box (what checks ping)
+	Endpoint   string `json:"endpoint,omitempty"`    // host:port a service chip stands for (TCP check)
+	NoMonitor  bool   `json:"no_monitor,omitempty"`  // overlay: monitor: false
 }
 
 type Group struct {
@@ -614,6 +617,9 @@ func (b *builder) fillPeer(n *Node, p *netbird.Peer) {
 	n.PeerID, n.IP, n.DNS = p.ID, p.IP, p.DNSLabel
 	n.Connected, n.LastSeen, n.LoginExpired = p.Connected, p.LastSeen, p.LoginExpired
 	n.OS, n.Version = p.OS, p.Version
+	if a, err := netip.ParseAddr(p.ConnectionIP); err == nil && a.IsGlobalUnicast() && !a.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(a) {
+		n.PublicIP = a.String()
+	}
 	if n.Label == "" {
 		n.Label = p.Name
 	}

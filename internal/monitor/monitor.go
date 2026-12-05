@@ -179,6 +179,7 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 		}
 	}
 	unchecked := m.deriveServices(md, add)
+	m.derivePublic(md, add, placer(md))
 	if ov != nil {
 		for _, c := range ov.Checks {
 			r := c.Runner
@@ -472,7 +473,7 @@ func state(c *Check, r *checks.Result, a *alertState, now time.Time) string {
 	if r == nil || now.Sub(r.Time) > time.Duration(3*c.Interval+30)*time.Second {
 		return Unknown
 	}
-	if c.Layer == LayerBackend && (a == nil || !a.Answered) {
+	if (c.Layer == LayerBackend || c.Layer == LayerPublic) && (a == nil || !a.Answered) {
 		return Unknown // never answered netmap: not reachable from here, not "down"
 	}
 	if a != nil && a.Down {
@@ -494,7 +495,7 @@ func reason(c *Check, r *checks.Result, a *alertState, s *Settings, now time.Tim
 	if r == nil {
 		return "not measured yet"
 	}
-	if c.Layer == LayerBackend && (a == nil || !a.Answered) && r.Received == 0 {
+	if (c.Layer == LayerBackend || c.Layer == LayerPublic) && (a == nil || !a.Answered) && r.Received == 0 {
 		return "has never answered netmap (" + r.Error + ") – probably closed to it on purpose (a firewall on the host or on the way); no alerts until it answers once"
 	}
 	if age := now.Sub(r.Time); age > time.Duration(3*c.Interval+30)*time.Second {

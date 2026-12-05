@@ -134,7 +134,10 @@ netmap checks what it draws – no separate monitoring configuration:
 * every **NetBird peer** (ping of its mesh IP; peers NetBird reports offline show as *offline*, not as an alarm),
 * every box with an **address** (Proxmox guests, hosts, devices: ping), every **service chip** (TCP connect),
 * every **reverse-proxy service**, in three layers (see below),
-* extra targets from the overlay's `checks:` (e.g. a site's public address, public resolvers).
+* the **public address** of every site and server, from where NetBird sees its peers connect (a site's NAT
+  address shared by its gateways, a VPS's own address; laptops and phones left out) – follows address changes,
+  named after the site; one that never answered (ICMP blocked) stays unknown and doesn't alert,
+* extra targets from the overlay's `checks:` (e.g. a DDNS name, public resolvers).
 
 Pings are SmokePing-style bursts (5 echoes every minute, 1 s apart – routers often answer pings to their own
 address only about once a second, so faster bursts would show loss that isn't there) stored as min / median / max / loss in fixed-size
