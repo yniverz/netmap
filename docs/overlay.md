@@ -150,8 +150,12 @@ itself. It is expanded with the live data every time the map is built:
   areas;
 * **hosts** listed here, **Proxmox clusters** (where most of their nodes are) and guests land in the site / LAN area
   whose range holds their address; hosts outside every site go to the top row (`group:` puts several in one box);
-* routing peers sit in their network's site; peers that run a client OS (macOS, iOS, Android, Windows) and aren't
-  placed otherwise are **Roaming clients**; other peers netmap can't place show up as unplaced, with a finding;
+* routing peers sit in their network's site; peers that run a client OS (macOS, iOS, Android, Windows) are
+  **Roaming clients** – unless they are in a site right now: a LAN address in its range *and* connecting from the
+  same public address as the site's routing peers (or from inside the site, when management runs there). Private
+  ranges repeat everywhere, so the address alone isn't enough – a café on 192.168.4.x is not your site with
+  192.168.4.0/24. They move back when they leave. Other peers netmap can't place show up as unplaced, with a
+  finding;
 * every site (through its router, if one is listed) and every top-row box hangs off `internet`;
 * boxes that are the target of reverse-proxy services on two or more ports get port chips.
 

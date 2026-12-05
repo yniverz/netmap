@@ -16,8 +16,9 @@ import (
 func TestLeanExpansion(t *testing.T) {
 	var snap netbird.Snapshot
 	if err := json.Unmarshal([]byte(`{"peers":[
-	  {"id":"p1","name":"gw","ip":"100.64.0.2","os":"linux","network_addresses":[{"net_ip":"10.20.4.2/24"}]},
-	  {"id":"p2","name":"laptop","ip":"100.64.0.3","os":"Darwin 15","network_addresses":[{"net_ip":"10.20.9.7/16"}]},
+	  {"id":"p1","name":"gw","ip":"100.64.0.2","os":"linux","connection_ip":"192.0.2.44","network_addresses":[{"net_ip":"10.20.4.2/24"}]},
+	  {"id":"p2","name":"laptop","ip":"100.64.0.3","os":"Darwin 15","connection_ip":"198.51.100.99","network_addresses":[{"net_ip":"10.20.9.7/16"}]},
+	  {"id":"p5","name":"phone","ip":"100.64.0.6","os":"iOS 27","connection_ip":"192.0.2.44","network_addresses":[{"net_ip":"10.20.9.8/16"}]},
 	  {"id":"p3","name":"vps","ip":"100.64.0.4","os":"linux","network_addresses":[{"net_ip":"203.0.113.9/24"}]},
 	  {"id":"p4","name":"stray","ip":"100.64.0.5","os":"linux","network_addresses":[{"net_ip":"192.0.2.5/24"}]}],
 	  "networks":[{"id":"n1","name":"Home0"}],
@@ -92,7 +93,9 @@ checks:
 		return "?"
 	}
 	for label, want := range map[string]string{
-		"NAS": "Home > servers", "Router": "Home", "Shop": "Cloud", "vps": "Cloud", "laptop": "Roaming clients",
+		"NAS": "Home > servers", "Router": "Home", "Shop": "Cloud", "vps": "Cloud",
+		// both have a Home LAN address; only the phone connects from where Home's routing peer does
+		"laptop": "Roaming clients", "phone": "Home",
 	} {
 		if got := in(label); got != want {
 			t.Errorf("%s in %q, want %q", label, got, want)

@@ -29,7 +29,9 @@ func Expand(o *overlay.Overlay, s *netbird.Snapshot, pve []proxmox.Cluster) *ove
 //     (clusters: where most nodes are); hosts outside every site go to the top row (grouped by "group");
 //   - a peer named in extend with a site that isn't a NetBird network gets a box of that name in the top row;
 //   - peers that are no routing peer, run in no Proxmox guest and aren't named anywhere are "Roaming clients"
-//     when they run a client OS (macOS, iOS, Android, Windows); other peers are placed by the usual rules;
+//     when they run a client OS (macOS, iOS, Android, Windows) – unless they are in a site right now (LAN address
+//     in its range and connecting from the same public address as its routing peers); other peers are placed by
+//     the usual rules;
 //   - every site and top-row box hangs off "internet" (through the site's router if one is listed);
 //   - boxes that are the target of reverse-proxy services on two or more ports show their ports as chips.
 //
@@ -58,6 +60,8 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 		lans   []*lan
 		router []*overlay.Box
 		hosts  []*overlay.Box
+		netID  string          // its NetBird network
+		pubIPs map[string]bool // where its routing peers connect from
 		rest   []*overlay.Box
 	}
 	var sites []*site
@@ -68,6 +72,7 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 			if !strings.EqualFold(n.Name, ls.Network) {
 				continue
 			}
+			st.netID = n.ID
 			var subs []lan
 			for _, r := range n.ResourceList {
 				if !r.Enabled || r.Type != "subnet" {
@@ -318,21 +323,59 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 
 	// ---- roaming peers
 	routers := map[string]bool{}
+	connIP := map[string]string{}
+	for _, p := range s.Peers {
+		connIP[p.ID] = p.ConnectionIP
+	}
+	netRouters := map[string][]string{} // network id -> routing peer ids
 	for _, n := range s.Networks {
 		for _, r := range n.RouterList {
+			if !r.Enabled {
+				continue
+			}
 			if r.Peer != "" {
 				routers[r.Peer] = true
+				netRouters[n.ID] = append(netRouters[n.ID], r.Peer)
 			}
 			for _, g := range r.PeerGroups {
 				for _, p := range s.Peers {
 					for _, pg := range p.Groups {
 						if pg.ID == g {
 							routers[p.ID] = true
+							netRouters[n.ID] = append(netRouters[n.ID], p.ID)
 						}
 					}
 				}
 			}
 		}
+	}
+	for _, st := range sites {
+		st.pubIPs = map[string]bool{}
+		for _, id := range netRouters[st.netID] {
+			if ip := connIP[id]; ip != "" {
+				st.pubIPs[ip] = true
+			}
+		}
+	}
+	// a laptop/phone is in a site right now when its LAN address is in the site's range AND it connects from
+	// where the site connects from: the same public address as the site's routing peers, or an address inside
+	// the site (management in that network sees LAN addresses). Private ranges repeat everywhere – a café
+	// on 192.168.4.x is not the site with 192.168.4.0/24.
+	hereNow := func(p netbird.Peer) (*site, *lan) {
+		for _, a := range p.NetworkAddresses {
+			pre, err := netip.ParsePrefix(a.NetIP)
+			if err != nil || !pre.Addr().Is4() {
+				continue
+			}
+			st, ln := locate(pre.Addr().String())
+			if st == nil {
+				continue
+			}
+			if c, _ := locate(p.ConnectionIP); st.pubIPs[p.ConnectionIP] || c == st {
+				return st, ln
+			}
+		}
+		return nil, nil
 	}
 	var roaming []*overlay.Box
 	for _, p := range s.Peers {
@@ -347,6 +390,11 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 		pb := &overlay.Box{Peer: p.Name}
 		if noPing[strings.ToLower(p.Name)] {
 			pb.Monitor = &no
+		}
+		if st, ln := hereNow(p); st != nil {
+			pb.Note = "laptop/phone – shown where it is right now (moves to Roaming clients when it leaves)"
+			put(st, ln, pb)
+			continue
 		}
 		roaming = append(roaming, pb)
 	}

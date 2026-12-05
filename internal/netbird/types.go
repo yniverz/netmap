@@ -34,6 +34,9 @@ type Peer struct {
 	Version      string     `json:"version"`
 	Ephemeral    bool       `json:"ephemeral"`
 	Groups       []GroupRef `json:"groups"`
+	// ConnectionIP is the address management sees the peer connect from (its public address, or its LAN
+	// address when management runs in the same network).
+	ConnectionIP string `json:"connection_ip"`
 	// NetworkAddresses are the peer's local interface addresses (CIDR), used to place it by subnet.
 	NetworkAddresses []struct {
 		NetIP string `json:"net_ip"`
