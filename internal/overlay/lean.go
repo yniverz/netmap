@@ -11,7 +11,7 @@ import (
 
 // Lean is the short overlay format: only what NetBird and Proxmox can't know, no layout and no placement
 // netmap can work out itself. It is expanded into a full Overlay at model-build time, with the live data
-// (model.expandLean). Recognised by a top-level "sites" or "hosts" key.
+// (model.expandLean). Recognised by a top-level "sites" or "hosts_outside_netbird" key.
 type Lean struct {
 	Title        string
 	Sites        []LeanSite
@@ -29,7 +29,7 @@ type Lean struct {
 // LeanSite: a site is a NetBird network; its subnet resources give the address range.
 type LeanSite struct {
 	Name    string
-	Network string `yaml:"network"`
+	Network string `yaml:"netbird_network"`
 	Note    string `yaml:"note"`
 }
 
@@ -41,9 +41,9 @@ type LeanHost struct {
 	Address string `yaml:"address"`
 	Kind    string `yaml:"kind"`
 	Note    string `yaml:"note"`
-	Sub     string `yaml:"sub"`
-	Site    string `yaml:"site"`
-	Group   string `yaml:"group"`
+	Sub     string `yaml:"subtitle"`
+	Site    string `yaml:"in_site"` // a NetBird site, when the address doesn't place it
+	Group   string `yaml:"in_box"`  // outside every site: the top-row box to show it in
 	Monitor *bool  `yaml:"monitor"`
 }
 
@@ -51,13 +51,13 @@ type LeanHost struct {
 type LeanExtend struct {
 	Name    string
 	Label   string   `yaml:"label"`
-	Sub     string   `yaml:"sub"`
+	Sub     string   `yaml:"subtitle"`
 	Note    string   `yaml:"note"`
 	Address string   `yaml:"address"`
-	Site    string   `yaml:"site"`  // a peer outside every NetBird network: the box to put it in
-	Parts   []string `yaml:"parts"` // services inside it, addressed as <name>/<part>
-	Proxy   string   `yaml:"proxy"` // which part is the NetBird reverse proxy
-	Peers   []string `yaml:"peers"` // NetBird peers running inside it (sidecars)
+	Site    string   `yaml:"in_box"`          // a peer outside every NetBird network: the box to put it in
+	Parts   []string `yaml:"services_inside"` // services running inside it, addressed as <name>/<service>
+	Proxy   string   `yaml:"netbird_proxy"`   // which of those services is the NetBird reverse proxy
+	Peers   []string `yaml:"peers_inside"`    // NetBird peers running inside it (sidecars)
 	Hidden  bool     `yaml:"hidden"`
 }
 
@@ -73,7 +73,7 @@ func isLean(b []byte) bool {
 		return false
 	}
 	for i := 0; i+1 < len(n.Content[0].Content); i += 2 {
-		if k := n.Content[0].Content[i].Value; k == "sites" || k == "hosts" {
+		if k := n.Content[0].Content[i].Value; k == "sites" || k == "hosts_outside_netbird" {
 			return true
 		}
 	}
@@ -136,7 +136,8 @@ func parseLean(b []byte) (*Lean, error) {
 		return nil, fmt.Errorf("overlay: %w", err)
 	}
 	root := doc.Content[0]
-	if err := strict(root, "overlay", "title", "sites", "hosts", "extend", "no_ping", "entry", "service_hints", "flows", "checks"); err != nil {
+	if err := strict(root, "overlay", "title", "sites", "hosts_outside_netbird", "add_to_known_boxes", "peers_without_ping",
+		"public_entry", "service_hints", "traffic_outside_netbird", "extra_checks"); err != nil {
 		return nil, err
 	}
 	l := &Lean{ServiceHints: map[string]ServiceHint{}}
@@ -146,7 +147,7 @@ func parseLean(b []byte) (*Lean, error) {
 			l.Title = v.Value
 		case "sites":
 			return pairs(v, "sites", func(name string, sv *yaml.Node) error {
-				if err := strict(sv, "site "+name, "network", "note"); err != nil {
+				if err := strict(sv, "site "+name, "netbird_network", "note"); err != nil {
 					return err
 				}
 				s := LeanSite{Name: name}
@@ -155,14 +156,14 @@ func parseLean(b []byte) (*Lean, error) {
 				}
 				s.Name = name
 				if s.Network == "" {
-					return fmt.Errorf("overlay: site %q needs a network (the NetBird network that is this site)", name)
+					return fmt.Errorf("overlay: site %q needs netbird_network (the NetBird network that is this site)", name)
 				}
 				l.Sites = append(l.Sites, s)
 				return nil
 			})
-		case "hosts":
-			return pairs(v, "hosts", func(id string, hv *yaml.Node) error {
-				if err := strict(hv, "host "+id, "label", "address", "kind", "note", "sub", "site", "group", "monitor"); err != nil {
+		case "hosts_outside_netbird":
+			return pairs(v, "hosts_outside_netbird", func(id string, hv *yaml.Node) error {
+				if err := strict(hv, "host "+id, "label", "address", "kind", "note", "subtitle", "in_site", "in_box", "monitor"); err != nil {
 					return err
 				}
 				var h LeanHost
@@ -173,9 +174,9 @@ func parseLean(b []byte) (*Lean, error) {
 				l.Hosts = append(l.Hosts, h)
 				return nil
 			})
-		case "extend":
-			return pairs(v, "extend", func(name string, ev *yaml.Node) error {
-				if err := strict(ev, "extend "+name, "label", "sub", "note", "address", "site", "parts", "proxy", "peers", "hidden"); err != nil {
+		case "add_to_known_boxes":
+			return pairs(v, "add_to_known_boxes", func(name string, ev *yaml.Node) error {
+				if err := strict(ev, "add_to_known_boxes "+name, "label", "subtitle", "note", "address", "in_box", "services_inside", "netbird_proxy", "peers_inside", "hidden"); err != nil {
 					return err
 				}
 				var e LeanExtend
@@ -186,15 +187,15 @@ func parseLean(b []byte) (*Lean, error) {
 				l.Extend = append(l.Extend, e)
 				return nil
 			})
-		case "no_ping":
+		case "peers_without_ping":
 			return v.Decode(&l.NoPing)
-		case "entry":
-			if err := strict(v, "entry", "public", "mesh"); err != nil {
+		case "public_entry":
+			if err := strict(v, "public_entry", "path", "mesh_direct_to"); err != nil {
 				return err
 			}
 			var e struct {
-				Public []string `yaml:"public"`
-				Mesh   string   `yaml:"mesh"`
+				Public []string `yaml:"path"`
+				Mesh   string   `yaml:"mesh_direct_to"`
 			}
 			if err := v.Decode(&e); err != nil {
 				return err
@@ -202,18 +203,22 @@ func parseLean(b []byte) (*Lean, error) {
 			l.EntryPublic, l.EntryMesh = e.Public, e.Mesh
 		case "service_hints":
 			return pairs(v, "service_hints", func(domain string, hv *yaml.Node) error {
-				if err := strict(hv, "service_hints "+domain, "then", "note", "monitor"); err != nil {
+				if err := strict(hv, "service_hints "+domain, "continues_to", "note", "monitor"); err != nil {
 					return err
 				}
-				var h ServiceHint
+				var h struct {
+					ContinuesTo []string `yaml:"continues_to"`
+					Note        string   `yaml:"note"`
+					Monitor     *bool    `yaml:"monitor"`
+				}
 				if err := hv.Decode(&h); err != nil {
 					return err
 				}
-				l.ServiceHints[domain] = h
+				l.ServiceHints[domain] = ServiceHint{Then: h.ContinuesTo, Note: h.Note, Monitor: h.Monitor}
 				return nil
 			})
-		case "flows":
-			return pairs(v, "flows", func(name string, fv *yaml.Node) error {
+		case "traffic_outside_netbird":
+			return pairs(v, "traffic_outside_netbird", func(name string, fv *yaml.Node) error {
 				var lines []string
 				if err := fv.Decode(&lines); err != nil {
 					return fmt.Errorf("overlay: flow %q: a list of \"from → to (kind)\" lines", name)
@@ -237,10 +242,10 @@ func parseLean(b []byte) (*Lean, error) {
 				l.Flows = append(l.Flows, f)
 				return nil
 			})
-		case "checks":
+		case "extra_checks":
 			var lines []string
 			if err := v.Decode(&lines); err != nil {
-				return fmt.Errorf("overlay: checks: a list of `kind target as \"name\" [at box]` lines")
+				return fmt.Errorf("overlay: extra_checks: a list of `kind target as \"name\" [at box]` lines")
 			}
 			for _, line := range lines {
 				m := checkRe.FindStringSubmatch(strings.TrimSpace(line))

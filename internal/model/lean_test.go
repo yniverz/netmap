@@ -37,22 +37,22 @@ func TestLeanExpansion(t *testing.T) {
 		Guests: []proxmox.Guest{{VMID: 101, Name: "apps", Type: "lxc", Node: "node1", Status: "running", IPs: []string{"10.20.4.10"}}}}}
 	o, err := overlay.Parse([]byte(`
 sites:
-  Home: { network: Home0 }
-hosts:
+  Home: { netbird_network: Home0 }
+hosts_outside_netbird:
   router: { label: Router, address: 10.20.0.1, kind: router }
   nas:    { label: NAS, address: 10.20.4.20 }
-  shop:   { label: Shop, address: 198.51.100.7, group: Cloud }
-extend:
+  shop:   { label: Shop, address: 198.51.100.7, in_box: Cloud }
+add_to_known_boxes:
   vps:
-    site: Cloud
-    parts: [traefik]
+    in_box: Cloud
+    services_inside: [traefik]
   apps:
-    parts: ["web :8080"]
-flows:
+    services_inside: ["web :8080"]
+traffic_outside_netbird:
   Shop sync:
     - vps/traefik → shop (public)
     - apps :3000 → nas (lan)
-checks:
+extra_checks:
   - ping 198.51.100.7 as "Shop" at shop
 `))
 	if err != nil {

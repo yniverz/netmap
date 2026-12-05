@@ -7,22 +7,22 @@ import (
 
 const leanSample = `
 sites:
-  Home: { network: Home0 }
-hosts:
+  Home: { netbird_network: Home0 }
+hosts_outside_netbird:
   router: { label: Router, address: 10.20.0.1, kind: router }
-  shop:   { label: Shop, address: 203.0.113.5, group: Cloud }
-extend:
+  shop:   { label: Shop, address: 203.0.113.5, in_box: Cloud }
+add_to_known_boxes:
   vps:
-    site: Cloud
-    parts: [traefik, frps]
-no_ping: [sidecar]
-entry:
-  public: [internet, vps/traefik, gw/traefik]
-flows:
+    in_box: Cloud
+    services_inside: [traefik, frps]
+peers_without_ping: [sidecar]
+public_entry:
+  path: [internet, vps/traefik, gw/traefik]
+traffic_outside_netbird:
   Relay:
     - "[a, b] → c (lan)"
     - c -> internet
-checks:
+extra_checks:
   - ping 1.1.1.1 as "Cloudflare" at internet
   - tcp mail.example.com:993 as "IMAPS"
 `
@@ -42,7 +42,7 @@ func TestParseLean(t *testing.T) {
 	if c := l.Checks[1]; c.Kind != "tcp" || c.Target != "mail.example.com" || c.Port != 993 || l.CheckAt[0] != "internet" {
 		t.Fatalf("checks: %+v %v", l.Checks, l.CheckAt)
 	}
-	if _, err := Parse([]byte("sites:\n  X: { network: N, colour: red }\n")); err == nil {
+	if _, err := Parse([]byte("sites:\n  X: { netbird_network: N, colour: red }\n")); err == nil {
 		t.Fatal("unknown keys must be errors")
 	}
 }
