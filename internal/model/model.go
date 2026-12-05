@@ -54,6 +54,8 @@ type Container struct {
 	Sub   string `json:"sub,omitempty"`
 	Note  string `json:"note,omitempty"`
 	In    string `json:"in,omitempty"`
+	// PublicName: the DNS name this site is reached by from outside (overlay public_name)
+	PublicName string `json:"public_name,omitempty"`
 	Rect
 }
 
@@ -86,6 +88,7 @@ type Node struct {
 	Address    string `json:"address,omitempty"`     // LAN/public address of a non-peer box (what checks ping)
 	Endpoint   string `json:"endpoint,omitempty"`    // host:port a service chip stands for (TCP check)
 	NoMonitor  bool   `json:"no_monitor,omitempty"`  // overlay: monitor: false
+	PublicName string `json:"public_name,omitempty"` // overlay public_name: DNS name it is reached by from outside
 }
 
 type Group struct {
@@ -476,7 +479,7 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 	}
 	var id string
 	if isNode {
-		n := &Node{Kind: x.Kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, Status: x.Status, NoMonitor: x.Monitor != nil && !*x.Monitor}
+		n := &Node{Kind: x.Kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, Status: x.Status, NoMonitor: x.Monitor != nil && !*x.Monitor, PublicName: x.PublicName}
 		if n.Kind == "" {
 			n.Kind = "device"
 		}
@@ -557,7 +560,7 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 		} else {
 			id = b.uniqueID("_box")
 		}
-		b.m.Containers = append(b.m.Containers, Container{ID: id, Kind: kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent})
+		b.m.Containers = append(b.m.Containers, Container{ID: id, Kind: kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, PublicName: x.PublicName})
 		b.register(x, id)
 		it.Plain = kind == "plain"
 		it.Titled = kind != "plain" && x.Label != ""

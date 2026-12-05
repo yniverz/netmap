@@ -137,6 +137,10 @@ netmap checks what it draws – no separate monitoring configuration:
 * the **public address** of every site and server, from where NetBird sees its peers connect (a site's NAT
   address shared by its gateways, a VPS's own address; laptops and phones left out) – follows address changes,
   named after the site; one that never answered (ICMP blocked) stays unknown and doesn't alert,
+* the **public DNS name** of a site or server when the overlay gives one (`public_name`): it has to point at an
+  address NetBird sees the peers connect from (every 2 minutes, through the public resolvers; degraded at once,
+  an alert only after 30 minutes – dynamic DNS takes a while). A site whose peers connect over the LAN gets its
+  public-address check from the name instead,
 * extra targets from the overlay's `checks:` (e.g. a DDNS name, public resolvers).
 
 Pings are SmokePing-style bursts (5 echoes every minute, 1 s apart – routers often answer pings to their own

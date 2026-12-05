@@ -76,6 +76,9 @@ type Box struct {
 	Chips bool `yaml:"chips"`
 	// Hidden drops the box (useful in extend: for guests you don't want on the map).
 	Hidden bool `yaml:"hidden"`
+	// PublicName: the DNS name this site / server is reached by from outside (e.g. a dynamic DNS name). netmap
+	// shows it and checks that it points at the public address NetBird sees the peers connect from.
+	PublicName string `yaml:"public_name"`
 	// Monitor: false switches off the checks netmap would derive for this box (e.g. a peer
 	// that blocks all inbound traffic by design).
 	Monitor *bool `yaml:"monitor"`

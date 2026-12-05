@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -192,5 +193,45 @@ func TestEndToEndChecksAreNoAnomalySignal(t *testing.T) {
 	}
 	if !anomalyEligible(m.checks["svc:pbx.example.com"]) {
 		t.Error("the front door is watched")
+	}
+}
+
+// public_name: a DNS check against the address NetBird sees, generous before "down"; a name nothing connects
+// from (gateways on the LAN) becomes the site's address check itself
+func TestPublicNameChecks(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir()})
+	md := &model.Model{
+		Containers: []model.Container{
+			{ID: "ka", Kind: "site", Label: "Karlsruhe", PublicName: "ka.example.com"},
+			{ID: "stg", Kind: "site", Label: "Stuttgart", PublicName: "stg.example.com"},
+		},
+		Nodes: []*model.Node{
+			{ID: "gw-ka", Kind: "peer", Label: "gw-ka", In: "ka", IP: "100.64.0.2", OS: "Debian", PublicIP: "203.0.113.5", Connected: true},
+			{ID: "gw-stg", Kind: "peer", Label: "gw-stg", In: "stg", IP: "100.64.0.3", OS: "Debian", Connected: true},
+			{ID: "vps", Kind: "peer", Label: "vps", IP: "100.64.0.4", OS: "Debian", PublicIP: "198.51.100.9", PublicName: "vps.example.com", Connected: true},
+		}}
+	m.Derive(md, nil)
+	d := m.checks["dns:ka.example.com"]
+	if d == nil || d.Kind != checks.DNS || d.Target != "ka.example.com" || !slices.Equal(d.Expect, []string{"203.0.113.5"}) || d.Interval != 120 || d.Name != "Karlsruhe DNS name (ka.example.com)" {
+		t.Fatalf("DNS check against the site's NetBird address: %+v", d)
+	}
+	if v := m.checks["dns:vps.example.com"]; v == nil || !slices.Equal(v.Expect, []string{"198.51.100.9"}) {
+		t.Fatalf("a server's own public_name: %+v", v)
+	}
+	if s := m.checks["pub:stuttgart"]; s == nil || s.Target != "stg.example.com" || s.Kind != checks.Ping || m.checks["dns:stg.example.com"] != nil {
+		t.Fatalf("no NetBird address for Stuttgart: its address check pings the name, nothing to compare: %+v", s)
+	}
+	// pointing elsewhere: degraded at once, down only after 30 minutes
+	now := time.Now().Add(-time.Hour)
+	for i := 0; i < 14; i++ {
+		m.record(checks.Result{Check: "dns:ka.example.com", Runner: Server, Time: now, Sent: 1, Loss: 1, Error: "points elsewhere"})
+		now = now.Add(2 * time.Minute)
+	}
+	if k := kinds(m); strings.Contains(k, "down") {
+		t.Fatalf("28 minutes pointing elsewhere: no alert yet, got %s", k)
+	}
+	m.record(checks.Result{Check: "dns:ka.example.com", Runner: Server, Time: now, Sent: 1, Loss: 1, Error: "points elsewhere"})
+	if k := kinds(m); k != "down" {
+		t.Fatalf("30 minutes: down, got %q", k)
 	}
 }

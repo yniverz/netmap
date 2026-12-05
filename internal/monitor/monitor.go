@@ -520,7 +520,7 @@ func reason(c *Check, r *checks.Result, a *alertState, s *Settings, now time.Tim
 		if e == "" {
 			e = "no answer"
 		}
-		why = append(why, fmt.Sprintf("last check failed (%s) – %d of %d failures before down", e, fails, s.DownAfter))
+		why = append(why, fmt.Sprintf("last check failed (%s) – %d of %d failures before down", e, fails, downAfter(c, s)))
 	}
 	if a != nil && a.LatHigh {
 		why = append(why, fmt.Sprintf("latency %s, normal %s (alert above ×%.1f and +%s)", fmtMs(median(a.recent[max(0, len(a.recent)-3):])), fmtMs(a.baseline), s.LatencyFactor, fmtMs(latMargin(c, s))))

@@ -28,9 +28,10 @@ type Lean struct {
 
 // LeanSite: a site is a NetBird network; its subnet resources give the address range.
 type LeanSite struct {
-	Name    string
-	Network string `yaml:"netbird_network"`
-	Note    string `yaml:"note"`
+	Name       string
+	Network    string `yaml:"netbird_network"`
+	Note       string `yaml:"note"`
+	PublicName string `yaml:"public_name"` // DNS name the site is reached by from outside (see Box.PublicName)
 }
 
 // LeanHost is something neither NetBird nor Proxmox knows. With an address inside a site's range it lands
@@ -49,16 +50,17 @@ type LeanHost struct {
 
 // LeanExtend adds to a box netmap knows (a Proxmox guest or a NetBird peer), by name.
 type LeanExtend struct {
-	Name    string
-	Label   string   `yaml:"label"`
-	Sub     string   `yaml:"subtitle"`
-	Note    string   `yaml:"note"`
-	Address string   `yaml:"address"`
-	Site    string   `yaml:"in_box"`          // a peer outside every NetBird network: the box to put it in
-	Parts   []string `yaml:"services_inside"` // services running inside it, addressed as <name>/<service>
-	Proxy   string   `yaml:"netbird_proxy"`   // which of those services is the NetBird reverse proxy
-	Peers   []string `yaml:"peers_inside"`    // NetBird peers running inside it (sidecars)
-	Hidden  bool     `yaml:"hidden"`
+	Name       string
+	Label      string   `yaml:"label"`
+	Sub        string   `yaml:"subtitle"`
+	Note       string   `yaml:"note"`
+	Address    string   `yaml:"address"`
+	Site       string   `yaml:"in_box"`          // a peer outside every NetBird network: the box to put it in
+	Parts      []string `yaml:"services_inside"` // services running inside it, addressed as <name>/<service>
+	Proxy      string   `yaml:"netbird_proxy"`   // which of those services is the NetBird reverse proxy
+	Peers      []string `yaml:"peers_inside"`    // NetBird peers running inside it (sidecars)
+	Hidden     bool     `yaml:"hidden"`
+	PublicName string   `yaml:"public_name"` // DNS name the box is reached by from outside (see Box.PublicName)
 }
 
 // LeanFlow: hops written as "from → to (kind)"; either side may be a list "[a, b]".
@@ -147,7 +149,7 @@ func parseLean(b []byte) (*Lean, error) {
 			l.Title = v.Value
 		case "sites":
 			return pairs(v, "sites", func(name string, sv *yaml.Node) error {
-				if err := strict(sv, "site "+name, "netbird_network", "note"); err != nil {
+				if err := strict(sv, "site "+name, "netbird_network", "note", "public_name"); err != nil {
 					return err
 				}
 				s := LeanSite{Name: name}
@@ -176,7 +178,7 @@ func parseLean(b []byte) (*Lean, error) {
 			})
 		case "add_to_known_boxes":
 			return pairs(v, "add_to_known_boxes", func(name string, ev *yaml.Node) error {
-				if err := strict(ev, "add_to_known_boxes "+name, "label", "subtitle", "note", "address", "in_box", "services_inside", "netbird_proxy", "peers_inside", "hidden"); err != nil {
+				if err := strict(ev, "add_to_known_boxes "+name, "label", "subtitle", "note", "address", "in_box", "services_inside", "netbird_proxy", "peers_inside", "hidden", "public_name"); err != nil {
 					return err
 				}
 				var e LeanExtend

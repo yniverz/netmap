@@ -3,6 +3,7 @@ package monitor
 import (
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,9 @@ const (
 	LayerService = "service"
 	// LayerPublic: a site's (or a server's) public address, from where NetBird sees its peers connect
 	LayerPublic = "public"
+	// LayerDNS: a site's (or server's) public DNS name (overlay public_name), checked against the public
+	// address NetBird sees – catches a dynamic DNS name left on an old address. Generous: see dnsDownAfter.
+	LayerDNS = "dns"
 )
 
 // ServiceInterval is how often a domain is checked end to end (seconds).
@@ -170,6 +174,10 @@ func neturl(s string) (string, error) {
 // left out (their addresses are wherever they are). Named after the site the first peer sits in, so the
 // check keeps its history when the address changes. An address that has never answered (ICMP blocked at the
 // router) shows as unknown and doesn't alert – its traceroute still records the path.
+//
+// A site or server with a public_name in the overlay also gets a DNS check: the name has to point at one of
+// the addresses NetBird sees its peers connect from. A public_name nothing connects from (a site whose
+// gateways reach NetBird over the LAN) gives the address check itself, pinging the name.
 func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(string) []string) {
 	byIP := map[string][]*model.Node{}
 	for _, n := range md.Nodes {
@@ -182,7 +190,21 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 		ips = append(ips, ip)
 	}
 	sort.Strings(ips)
+	publicName := publicNamer(md)
+	type named struct {
+		label, node string
+		ips         []string
+	}
+	names := map[string]*named{}
+	var order []string
 	used := map[string]bool{}
+	uniq := func(id string) string {
+		for i, base := 2, id; used[id]; i++ {
+			id = base + "-" + strconv.Itoa(i)
+		}
+		used[id] = true
+		return id
+	}
 	for _, ip := range ips {
 		ns := byIP[ip]
 		sort.Slice(ns, func(i, j int) bool { return ns[i].ID < ns[j].ID })
@@ -190,12 +212,96 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 		if g := place(ns[0].ID); len(g) > 0 {
 			name = g[0]
 		}
-		id := "pub:" + slug(name)
-		for i := 2; used[id]; i++ {
-			id = "pub:" + slug(name) + "-" + strconv.Itoa(i)
-		}
-		used[id] = true
-		add(&Check{Spec: checks.Spec{ID: id, Kind: checks.Ping, Target: ip}, Name: name + " public address", Runner: Server,
+		add(&Check{Spec: checks.Spec{ID: uniq("pub:" + slug(name)), Kind: checks.Ping, Target: ip}, Name: name + " public address", Runner: Server,
 			Node: ns[0].ID, Layer: LayerPublic})
+		for _, n := range ns {
+			pn, _, _ := publicName(n.ID)
+			if pn == "" {
+				continue
+			}
+			x := names[pn]
+			if x == nil {
+				x = &named{label: name, node: ns[0].ID}
+				names[pn] = x
+				order = append(order, pn)
+			}
+			if !slices.Contains(x.ips, ip) {
+				x.ips = append(x.ips, ip)
+			}
+		}
+	}
+	// public names nothing connects from: the name is all there is to find the address
+	var owners []string
+	ownerLabel := map[string]string{}
+	for _, c := range md.Containers {
+		if c.PublicName != "" && names[c.PublicName] == nil {
+			owners, ownerLabel[c.ID] = append(owners, c.ID), c.Label
+		}
+	}
+	for _, n := range md.Nodes {
+		if n.PublicName != "" && names[n.PublicName] == nil {
+			owners, ownerLabel[n.ID] = append(owners, n.ID), n.Label
+		}
+	}
+	for _, id := range owners {
+		pn, _, _ := publicName(id)
+		if names[pn] != nil {
+			continue // two boxes naming the same host: one check
+		}
+		names[pn] = &named{}
+		label := ownerLabel[id]
+		add(&Check{Spec: checks.Spec{ID: uniq("pub:" + slug(label)), Kind: checks.Ping, Target: pn}, Name: label + " public address", Runner: Server,
+			Node: id, Layer: LayerPublic})
+	}
+	for _, pn := range order {
+		x := names[pn]
+		sort.Strings(x.ips)
+		add(&Check{Spec: checks.Spec{ID: uniq("dns:" + slug(pn)), Kind: checks.DNS, Target: pn, Expect: x.ips, Interval: dnsInterval},
+			Name: x.label + " DNS name (" + pn + ")", Runner: Server, Node: x.node, Layer: LayerDNS})
+	}
+}
+
+// DNS checks run every 2 minutes and alert only after 30 minutes of pointing elsewhere: dynamic DNS updaters
+// run every few minutes, some much less often, and an address change takes them a while to follow.
+const (
+	dnsInterval  = 120
+	dnsDownAfter = 30 * 60 / dnsInterval
+)
+
+// downAfter is how many failed checks in a row make a check down.
+func downAfter(c *Check, s *Settings) int {
+	if c.Layer == LayerDNS {
+		return max(s.DownAfter, dnsDownAfter)
+	}
+	return s.DownAfter
+}
+
+// publicNamer finds the public_name that applies to a map object: its own, or the nearest box around it.
+func publicNamer(md *model.Model) func(id string) (name, owner, label string) {
+	conts := map[string]*model.Container{}
+	for i := range md.Containers {
+		conts[md.Containers[i].ID] = &md.Containers[i]
+	}
+	nodes := map[string]*model.Node{}
+	for _, n := range md.Nodes {
+		nodes[n.ID] = n
+	}
+	return func(id string) (string, string, string) {
+		for seen := 0; id != "" && seen < 64; seen++ {
+			if n := nodes[id]; n != nil {
+				if n.PublicName != "" {
+					return n.PublicName, n.ID, n.Label
+				}
+				id = n.In
+			} else if c := conts[id]; c != nil {
+				if c.PublicName != "" {
+					return c.PublicName, c.ID, c.Label
+				}
+				id = c.In
+			} else {
+				break
+			}
+		}
+		return "", "", ""
 	}
 }

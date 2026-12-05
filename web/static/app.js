@@ -461,15 +461,19 @@ function flowsHtml(id) {
   const lbl = e => nodes[e]?.label || conts[e]?.label || e;
   return `<div class="k">Flows</div><div class="chips">${fl.map(({ f, via }) => chip('flows', f.name, f.name + (via.length ? ' · via ' + via.slice(0, 3).map(lbl).join(', ') + (via.length > 3 ? ' …' : '') : ''))).join('')}</div>`;
 }
+// the DNS name a site / server is reached by from outside (overlay public_name) – click copies it
+const publicNameHtml = pn => pn ? `<div class="ref muted">reached from outside as <code class="copy" data-copy="${esc(pn)}" title="click to copy">${esc(pn)}</code></div>` : '';
 function nodeHtml(id) {
   const n = nodes[id], c = conts[id];
   let h = '';
   if (c) {
     h += `<h2>${esc(c.label)}</h2><div class="mono muted">${esc(c.kind)} ${esc(c.sub || '')}</div>` + refHtml(c.id);
     if (c.note) h += `<p class="muted">${esc(c.note)}</p>`;
+    h += publicNameHtml(c.public_name);
     h += `<div class="k">Contains peers</div><div class="chips">${peers.filter(p => within(p.id, c.id)).map(p => chip('peers', p.id, p.label)).join('') || none}</div>`;
     h += flowsHtml(c.id);
     h += `<div class="k">Select</div><div class="chips">${chip('physical', c.id, 'highlight ' + c.label)}</div>`;
+    h += monitorHtml(x => x.node === c.id);
     return h;
   }
   if (!n) return '';
@@ -479,6 +483,7 @@ function nodeHtml(id) {
   if (n.status) h += `<div class="warn">${esc(n.status)}</div>`;
   if (n.auto_placed) h += `<div class="rule">Placed automatically: ${esc(n.auto_placed)}. Add it to the overlay to fix its spot.</div>`;
   if (n.note) h += `<p class="muted">${esc(n.note)}</p>`;
+  h += publicNameHtml(n.public_name);
   if (n.dns || n.os) h += `<div class="rule">${esc(n.dns || '')}${n.os ? ' · ' + esc(n.os) : ''}${n.version ? ' · NetBird ' + esc(n.version) : ''}</div>`;
   const where = placeOf(n.in);
   h += `<div class="k">Location</div><div class="chips">${where && !where.startsWith('_') ? nodeChip(where) : '<span class="muted">top level</span>'}</div>`;

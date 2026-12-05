@@ -59,6 +59,9 @@ func apply(x, e *overlay.Box) {
 	if e.Address != "" {
 		x.Address = e.Address
 	}
+	if e.PublicName != "" {
+		x.PublicName = e.PublicName
+	}
 	if e.Dir != "" {
 		x.Dir = e.Dir
 	}

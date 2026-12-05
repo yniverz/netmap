@@ -104,3 +104,17 @@ func TestSetDNSValidates(t *testing.T) {
 		t.Fatalf("%v %v", err, DNSServers())
 	}
 }
+
+func TestDNSCheckComparesWithExpected(t *testing.T) {
+	addr := fakeDNS(t, "site.example.com.")
+	public.Store(resolverAt(addr))
+	t.Cleanup(func() { public.Store(nil) })
+	ctx := context.Background()
+	if r := Run(ctx, Spec{ID: "dns:x", Kind: DNS, Target: "site.example.com", Expect: []string{"198.51.100.1", "192.0.2.7"}}); r.Received != 1 || r.Error != "" {
+		t.Fatalf("pointing at one of the expected addresses = up: %+v", r)
+	}
+	r := Run(ctx, Spec{ID: "dns:x", Kind: DNS, Target: "site.example.com", Expect: []string{"198.51.100.1"}})
+	if r.Received != 0 || r.Error != "site.example.com points to 192.0.2.7, expected 198.51.100.1" {
+		t.Fatalf("pointing elsewhere = failed, saying where: %+v", r)
+	}
+}

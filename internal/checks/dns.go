@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -98,4 +99,33 @@ func dial(ctx context.Context, network, addr string, timeout time.Duration) (net
 		last = err
 	}
 	return nil, last
+}
+
+// dnsCheck looks host up (A and AAAA) and succeeds when one of its addresses is in expect. Public resolvers
+// only when set – the point is what the world sees, a local override must not make it look right.
+func dnsCheck(ctx context.Context, host string, expect []string) (time.Duration, error) {
+	r := public.Load()
+	if r == nil {
+		r = localResolver
+	}
+	start := time.Now()
+	addrs, err := r.LookupNetIP(ctx, "ip", host)
+	took := time.Since(start)
+	if err != nil {
+		return 0, err
+	}
+	got := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		a = a.Unmap()
+		for _, e := range expect {
+			if ea, err := netip.ParseAddr(e); err == nil && ea.Unmap() == a {
+				return took, nil
+			}
+		}
+		got = append(got, a.String())
+	}
+	if len(got) == 0 {
+		return 0, fmt.Errorf("%s has no address", host)
+	}
+	return 0, fmt.Errorf("%s points to %s, expected %s", host, strings.Join(got, ", "), strings.Join(expect, " or "))
 }

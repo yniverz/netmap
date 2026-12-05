@@ -42,6 +42,7 @@ checks: [ … ]              # extra measurements (see Monitoring)
 | `chips` | `true`: add a small box for every port that reverse-proxy services or port policies reach on this box (e.g. one per container on a Docker host), named after the service (`wiki :3000`). Explicit `endpoints` win. |
 | `hidden` | `true`: leave the box out (mostly used in `extend`). |
 | `monitor` | `false`: no checks for this box (e.g. a peer that blocks inbound traffic by design). |
+| `public_name` | The DNS name this site or server is reached by from outside (e.g. a dynamic DNS name). Shown on the box; netmap checks every 2 minutes that it points at an address NetBird sees the peers inside connect from (alert after 30 minutes pointing elsewhere). For a site whose peers reach NetBird over the LAN (no public address known) the name itself becomes the site's public-address check. |
 | `w`, `h` | Minimum size in pixels. |
 | `grow` | `false` stops the box from taking spare width in a row. |
 | `gap` | Space between the children in pixels (default 10) – e.g. room between rows for underlay lines. |
@@ -166,7 +167,7 @@ The arrangement is fixed: external boxes in the top row, then the sites in file 
 ```yaml
 title: my network
 sites:                                            # name: { netbird_network: <NetBird network> } – order = order on the map
-  Home:   { netbird_network: home-net }
+  Home:   { netbird_network: home-net, public_name: home.dyn.example.com }  # public_name: optional, see the box fields
   Office: { netbird_network: office-net }
 
 hosts_outside_netbird:                            # things neither NetBird nor Proxmox knows, by id
@@ -178,6 +179,7 @@ hosts_outside_netbird:                            # things neither NetBird nor P
 add_to_known_boxes:                               # additions to boxes netmap already knows (Proxmox guests, NetBird peers), by name
   vps:                                            # a peer outside every NetBird network: its own top-row box
     in_box: Cloud
+    public_name: vps.example.com                  # optional: the name it is reached by from outside (DNS check)
     services_inside: [traefik, frps]              # services running inside it, addressed as vps/traefik
   apps:                                           # a Proxmox guest
     services_inside: ["web :8080"]                # "name :port" in a box with a known address = that host:port

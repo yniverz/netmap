@@ -345,7 +345,7 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		if a.Fails == 1 {
 			a.failSince = r.Time
 		}
-		if !a.Down && a.Fails >= s.DownAfter {
+		if !a.Down && a.Fails >= downAfter(c, s) {
 			a.Down, a.DownSince = true, a.failSince
 			if a.DownSince.IsZero() {
 				a.DownSince = r.Time
@@ -387,6 +387,9 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 			ev(r.Time, EvLatencyOK, false, fmt.Sprintf("%s: latency alerts switched off for this check", c.Name))
 		}
 		a.LatHigh, a.latCount, base = false, 0, -1
+	}
+	if c.Kind == checks.DNS {
+		base = -1 // a lookup's duration is no latency signal
 	}
 	if base <= 0 {
 		a.LatHigh, a.latCount = false, 0 // no normal level (yet): nothing to compare against

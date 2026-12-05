@@ -29,17 +29,21 @@ const (
 	// Backend requests a reverse-proxy service's target directly, the way the proxy would (Host header of the
 	// public domain, certificate not verified – backends often use self-signed ones). Up = any answer below 500.
 	Backend = "backend"
+	// DNS looks a name up (through the public resolvers when set, see SetDNS) and is up when one of its
+	// addresses is in Expect – e.g. a dynamic DNS name that should point at a site's current public address.
+	DNS = "dns"
 )
 
 // Spec says what to measure.
 type Spec struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Target   string `json:"target"`         // host or IP (ping, tcp), URL (http)
-	Port     int    `json:"port,omitempty"` // tcp
-	Host     string `json:"host,omitempty"` // backend: Host header to send
-	Count    int    `json:"count,omitempty"`
-	Interval int    `json:"interval"` // seconds
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
+	Target   string   `json:"target"`         // host or IP (ping, tcp), URL (http)
+	Port     int      `json:"port,omitempty"` // tcp
+	Host     string   `json:"host,omitempty"` // backend: Host header to send
+	Count    int      `json:"count,omitempty"`
+	Interval int      `json:"interval"`         // seconds
+	Expect   []string `json:"expect,omitempty"` // dns: the addresses the name should point at
 }
 
 // Result is one measurement. Times are milliseconds.
@@ -89,6 +93,13 @@ func Run(ctx context.Context, s Spec) Result {
 		r.Sent = 1
 		var d time.Duration
 		d, r.Status, err = backendCheck(ctx, s.Target, s.Host)
+		if err == nil {
+			rtts = []time.Duration{d}
+		}
+	case DNS:
+		r.Sent = 1
+		var d time.Duration
+		d, err = dnsCheck(ctx, s.Target, s.Expect)
 		if err == nil {
 			rtts = []time.Duration{d}
 		}
