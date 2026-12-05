@@ -422,6 +422,16 @@ const chip = (tab, id, text) => `<span class="chip" data-go="${tab}|${esc(id)}">
 const nodeChip = id => `<span class="chip" data-node="${esc(id)}">${esc(label(id))}</span>`;
 const groupChip = g => chip('groups', g);
 const none = '<span class="muted">none</span>';
+// flows that touch a box or anything inside it; "via" names the inner boxes they touch
+function flowsHtml(id) {
+  const fl = D.flows.map(f => {
+    const ends = new Set(f.segs.flatMap(s => [s[0], s[1]]).filter(e => e === id || within(e, id)));
+    return ends.size ? { f, via: [...ends].filter(e => e !== id) } : null;
+  }).filter(Boolean);
+  if (!fl.length) return '';
+  const lbl = e => nodes[e]?.label || conts[e]?.label || e;
+  return `<div class="k">Flows</div><div class="chips">${fl.map(({ f, via }) => chip('flows', f.name, f.name + (via.length ? ' · via ' + via.slice(0, 3).map(lbl).join(', ') + (via.length > 3 ? ' …' : '') : ''))).join('')}</div>`;
+}
 function nodeHtml(id) {
   const n = nodes[id], c = conts[id];
   let h = '';
@@ -429,6 +439,7 @@ function nodeHtml(id) {
     h += `<h2>${esc(c.label)}</h2><div class="mono muted">${esc(c.kind)} ${esc(c.sub || '')}</div>`;
     if (c.note) h += `<p class="muted">${esc(c.note)}</p>`;
     h += `<div class="k">Contains peers</div><div class="chips">${peers.filter(p => within(p.id, c.id)).map(p => chip('peers', p.id, p.label)).join('') || none}</div>`;
+    h += flowsHtml(c.id);
     h += `<div class="k">Select</div><div class="chips">${chip('physical', c.id, 'highlight ' + c.label)}</div>`;
     return h;
   }
@@ -465,9 +476,8 @@ function nodeHtml(id) {
   if (sv.length) h += `<div class="k">Services</div><div class="chips">${sv.map(s => chip('services', s.id, s.domain)).join('')}</div>`;
   const zr = D.zones.flatMap(z => z.records.filter(r => r.node === n.id).map(r => [z, r]));
   if (zr.length) h += `<div class="k">DNS records</div>` + zr.map(([z, r]) => `<div class="rule"><b>${esc(r.name)}</b> <span class="mono">${esc(r.type)} ${esc(r.content)}</span> · ${chip('zones', z.id, z.name)}</div>`).join('');
+  h += flowsHtml(n.id);
   h += monitorHtml(c => c.node === n.id);
-  const fl = D.flows.filter(f => f.segs.some(s => s[0] === n.id || s[1] === n.id));
-  if (fl.length) h += `<div class="k">Flows</div><div class="chips">${fl.map(f => chip('flows', f.name)).join('')}</div>`;
   return h;
 }
 function itemHtml(tab, id) {
