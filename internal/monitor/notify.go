@@ -174,7 +174,7 @@ func (m *Monitor) formatEvents(es []Event) string {
 		if e.By != Server && e.By != "netbird" {
 			by = " <i>(from " + html.EscapeString(e.By) + ")</i>"
 		}
-		fmt.Fprintf(&b, "%s %s%s\n", icons[e.Kind], html.EscapeString(e.Message), by)
+		fmt.Fprintf(&b, "%s %s%s%s\n", icons[e.Kind], html.EscapeString(e.Message), by, html.EscapeString(othersText(e)))
 		lines++
 	}
 	if lines >= 15 {

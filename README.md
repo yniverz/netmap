@@ -76,6 +76,7 @@ target).
 | `NETMAP_MONITOR` | `on` | `off` disables the checks |
 | `NETMAP_LOCAL_NETS` | – | CIDRs netmap reaches itself (LANs, and the mesh range if it is a NetBird peer), e.g. `10.10.0.0/16,100.64.0.0/16` |
 | `NETMAP_PROBES` / `_FILE` | – | probes allowed to report: `name=token;name2=token2` (tokens ≥ 24 characters) |
+| `NETMAP_PROBES_MIRROR` | – | probes (by name, comma-separated) that also repeat netmap's public and mesh checks – a second vantage point, see below |
 | `NETMAP_TELEGRAM_TOKEN` / `_FILE` | – | Telegram bot token for alerts (like Uptime Kuma's Telegram notification) |
 | `NETMAP_TELEGRAM_CHAT` | – | chat ID the bot writes to |
 | `NETMAP_PUBLIC_URL` | – | netmap's address, for links in alert messages (each line opens its check with the incident shaded; group incidents open in the incidents tab) |
@@ -247,7 +248,23 @@ NETMAP_SERVER=https://netmap.example.com NETMAP_PROBE_TOKEN_FILE=/etc/netmap/pro
 
 Allow `/api/probe/` past your SSO proxy (it is authenticated by the probe token, not by the proxy key).
 Pinging needs no root: in a container add `sysctls: {net.ipv4.ping_group_range: "0 2147483647"}`
-(with host networking set the same sysctl on the host), or give the process `CAP_NET_RAW`.
+(with host networking set the same sysctl on the host), or give the process `CAP_NET_RAW`. Ping and traceroute
+need Linux. To ping NetBird peers the probe host must itself be a NetBird peer in kernel mode (a netstack /
+userspace client can't send ICMP) with a policy that allows ICMP to the peers.
+
+**Mirror probes – a second vantage point.** A probe named in `NETMAP_PROBES_MIRROR` also repeats what makes sense
+from somewhere else: public addresses, domains (front door and end to end), DNS names (`public_name`), extra checks
+with public targets and the mesh pings to NetBird peers, with their traceroutes. LAN hosts and service backends are
+left out – from outside they'd only be reached through a routing peer, which needs broad access and measures the
+gateway rather than the host. Each copy runs half an interval after netmap's own run (routers often answer only
+about one ping per second to their own address, so two bursts at once would look like loss) and keeps its own
+history, alerts and incidents. In the monitoring view **Seen from** switches overview and checks list between netmap
+and each mirror; a check's detail shows how every checker sees it and switches with one click – the quickest way to
+tell whether a problem is the target or the path from netmap. The map keeps showing netmap's view (a probe's state
+is noted next to each check). Alerts say what the others see ("… is down – also seen from fra" / "fra still reaches
+it"); a second message that would only repeat that is not sent. A probe that stops reporting for 10 minutes is an
+incident of its own ("probe fra stopped reporting"). If netmap's own site loses its internet connection, a probe
+can't report either – watch `/healthz/monitor` from outside for that.
 
 ## Using the map
 

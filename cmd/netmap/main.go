@@ -185,6 +185,16 @@ func run(log *slog.Logger) error {
 			}
 			probes[strings.TrimSpace(name)] = strings.TrimSpace(tok)
 		}
+		var mirror []string // probes that also repeat the public / mesh checks (a second vantage point)
+		for _, p := range strings.Split(env("NETMAP_PROBES_MIRROR", ""), ",") {
+			if p = strings.TrimSpace(p); p == "" {
+				continue
+			}
+			if _, ok := probes[p]; !ok {
+				return fmt.Errorf("NETMAP_PROBES_MIRROR: %q is not in NETMAP_PROBES", p)
+			}
+			mirror = append(mirror, p)
+		}
 		var notifier monitor.Notifier
 		tgToken, err := secret("NETMAP_TELEGRAM_TOKEN")
 		if err != nil {
@@ -210,9 +220,9 @@ func run(log *slog.Logger) error {
 				return fmt.Errorf("NETMAP_TZ: %w", err)
 			}
 		}
-		mon = monitor.New(monitor.Config{DataDir: data, LocalNets: nets, Probes: probes, Log: log, Notifier: notifier,
+		mon = monitor.New(monitor.Config{DataDir: data, LocalNets: nets, Probes: probes, Mirror: mirror, Log: log, Notifier: notifier,
 			PublicURL: env("NETMAP_PUBLIC_URL", ""), Location: loc})
-		log.Info("monitoring on", "local_nets", env("NETMAP_LOCAL_NETS", "-"), "probes", len(probes))
+		log.Info("monitoring on", "local_nets", env("NETMAP_LOCAL_NETS", "-"), "probes", len(probes), "mirror", strings.Join(mirror, ","))
 	}
 	webFS, err := fs.Sub(web.Files, "static")
 	if err != nil {

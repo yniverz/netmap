@@ -150,8 +150,8 @@ func (m *Monitor) anomalyTick(now time.Time) {
 	var ins []anomInput
 	for kk, s := range m.series {
 		c := m.checks[kk.check]
-		if !anomalyEligible(c) {
-			continue
+		if !anomalyEligible(c) || (c.Runner == Server && kk.runner != Server) {
+			continue // a mirror probe's copy: its down/latency/loss alerts are enough, no second "checks at once"
 		}
 		if c.peer && !c.online {
 			continue

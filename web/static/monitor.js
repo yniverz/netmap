@@ -16,7 +16,7 @@ const PALETTE = ['#378ADD', '#D85A30', '#639922', '#7F77DD', '#BA7517', '#D4537E
 let OV = null, SET = null, DNSINFO = '';
 function loadOpen() { try { return JSON.parse(localStorage.getItem('netmap.monitor.open') || '{}') || {}; } catch (e) { return {}; } }
 function saveOpen() { try { localStorage.setItem('netmap.monitor.open', JSON.stringify(st.open)); } catch (e) { } }
-const st = { open: loadOpen(), tab: 'overview', sel: null, range: '1d', compare: new Set(), q: '', group: '', sort: 'state', states: new Set(), evKind: '', evProblem: false };
+const st = { runner: (() => { try { return localStorage.getItem('netmap.monitor.runner') || 'server'; } catch (e) { return 'server'; } })(), open: loadOpen(), tab: 'overview', sel: null, range: '1d', compare: new Set(), q: '', group: '', sort: 'state', states: new Set(), evKind: '', evProblem: false };
 const keyOf = c => c.id + '|' + c.by;
 const groupOf = id => id.split(':')[0];
 // reverse-proxy service checks come in three layers (see the README)
@@ -29,6 +29,25 @@ const LAYER_TEXT = {
   service: 'The domain end to end through the proxy: certificate and "this service works in the proxy". Every 2 minutes (every minute while it fails); its alerts wait while the front door or the backend is down.',
 };
 const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
+// ---------- checkers: netmap itself and mirror probes (a second vantage point) ----------
+const runnerName = r => r === 'server' || r === 'netbird' ? 'netmap' : r;
+function runners() {
+  const s = new Set(['server']);
+  (OV?.checks || []).forEach(c => { if (c.mirror) s.add(c.by); });
+  return [...s];
+}
+// netmap's view also lists checks only probes can reach; a mirror's view is exactly its own results
+const inView = c => st.runner === 'server' ? !c.mirror : c.by === st.runner;
+function setRunner(r) { st.runner = r; try { localStorage.setItem('netmap.monitor.runner', r); } catch (e) { } }
+function runnerBar() {
+  const rs = runners();
+  if (rs.length < 2) return '';
+  return `<div class="runbar"><span class="muted">Seen from</span>${rs.map(r => {
+    const seen = r === 'server' ? null : OV.probes?.[r], silent = seen && Date.now() - Date.parse(seen) > 600e3;
+    const down = (OV.checks || []).filter(c => (r === 'server' ? !c.mirror : c.by === r) && c.state === 'down').length;
+    return `<button data-runner="${esc(r)}" class="${r === st.runner ? 'on' : ''}" title="${r === 'server' ? 'netmap itself' : 'probe ' + esc(r) + (seen ? ', last results ' + ago(seen) + ' ago' : '')}">${esc(runnerName(r))}${down ? ` <span class="dot down"></span>${down}` : ''}${silent ? ' <span class="bad">silent</span>' : ''}</button>`;
+  }).join('')}</div>`;
+}
 // phones: charts are drawn at the width they're shown at (desktop keeps 760, scaled by the browser)
 const PHONE = matchMedia('(max-width: 760px)');
 const cw = el => PHONE.matches ? Math.max(300, Math.round((typeof el === 'string' ? $(el) : el)?.clientWidth || 340)) : 760;
@@ -92,7 +111,7 @@ async function load() {
   try {
     OV = await api('monitor/overview');
     DNSINFO = (OV.dns || []).join(', ');
-    $('#status').textContent = `${OV.checks.length} checks · updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    $('#status').textContent = `${OV.checks.filter(c => !c.mirror).length} checks · updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     $('#status').classList.remove('bad');
   } catch (e) { $('#status').textContent = 'monitoring unavailable: ' + e.message; $('#status').classList.add('bad'); return; }
   render(true);
@@ -110,21 +129,24 @@ function renderOverview() {
   // "Now" = every open incident (folded like the Incidents tab) + check problems without one yet (a first failed check)
   const now = (OV.incidents?.current || []).filter(i => i.kind !== 'offline');
   const covered = new Set(now.flatMap(i => i.kind === 'group' ? (i.members || []).map(memberKey) : [incKey(i)]));
-  const c = OV.counts || {}, problems = OV.checks.filter(x => x.state !== 'offline' && ((x.alerts || []).length || x.state === 'down') && !covered.has(keyOf(x)));
+  if (!runners().includes(st.runner)) setRunner('server');
+  const view = OV.checks.filter(inView), c = {};
+  view.forEach(x => c[x.state] = (c[x.state] || 0) + 1);
+  const problems = view.filter(x => x.state !== 'offline' && ((x.alerts || []).length || x.state === 'down') && !covered.has(keyOf(x)));
   const openCount = clusters(now).length + problems.length;
   const n = OV.notify || {};
-  let h = '<div class="tiles">' + ['down', 'degraded', 'up', 'offline', 'unknown'].map(s =>
+  let h = runnerBar() + '<div class="tiles">' + ['down', 'degraded', 'up', 'offline', 'unknown'].map(s =>
     `<div class="tile ${s}" data-state="${s}"><div class="v">${c[s] || 0}</div><div class="l">${s}</div></div>`).join('') +
     `<div class="tile" data-goto="incidents"><div class="v">${openCount}</div><div class="l">open problems</div></div>` +
     `<div class="tile"><div class="v ${n.last_error ? 'bad' : n.via ? 'ok' : 'muted'}" style="font-size:15px;padding:6px 0">${n.via ? esc(n.via) : 'no alerts'}</div><div class="l">${n.last_error ? 'last send failed' : n.last_ok ? 'last sent ' + ago(n.last_ok) + ' ago' : n.via ? 'nothing sent yet' : 'set NETMAP_TELEGRAM_*'}</div></div></div>`;
   h += '<h3>Now <a class="more" href="#incidents">all incidents →</a></h3>';
   if (now.length) h += '<div class="card">' + clusters(now).map(cl => clusterRow(cl, true)).join('') + '</div>';
   h += problems.length ? `<div class="card"><table class="t"><tr><th>check</th><th>state</th><th>alerts</th><th>since</th><th>now</th></tr>` + problems.map(x =>
-    `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(x.by)}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}<div class="muted" style="font-size:12px">${esc(x.reason || '')}</div></td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
+    `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(runnerName(x.by))}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}<div class="muted" style="font-size:12px">${esc(x.reason || '')}</div></td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
     : now.length ? '' : '<div class="card muted">Nothing wrong right now.</div>';
   const resolved = clusters((OV.incidents?.past || []).filter(i => i.kind !== 'offline')).slice(0, 6);
   h += '<h3>Recently resolved <a class="more" href="#incidents">all incidents →</a></h3><div class="card">' + (resolved.length ? resolved.map(c => clusterRow(c, false)).join('') : '<span class="muted">Nothing resolved yet.</span>') + '</div>';
-  const slow = OV.checks.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
+  const slow = view.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
   h += '<h3>Highest latency now</h3><div class="card"><table class="t">' + slow.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td>${esc(x.name)}</td><td class="mono">${fmtMs(x.last.med)}</td><td>${x.baseline ? '<span class="muted">normal ' + fmtMs(x.baseline) + '</span>' : ''}</td><td>${sparkSVG(x.spark, 120, 22)}</td></tr>`).join('') + '</table></div>';
   if ((OV.unchecked || []).length) h += `<h3>Not checked directly <span class="cnt">${OV.unchecked.length}</span></h3><div class="card"><div class="muted" style="margin-bottom:6px">Service backends netmap may not reach from where it runs – covered only by their end-to-end check.</div><table class="t">` +
@@ -171,8 +193,10 @@ function evRow(e) {
 
 // ---------- checks list ----------
 function renderChecks() {
+  if (!runners().includes(st.runner)) setRunner('server');
+  $('#crunners').innerHTML = runnerBar();
   const counts = {};
-  OV.checks.forEach(c => counts[c.state] = (counts[c.state] || 0) + 1);
+  OV.checks.filter(inView).forEach(c => counts[c.state] = (counts[c.state] || 0) + 1);
   const filtered = st.states.size || st.q || st.group;
   $('#cstates').innerHTML = ['down', 'degraded', 'up', 'offline', 'unknown'].filter(s => counts[s] || st.states.has(s)).map(s =>
     `<button data-s="${s}" class="${st.states.has(s) ? 'on' : ''}"><span class="dot ${s}"></span> ${s} ${counts[s] || 0}</button>`).join('') +
@@ -180,7 +204,7 @@ function renderChecks() {
     (st.compare.size ? `<button data-clear-compare="1">clear compare (${st.compare.size})</button>` : '') +
     `<span class="fold"><button data-fold="open" title="open all folders">expand</button><button data-fold="close" title="close all folders">collapse</button></span>`;
   const q = st.q.toLowerCase();
-  let rows = OV.checks.filter(c => (!q || (c.name + ' ' + c.target).toLowerCase().includes(q)) && (!st.group || groupOf(c.id) === st.group) && (!st.states.size || st.states.has(c.state)));
+  let rows = OV.checks.filter(c => inView(c) && (!q || (c.name + ' ' + c.target).toLowerCase().includes(q)) && (!st.group || groupOf(c.id) === st.group) && (!st.states.size || st.states.has(c.state)));
   const rank = { down: 4, degraded: 3, up: 2, offline: 1, unknown: 0 };
   // latency sorts: checks without an answer have no latency and always go last
   const lat = c => c.last?.received ? c.last.med : null, loss = c => c.last ? c.last.loss : 0;
@@ -270,6 +294,7 @@ async function renderDetail(refresh) {
   const c = st.sel && findCheck(st.sel);
   if (st.folder) return renderFolder(box, refresh);
   if (!c) return renderGallery(box);
+  if (runners().length > 1) { const r = c.mirror ? c.by : 'server'; if (r !== st.runner) { setRunner(r); renderChecks(); } }
   if (refresh && box.dataset.shown === st.sel && box.dataset.shownRange === st.range) { updateDetailHead(c); return drawCheck(c, box, true); }
   box.dataset.shown = st.sel; box.dataset.shownRange = st.range;
   const cs = SET?.checks?.[c.id] || {};
@@ -366,6 +391,12 @@ async function renderGallery(box) {
     series(ck, range).then(d => { const el = $('#gc-' + n); if (el) el.innerHTML = latencySVG(d, cw(el), 120, { range, marks: [incMark(i, true)] }); });
   });
 }
+// the same check as every runner sees it – the quickest way to tell where a problem is
+function seenFrom(c) {
+  const same = (OV?.checks || []).filter(x => x.id === c.id).sort((a, b) => (a.by !== 'server') - (b.by !== 'server') || a.by.localeCompare(b.by));
+  if (same.length < 2) return '';
+  return `<div class="runbar small"><span class="muted">Seen from</span>${same.map(x => `<button data-k="${esc(keyOf(x))}" class="${x.by === c.by ? 'on' : ''}" title="${esc(x.reason || x.state)}"><span class="dot ${x.state}"></span> ${esc(runnerName(x.by))}${x.last?.received ? ` <span class="muted">${fmtMs(x.last.med)}</span>` : ''}</button>`).join('')}</div>`;
+}
 // public address ↔ DNS name: each check names the other (overlay public_name)
 function publicNameLine(c) {
   const all = OV?.checks || [];
@@ -386,6 +417,7 @@ function updateDetailHead(c) {
   const l = c.last || {};
   el.innerHTML = `<h2><span class="dot ${c.state}"></span> ${esc(c.name)}<button class="xbtn" data-deselect="1" title="close (or click the check in the list again)">×</button></h2>
     <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''}${c.host ? ' (Host: ' + esc(c.host) + ')' : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./#node=${encodeURIComponent(c.node)}">on the map</a>` : ''}</div>
+    ${seenFrom(c)}
     ${publicNameLine(c)}
     ${LAYER_TEXT[c.layer] ? `<div class="muted" style="font-size:12px;margin-top:2px">${LAYER_TEXT[c.layer]}</div>` : ''}
     <div class="badges"><span class="badge ${c.state}">${esc(c.state)}</span>${(c.alerts || []).filter(a => a !== c.state).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join('')}${c.muted_until ? `<span class="badge">muted until ${when(c.muted_until)}</span>` : ''}${c.since ? `<span class="badge down">down for ${ago(c.since)}</span>` : ''}</div>
@@ -644,6 +676,14 @@ document.addEventListener('click', async e => {
       st.mark = { t0: Date.parse(k.dataset.start), t1: k.dataset.end ? Date.parse(k.dataset.end) : Date.now(), open: !k.dataset.end };
     } else if (k.dataset.k !== st.sel) st.mark = null;
     openCheck(k.dataset.k); return;
+  }
+  const rb = e.target.closest('[data-runner]');
+  if (rb) {
+    setRunner(rb.dataset.runner);
+    const cur = st.sel && findCheck(st.sel);
+    const twin = cur && (OV.checks || []).find(x => x.id === cur.id && inView(x));
+    if (twin && keyOf(twin) !== st.sel) { openCheck(keyOf(twin)); return; }
+    render(); return;
   }
   const gs = e.target.closest('[data-gsel]');
   if (gs) { st.folder === gs.dataset.gsel ? deselect() : openFolder(gs.dataset.gsel); return; } // the summary selects the folder

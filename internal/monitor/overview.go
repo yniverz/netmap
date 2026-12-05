@@ -36,7 +36,9 @@ func (m *Monitor) Overview() Overview {
 	ov := Overview{Checks: []CheckOverview{}, Counts: map[string]int{}, Events: m.Events("", 20, 0), Incidents: m.Incidents("", 15, time.Time{}), DNS: checks.DNSServers(), Notify: m.NotifyStatus(), Probes: st.Probes, Unchecked: st.Unchecked}
 	now := time.Now()
 	for _, cs := range st.Checks {
-		ov.Counts[cs.State]++
+		if !cs.Mirror { // the tiles count netmap's own view; mirrors are switched to in the UI
+			ov.Counts[cs.State]++
+		}
 		row := CheckOverview{CheckStatus: cs}
 		k := key{cs.ID, cs.By}
 		m.mu.Lock()

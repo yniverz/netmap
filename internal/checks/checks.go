@@ -44,6 +44,9 @@ type Spec struct {
 	Count    int      `json:"count,omitempty"`
 	Interval int      `json:"interval"`         // seconds
 	Expect   []string `json:"expect,omitempty"` // dns: the addresses the name should point at
+	// Slot (probes only): run when unix time % Interval == Slot-1 – a mirror probe runs half an interval
+	// after the server, so two ping bursts never hit a target at once. 0 = any time.
+	Slot int `json:"slot,omitempty"`
 }
 
 // Result is one measurement. Times are milliseconds.

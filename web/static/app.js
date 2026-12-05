@@ -756,12 +756,14 @@ let graphRange = '1d';
 const graphCache = {};
 const C = window.NetmapCharts;
 function monitorHtml(filter) {
-  const cs = (MON?.checks || []).filter(filter);
+  // netmap's own view; what a mirror probe sees of the same check is noted next to it
+  const cs = (MON?.checks || []).filter(c => !c.mirror).filter(filter);
   if (!cs.length) return '';
   let h = `<div class="k">Monitoring</div><div class="chips">${C.RANGES.map(r => `<span class="chip${r === graphRange ? ' on' : ''}" data-range="${r}">${r}</span>`).join('')}</div>`;
   h += `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:8px"></i>spread</span><span>median by loss ${C.LOSS_STEPS.slice(0, 4).map(([, c]) => `<i style="background:${c};width:8px;margin:0 1px"></i>`).join('')}…</span><span><i class="gmark k-warn" style="height:8px"></i>incidents</span></div>`;
   cs.forEach(c => {
-    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b> · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))} <a class="mlink" href="monitor#checks/${encodeURIComponent(c.id + '|' + c.by)}">open in monitoring →</a>${c.state !== 'up' && c.reason ? `<div class="muted" style="font-size:12px">${esc(c.reason)}</div>` : ''}</div>`;
+    const twins = (MON?.checks || []).filter(x => x.mirror && x.id === c.id).map(x => ` <span class="muted" style="font-size:11px">· ${esc(x.by)}: <span class="lv ${STATE_CLASS[x.state]}">${esc(x.state)}</span></span>`).join('');
+    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b>${twins} · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))} <a class="mlink" href="monitor#checks/${encodeURIComponent(c.id + '|' + c.by)}">open in monitoring →</a>${c.state !== 'up' && c.reason ? `<div class="muted" style="font-size:12px">${esc(c.reason)}</div>` : ''}</div>`;
     if (c.last?.cert_expiry) h += `<div class="rule">certificate valid until ${esc(c.last.cert_expiry.slice(0, 10))}</div>`;
     if (c.link) h += `<div class="rule" style="font-size:12px">${c.link.status !== 'Connected' ? `NetBird: ${esc(c.link.status)} – no tunnel from netmap right now`
       : `NetBird: ${c.link.type === 'Relayed' ? 'relayed via ' + esc(c.link.relay) : 'direct (P2P)'} to <span class="mono">${esc(c.link.remote || '?')}</span> – internet path in monitoring`}</div>`;

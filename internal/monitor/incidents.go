@@ -3,6 +3,7 @@ package monitor
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -155,6 +156,9 @@ func (m *Monitor) stillActive(check, by, kind string) bool {
 			return true
 		}
 		return false
+	}
+	if p, ok := strings.CutPrefix(check, probeCheck); ok && kind == EvDown {
+		return m.probeLost[p] // a probe that stopped reporting
 	}
 	c := m.checks[check]
 	if c == nil {

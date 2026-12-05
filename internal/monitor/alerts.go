@@ -24,6 +24,9 @@ type Event struct {
 	Message  string        `json:"message"`
 	Notified bool          `json:"notified,omitempty"`
 	Members  []GroupMember `json:"members,omitempty"` // group incidents: the checks involved
+	// Others: down/up of a check several runners measure – how the others saw it at that moment
+	// (runner -> failing | ok | unknown), for the message and to skip a second message that is no news
+	Others map[string]string `json:"others,omitempty"`
 }
 
 // alertState is what the engine remembers per check and runner.
@@ -153,6 +156,9 @@ func (m *Monitor) shouldNotify(e Event) bool {
 	s := m.settings
 	if (e.Kind == EvShift || e.Kind == EvJitter) && m.inOpenGroup(e.Check, e.By) {
 		return false // part of an open "checks at once" incident, which was sent already
+	}
+	if m.reportedByOther(e, time.Now()) {
+		return false // another runner's message already said this one sees the same
 	}
 	if e.Problem && m.lowerLayerFailing(e.Check, e.By) {
 		return false // the service's front door or backend is down: that one was reported
@@ -365,7 +371,11 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		if at.IsZero() {
 			at = r.Time
 		}
-		m.appendEvent(Event{Time: at.UTC(), Check: c.ID, By: r.Runner, Name: c.Name, Kind: kind, Problem: problem, Message: msg})
+		e := Event{Time: at.UTC(), Check: c.ID, By: r.Runner, Name: c.Name, Kind: kind, Problem: problem, Message: msg}
+		if kind == EvDown || kind == EvUp {
+			e.Others = m.otherRunners(c, r.Runner, time.Now())
+		}
+		m.appendEvent(e)
 		m.stateDirty = true
 	}
 	if r.Received == 0 {

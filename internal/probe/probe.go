@@ -78,7 +78,11 @@ func (p *Probe) refresh(ctx context.Context) error {
 			c.Interval = 60
 		}
 		fresh[c.ID] = c
-		if _, ok := p.next[c.ID]; !ok {
+		next, ok := p.next[c.ID]
+		switch {
+		case c.Slot > 0 && (!ok || !onSlot(next, c)):
+			p.next[c.ID] = slotAfter(time.Now(), c) // the server's slot (it follows the server's own schedule)
+		case !ok:
 			p.next[c.ID] = time.Now().Add(time.Duration(rand.IntN(c.Interval)) * time.Second)
 		}
 	}
@@ -152,7 +156,11 @@ func (p *Probe) Run(ctx context.Context) {
 		for id, c := range p.tasks {
 			if !p.running[id] && !now.Before(p.next[id]) {
 				p.running[id] = true
-				p.next[id] = now.Add(time.Duration(c.Interval) * time.Second)
+				if c.Slot > 0 {
+					p.next[id] = slotAfter(now, c)
+				} else {
+					p.next[id] = now.Add(time.Duration(c.Interval) * time.Second)
+				}
 				due = append(due, c)
 			}
 		}
@@ -189,4 +197,22 @@ func (p *Probe) Run(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// slotAfter is the first time after t on the check's slot (unix time % interval == slot-1).
+func slotAfter(t time.Time, c checks.Spec) time.Time {
+	iv := int64(c.Interval)
+	u := t.Unix()
+	at := u - u%iv + int64(c.Slot-1)%iv
+	for at <= u {
+		at += iv
+	}
+	return time.Unix(at, 0)
+}
+
+// onSlot: a planned run is within 3 s of the slot (the server's schedule moves a little now and then).
+func onSlot(next time.Time, c checks.Spec) bool {
+	iv := int64(c.Interval)
+	d := ((next.Unix()-int64(c.Slot-1))%iv + iv) % iv
+	return d <= 3 || d >= iv-3
 }

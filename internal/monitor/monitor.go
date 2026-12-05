@@ -54,7 +54,7 @@ type Check struct {
 	Layer string `json:"layer,omitempty"`
 	// PublicName: on a public-address check, the site's / server's DNS name (overlay public_name)
 	PublicName string `json:"public_name,omitempty"`
-	front string // service layer: the front-door check of its cluster
+	front      string // service layer: the front-door check of its cluster
 	// Group is where the target sits, derived from the map: [site, host] for map boxes, ["Web services",
 	// parent domain] for reverse-proxy services, ["Internet"] for extra checks without a box.
 	Group  []string `json:"group,omitempty"`
@@ -67,6 +67,7 @@ type Config struct {
 	DataDir   string
 	LocalNets []netip.Prefix    // reachable directly from the server
 	Probes    map[string]string // probe name -> token
+	Mirror    []string          // probes that also repeat the server's public / mesh checks (see mirror.go)
 	Log       *slog.Logger
 	Notifier  Notifier       // optional (Telegram)
 	PublicURL string         // for links in notifications
@@ -109,6 +110,7 @@ type Monitor struct {
 	linksAt            time.Time
 	linksErr           string
 	started            time.Time
+	probeLost          map[string]bool // probes reported as silent
 }
 
 func New(cfg Config) *Monitor {
@@ -294,6 +296,7 @@ func (m *Monitor) Run(ctx context.Context) {
 		}
 		now := time.Now()
 		m.mu.Lock()
+		m.watchProbes(now)
 		var due []*Check
 		for id, c := range m.checks {
 			if c.Runner == Server && !m.running[id] && !now.Before(m.nextRun[id]) {
@@ -383,9 +386,16 @@ func (m *Monitor) ProbeTasks(probe string) []checks.Spec {
 	defer m.mu.Unlock()
 	m.probes[probe] = time.Now()
 	var out []checks.Spec
+	now := time.Now()
+	mirror := m.isMirror(probe)
 	for _, c := range m.checks {
-		if c.Runner == Probe {
+		switch {
+		case c.Runner == Probe:
 			out = append(out, c.Spec)
+		case mirror && mirrorable(c):
+			s := c.Spec
+			s.Slot = m.slotFor(c, now)
+			out = append(out, s)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -399,7 +409,7 @@ func (m *Monitor) ProbeRoutes(probe string, rs []checks.Route) int {
 		m.mu.RLock()
 		c := m.checks[r.Check]
 		m.mu.RUnlock()
-		if c == nil || !c.Trace || c.Runner != Probe {
+		if c == nil || !c.Trace || !m.acceptsFrom(c, probe) {
 			continue
 		}
 		r.Runner = probe
@@ -420,7 +430,7 @@ func (m *Monitor) ProbeResults(probe string, rs []checks.Result) int {
 	valid := make([]checks.Result, 0, len(rs))
 	for _, r := range rs {
 		c := m.checks[r.Check]
-		if c == nil || c.Runner != Probe {
+		if !m.acceptsFrom(c, probe) || c.Trace {
 			continue
 		}
 		if r.Time.After(now) || r.Time.Before(now.Add(-time.Hour)) {
@@ -442,7 +452,8 @@ func (m *Monitor) ProbeResults(probe string, rs []checks.Result) int {
 // CheckStatus is what the UI shows per check and runner.
 type CheckStatus struct {
 	Check
-	By         string         `json:"by"` // "server" or the probe's name
+	By         string         `json:"by"`               // "server" or the probe's name
+	Mirror     bool           `json:"mirror,omitempty"` // a mirror probe's copy of a server check
 	State      string         `json:"state"`
 	Last       *checks.Result `json:"last,omitempty"`
 	Alerts     []string       `json:"alerts,omitempty"`
@@ -600,17 +611,8 @@ func (m *Monitor) Status() Status {
 		if c.Trace {
 			continue
 		}
-		var runners []string
-		if c.Runner == Probe {
-			for p := range m.cfg.Probes {
-				runners = append(runners, p)
-			}
-			sort.Strings(runners)
-		} else {
-			runners = []string{Server}
-		}
-		for _, by := range runners {
-			cs := CheckStatus{Check: *c, By: by}
+		for _, by := range m.runnersOf(c) {
+			cs := CheckStatus{Check: *c, By: by, Mirror: c.Runner == Server && by != Server}
 			if r, ok := m.last[key{c.ID, by}]; ok {
 				rr := r
 				cs.Last = &rr
@@ -647,8 +649,10 @@ func (m *Monitor) Status() Status {
 				cs.Muted = s.MuteUntil
 			}
 			st.Checks = append(st.Checks, cs)
-			worse(st.Nodes, c.Node, cs.State)
-			worse(st.Services, c.Service, cs.State)
+			if !cs.Mirror { // the map shows the check's own runner (netmap); mirrors are in the monitoring view
+				worse(st.Nodes, c.Node, cs.State)
+				worse(st.Services, c.Service, cs.State)
+			}
 		}
 	}
 	sort.Slice(st.Checks, func(i, j int) bool {

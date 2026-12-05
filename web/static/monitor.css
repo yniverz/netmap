@@ -175,3 +175,13 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 /* an incident opened from a link (alert message) */
 @keyframes flash{0%,40%{background:var(--accent-bg);box-shadow:inset 3px 0 0 var(--accent)}100%{background:transparent;box-shadow:inset 3px 0 0 transparent}}
 .inc.flash{animation:flash 4s ease-out}
+
+/* checkers (netmap itself, mirror probes): switch the view, or see one check from every side */
+.runbar{display:flex;gap:4px;align-items:center;flex-wrap:wrap;font-size:12px;margin:0 0 12px}
+.runbar>.muted{margin-right:4px}
+.runbar button{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border2);background:var(--panel);color:var(--text);border-radius:999px;padding:3px 11px;font-size:12px;cursor:pointer}
+.runbar button.on{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
+.runbar button .dot{width:7px;height:7px}
+.runbar.small{margin:6px 0 2px}
+#crunners .runbar{margin:0;padding:6px 10px;border-bottom:1px solid var(--border)}
+@media (max-width:760px){.runbar button{padding:6px 12px;font-size:13px}}
