@@ -141,3 +141,37 @@ func TestProbeWatchdog(t *testing.T) {
 		t.Errorf("reporting again closes it: %q", k)
 	}
 }
+
+// a backend netmap may not reach (no policy) in the network a probe sits in: that probe checks it
+func TestBackendHandedToProbeInItsLAN(t *testing.T) {
+	old := interfaceAddrs
+	interfaceAddrs = func() []netip.Prefix {
+		return []netip.Prefix{netip.MustParsePrefix("10.20.4.30/24"), netip.MustParsePrefix("100.64.0.9/16")}
+	}
+	t.Cleanup(func() { interfaceAddrs = old })
+	m := New(Config{DataDir: t.TempDir(), Probes: map[string]string{"ka": strings.Repeat("x", 24), "other": strings.Repeat("y", 24)}, Mirror: []string{"ka"},
+		LocalNets: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("10.30.0.0/16"), netip.MustParsePrefix("100.64.0.0/16")}})
+	md := servicesModel()                                                     // pbx.example.com → 10.30.1.82:80: no policy lets netmap reach it
+	m.ProbeTasks("ka", []netip.Prefix{netip.MustParsePrefix("10.30.0.0/16")}) // the probe tells where it sits
+	m.Derive(md, nil)
+	be := m.checks["be:pbx.example.com@10.30.1.82:80"]
+	if be != nil && be.Runner != Probe {
+		be = nil
+	}
+	if be == nil {
+		t.Fatalf("a backend in the probe's network becomes a probe check; unchecked: %+v", m.unchecked)
+	}
+	ids := func(p string) map[string]bool {
+		out := map[string]bool{}
+		for _, s := range m.ProbeTasks(p, []netip.Prefix{netip.MustParsePrefix("10.30.0.0/16")}) {
+			out[s.ID] = true
+		}
+		return out
+	}
+	if !ids("ka")[be.ID] || ids("other")[be.ID] {
+		t.Error("only the probe in that network gets it")
+	}
+	if n := m.ProbeResults("other", []checks.Result{{Check: be.ID, Sent: 1, Received: 1}}); n != 0 {
+		t.Error("results from another probe are refused")
+	}
+}

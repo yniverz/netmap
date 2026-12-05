@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -55,6 +56,8 @@ type Check struct {
 	// PublicName: on a public-address check, the site's / server's DNS name (overlay public_name)
 	PublicName string `json:"public_name,omitempty"`
 	front      string // service layer: the front-door check of its cluster
+	// onlyProbes: a probe check only these probes run (a backend in their own network netmap can't reach)
+	onlyProbes []string
 	// Group is where the target sits, derived from the map: [site, host] for map boxes, ["Web services",
 	// parent domain] for reverse-proxy services, ["Internet"] for extra checks without a box.
 	Group  []string `json:"group,omitempty"`
@@ -398,7 +401,9 @@ func (m *Monitor) ProbeTasks(probe string, local []netip.Prefix) []checks.Spec {
 	for _, c := range m.checks {
 		switch {
 		case c.Runner == Probe:
-			out = append(out, c.Spec)
+			if len(c.onlyProbes) == 0 || slices.Contains(c.onlyProbes, probe) {
+				out = append(out, c.Spec)
+			}
 		case mirror && mirrorable(c, local):
 			s := c.Spec
 			s.Slot = m.slotFor(c, now)

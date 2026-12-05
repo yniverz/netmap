@@ -103,18 +103,26 @@ func (m *Monitor) deriveServices(md *model.Model, add func(*Check)) []Unchecked 
 				proto = "http"
 			}
 			runner := Server
+			var only []string
 			if ok, known, why := reach.tcp(t.Host, t.Port); !known {
 				runner = m.runnerFor(t.Host)
 				if runner == "" {
-					unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: addr, Reason: "not reachable from netmap (outside NETMAP_LOCAL_NETS, no probe)"})
-					continue
+					if only = m.probesIn(t.Host); len(only) == 0 {
+						unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: addr, Reason: "not reachable from netmap (outside NETMAP_LOCAL_NETS, no probe)"})
+						continue
+					}
+					runner = Probe
 				}
 			} else if !ok {
-				unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: addr, Reason: why})
-				continue
+				// netmap may not reach it – a probe sitting in that network checks it from there (no policy needed)
+				if only = m.probesIn(t.Host); len(only) == 0 {
+					unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: addr, Reason: why})
+					continue
+				}
+				runner = Probe
 			}
 			b := &Check{Spec: checks.Spec{ID: "be:" + s.Domain + "@" + addr, Kind: checks.Backend, Target: proto + "://" + addr + "/"},
-				Name: s.Domain + " → " + addr, Runner: runner, Service: s.ID, Node: t.Node, Layer: LayerBackend}
+				Name: s.Domain + " → " + addr, Runner: runner, Service: s.ID, Node: t.Node, Layer: LayerBackend, onlyProbes: only}
 			if s.PassHost {
 				b.Host = s.Domain
 			}

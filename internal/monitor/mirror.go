@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +56,30 @@ func mirrorable(c *Check, local []netip.Prefix) bool {
 	return c.Kind == checks.Ping || c.Kind == checks.Trace // another site's LAN: through its routing peers, ICMP only
 }
 
+// probesIn: the probes sitting in the network of this address (as they reported it), sorted (takes m.mu).
+func (m *Monitor) probesIn(host string) []string {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []string
+	for p, nets := range m.probeNets {
+		if _, ok := m.cfg.Probes[p]; !ok {
+			continue
+		}
+		for _, n := range nets {
+			if n.Contains(a) {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // localNets: the networks a probe sits in, as it reported them (m.mu held).
 func (m *Monitor) localNets(probe string) []netip.Prefix { return m.probeNets[probe] }
 
@@ -73,7 +98,9 @@ func (m *Monitor) runnersOf(c *Check) []string {
 	if c.Runner == Probe {
 		rs := make([]string, 0, len(m.cfg.Probes))
 		for p := range m.cfg.Probes {
-			rs = append(rs, p)
+			if len(c.onlyProbes) == 0 || slices.Contains(c.onlyProbes, p) {
+				rs = append(rs, p)
+			}
 		}
 		sort.Strings(rs)
 		return rs
@@ -92,7 +119,7 @@ func (m *Monitor) acceptsFrom(c *Check, probe string) bool {
 	if c == nil {
 		return false
 	}
-	return c.Runner == Probe || (m.isMirror(probe) && mirrorable(c, m.localNets(probe)))
+	return (c.Runner == Probe && (len(c.onlyProbes) == 0 || slices.Contains(c.onlyProbes, probe))) || (m.isMirror(probe) && mirrorable(c, m.localNets(probe)))
 }
 
 // slotFor: when a mirror probe runs a server check – half an interval after the server's own run, so two

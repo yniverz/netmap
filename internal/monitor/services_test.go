@@ -14,15 +14,9 @@ import (
 // A small network: netmap runs on 10.20.4.30 (LAN 10.20.4.0/24) and is the NetBird peer "nm" (100.64.0.9,
 // groups All + netmap). A second site 10.30.0.0/16 sits behind a routing peer; policies allow netmap ICMP
 // there, plus TCP 8006 to one host.
-func servicesSetup(t *testing.T) *Monitor {
-	t.Helper()
-	old := interfaceAddrs
-	interfaceAddrs = func() []netip.Prefix {
-		return []netip.Prefix{netip.MustParsePrefix("10.20.4.30/24"), netip.MustParsePrefix("100.64.0.9/16"), netip.MustParsePrefix("127.0.0.1/8")}
-	}
-	t.Cleanup(func() { interfaceAddrs = old })
-	m := New(Config{DataDir: t.TempDir(), LocalNets: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("10.30.0.0/16"), netip.MustParsePrefix("100.64.0.0/16")}})
-	md := &model.Model{
+// servicesModel is the model of servicesSetup.
+func servicesModel() *model.Model {
+	return &model.Model{
 		Nodes: []*model.Node{
 			{ID: "nm", Kind: "peer", Label: "netmap", IP: "100.64.0.9", Groups: []string{"All", "netmap"}, Connected: true},
 			{ID: "apps", Kind: "device", Label: "apps", Address: "10.20.4.10"},
@@ -45,6 +39,17 @@ func servicesSetup(t *testing.T) *Monitor {
 				Targets: []model.Target{{Host: "10.30.1.5", Port: 8006, Proto: "https", Enabled: true}}},
 		},
 	}
+}
+
+func servicesSetup(t *testing.T) *Monitor {
+	t.Helper()
+	old := interfaceAddrs
+	interfaceAddrs = func() []netip.Prefix {
+		return []netip.Prefix{netip.MustParsePrefix("10.20.4.30/24"), netip.MustParsePrefix("100.64.0.9/16"), netip.MustParsePrefix("127.0.0.1/8")}
+	}
+	t.Cleanup(func() { interfaceAddrs = old })
+	m := New(Config{DataDir: t.TempDir(), LocalNets: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("10.30.0.0/16"), netip.MustParsePrefix("100.64.0.0/16")}})
+	md := servicesModel()
 	m.Derive(md, nil)
 	return m
 }

@@ -530,15 +530,24 @@ func (m *Monitor) lowerLayerFailing(check, by string) bool {
 	if c == nil || c.Layer != LayerService {
 		return false
 	}
-	failing := func(id string) bool {
-		a := m.alerts[key{id, by}]
+	failingBy := func(id, r string) bool {
+		a := m.alerts[key{id, r}]
 		return a != nil && (a.Down || a.Fails > 0)
 	}
-	if c.front != "" && failing(c.front) {
+	if c.front != "" && failingBy(c.front, by) {
 		return true
 	}
 	for id, o := range m.checks {
-		if o.Layer == LayerBackend && o.Service == c.Service && failing(id) {
+		if o.Layer != LayerBackend || o.Service != c.Service {
+			continue
+		}
+		if o.Runner == Probe { // a backend only a probe in its network can reach: its result counts for everyone
+			for _, r := range m.runnersOf(o) {
+				if failingBy(id, r) {
+					return true
+				}
+			}
+		} else if failingBy(id, by) {
 			return true
 		}
 	}

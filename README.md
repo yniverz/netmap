@@ -258,7 +258,8 @@ with public targets, the mesh pings to NetBird peers and the pings of LAN hosts 
 routing peers – give the probe's peer an ICMP-only policy to the LAN resources and leave its client routes on), all
 with their traceroutes. In the networks the probe sits in itself (set `NETMAP_LOCAL_NETS` on the probe, it reports
 them) it repeats everything, ports and service backends included; TCP/HTTP to other sites' LANs stays with netmap
-(that would need a NetBird policy per backend). Each copy runs half an interval after netmap's own run (routers often answer only
+(that would need a NetBird policy per backend). A service backend netmap itself may not reach but a probe sits
+next to is handed to that probe – no NetBird policy needed for it. Each copy runs half an interval after netmap's own run (routers often answer only
 about one ping per second to their own address, so two bursts at once would look like loss) and keeps its own
 history, alerts and incidents. In the monitoring view **Seen from** switches overview and checks list between netmap
 and each mirror; a check's detail shows how every checker sees it and switches with one click – the quickest way to
