@@ -37,6 +37,7 @@ type CheckSettings struct {
 	Notify       *bool     `json:"notify,omitempty"`    // false = never notify for this check, true = always
 	LatencyMinMs float64   `json:"latency_min_ms,omitempty"`
 	NoAnomaly    bool      `json:"no_anomaly,omitempty"` // no latency alerts for this check: neither "latency high" nor unusual latency/jitter (down + loss stay)
+	NoRoute      bool      `json:"no_route,omitempty"`   // no route-change alerts for this check (its route history is still kept)
 	Note         string    `json:"note,omitempty"`
 }
 

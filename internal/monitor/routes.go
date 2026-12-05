@@ -183,6 +183,9 @@ func (m *Monitor) recordRoute(c *Check, r checks.Route) {
 			if c.Underlay {
 				break // a roaming client's internet path is history, not an incident
 			}
+			if cs := m.settings.Checks[strings.TrimPrefix(c.ID, "trace:")]; cs != nil && cs.NoRoute {
+				break // route alerts switched off for this check: history only
+			}
 			m.appendEvent(Event{Time: from.UTC(), Check: c.ID, By: r.Runner, Name: c.Name, Kind: EvRoute, Problem: true,
 				Message: fmt.Sprintf("%s: route changed – %s", c.Name, describeChange(old, r))})
 		}

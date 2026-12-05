@@ -164,6 +164,26 @@ func TestRouteChangeConfirmed(t *testing.T) {
 	}
 }
 
+// "no route alerts": the new route is recorded, but no incident
+func TestNoRouteAlerts(t *testing.T) {
+	m, _ := newTest(t)
+	m.settings.Checks = map[string]*CheckSettings{"ping:a": {NoRoute: true}}
+	c := m.checks["trace:ping:a"]
+	r := func(hop string) checks.Route {
+		return checks.Route{Check: c.ID, Runner: Server, Time: time.Now(), Reached: true,
+			Hops: []checks.Hop{{TTL: 1, IP: "10.0.0.1"}, {TTL: 2, IP: hop}, {TTL: 3, IP: "203.0.113.5"}}}
+	}
+	for _, h := range []string{"192.0.2.1", "192.0.2.9", "192.0.2.9", "192.0.2.9"} {
+		m.recordRoute(c, r(h))
+	}
+	if k := kinds(m); k != "" {
+		t.Errorf("no route incident, got %q", k)
+	}
+	if info := m.Route("ping:a", Server); len(info.History) != 2 {
+		t.Errorf("the change is still in the history: %+v", info.History)
+	}
+}
+
 func TestNotifyBatchAndMute(t *testing.T) {
 	m, fn := newTest(t)
 	m.mu.Lock()

@@ -312,6 +312,7 @@ async function renderDetail(refresh) {
     <div class="toggles2"><label>Notifications <select id="cs-notify"><option value="">default</option><option value="true" ${cs.notify === true ? 'selected' : ''}>always</option><option value="false" ${cs.notify === false ? 'selected' : ''}>never</option></select></label>
     <label>Latency alert at least <input id="cs-lat" type="number" min="0" step="1" style="width:70px" value="${cs.latency_min_ms || ''}" placeholder="${(c.kind === 'http' ? SET?.latency_min_ms_http : SET?.latency_min_ms) ?? ''}"> ms above normal</label>
     <label title="no latency incidents for this check – neither &quot;latency high&quot; nor unusual latency / jitter (down and packet-loss alerts stay). For laptops and phones, whose latency depends on where they are."><input type="checkbox" id="cs-noanom" ${cs.no_anomaly ? 'checked' : ''}> no latency alerts</label>
+    ${c.kind === 'ping' ? `<label title="no &quot;route changed&quot; incidents for this check – the route and its history are still recorded and shown"><input type="checkbox" id="cs-noroute" ${cs.no_route ? 'checked' : ''}> no route alerts</label>` : ''}
     <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div></div>`;
   box.innerHTML = h;
   updateDetailHead(c);
@@ -716,6 +717,7 @@ document.addEventListener('click', async e => {
     cs.notify = v === '' ? undefined : v === 'true';
     cs.latency_min_ms = isNaN(lat) ? undefined : lat;
     cs.no_anomaly = $('#cs-noanom').checked || undefined;
+    cs.no_route = $('#cs-noroute')?.checked || undefined;
     SET.checks[c.id] = cs;
     SET = await send('PUT', 'monitor/settings', SET); $('#cs-msg').textContent = 'saved'; return;
   }
