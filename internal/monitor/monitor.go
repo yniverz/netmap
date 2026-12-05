@@ -314,7 +314,7 @@ func (m *Monitor) Run(ctx context.Context) {
 					r.Runner = Server
 					m.record(r)
 					if c.Layer == LayerService && r.Received == 0 {
-						m.mu.Lock() // a slow check that fails: look again in a minute, not in ten
+						m.mu.Lock() // a slower check that fails: look again in a minute
 						m.nextRun[c.ID] = time.Now().Add(time.Minute)
 						m.mu.Unlock()
 					}

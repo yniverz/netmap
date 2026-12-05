@@ -25,7 +25,7 @@ const LAYER_TEXT = {
   front: 'Front door of the proxy cluster: the public path up to the reverse proxy, through a service the proxy answers itself. Checked every minute for all services of the cluster.',
   backend: 'The service\'s backend, requested directly from netmap the way the proxy would (any answer below 500 = up). Checked every minute.',
   public: 'The public address this site\'s (or server\'s) NetBird peers connect from, as NetBird sees it – follows address changes. An address that never answered (ICMP blocked at the router) stays unknown and doesn\'t alert; its traceroute still shows the path.',
-  service: 'The domain end to end through the proxy: certificate and "this service works in the proxy". Every 10 minutes (every minute while it fails); its alerts wait while the front door or the backend is down.',
+  service: 'The domain end to end through the proxy: certificate and "this service works in the proxy". Every 2 minutes (every minute while it fails); its alerts wait while the front door or the backend is down.',
 };
 const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
 // phones: charts are drawn at the width they're shown at (desktop keeps 760, scaled by the browser)

@@ -17,7 +17,7 @@ import (
 //     that the proxy answers itself (an SSO-protected one: the login redirect never touches a backend);
 //   - backend: every service target, requested directly from netmap the way the proxy would, every minute –
 //     only where netmap may reach it (local network, or a NetBird policy for netmap's own peer);
-//   - service: every domain end to end, every 10 minutes (sooner while it fails) – the certificate and
+//   - service: every domain end to end, every 2 minutes (every minute while it fails) – the certificate and
 //     "this service works in the proxy". Its alerts are held back while its front door or backend is down.
 //
 // Port checks of map boxes (service chips) that a backend check covers are dropped.
@@ -32,7 +32,7 @@ const (
 )
 
 // ServiceInterval is how often a domain is checked end to end (seconds).
-const ServiceInterval = 600
+const ServiceInterval = 120
 
 // Unchecked is a service target netmap can't check directly, and why.
 type Unchecked struct {

@@ -159,7 +159,7 @@ flap otherwise). On Linux traceroute needs no privileges either (unprivileged IC
   netmap runs on a NetBird peer – a NetBird policy that lets its peer reach the target on that port. Targets it
   may not reach are listed as "not checked directly" with the reason; a target that has never answered netmap
   (a host firewall NetBird doesn't know about) shows as unknown and never alerts until it has answered once;
-* **end to end** – every domain through the whole public path every 10 minutes (every minute while it fails):
+* **end to end** – every domain through the whole public path every 2 minutes (every minute while it fails):
   the certificate (degraded 14 days before expiry) and "this service works in the proxy". Its alerts wait while
   its front door or backend is down – that one was reported already.
 
