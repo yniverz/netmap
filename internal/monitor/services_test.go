@@ -243,3 +243,38 @@ func TestPublicNameChecks(t *testing.T) {
 		t.Fatalf("30 minutes: down, got %q", k)
 	}
 }
+
+// a site's public address is its router's outside: with exactly one router box in the site, the address and DNS
+// checks sit on it; without one (or with two) they stay on the first peer / the site
+func TestPublicChecksSitOnTheSiteRouter(t *testing.T) {
+	m := New(Config{DataDir: t.TempDir()})
+	md := &model.Model{
+		Containers: []model.Container{
+			{ID: "ka", Kind: "site", Label: "Karlsruhe", PublicName: "ka.example.com"},
+			{ID: "ka-row", Kind: "plain", In: "ka"},
+			{ID: "stg", Kind: "site", Label: "Stuttgart", PublicName: "stg.example.com"},
+			{ID: "wtd", Kind: "site", Label: "Weiterdingen"},
+		},
+		Nodes: []*model.Node{
+			{ID: "ka-router", Kind: "router", Label: "router", In: "ka-row", Address: "10.1.1.1"},
+			{ID: "gw-ka", Kind: "peer", Label: "gw-ka", In: "ka", IP: "100.64.0.2", OS: "Debian", PublicIP: "203.0.113.5", Connected: true},
+			{ID: "udm", Kind: "router", Label: "UDM", In: "stg", Address: "10.0.1.1"},
+			{ID: "gw-stg", Kind: "peer", Label: "gw-stg", In: "stg", IP: "100.64.0.3", OS: "Debian", Connected: true},
+			{ID: "r1", Kind: "router", Label: "r1", In: "wtd"},
+			{ID: "r2", Kind: "router", Label: "r2", In: "wtd"},
+			{ID: "gw-wtd", Kind: "peer", Label: "gw-wtd", In: "wtd", IP: "100.64.0.4", OS: "Debian", PublicIP: "203.0.113.9", Connected: true},
+			{ID: "vps", Kind: "peer", Label: "vps", IP: "100.64.0.5", OS: "Debian", PublicIP: "198.51.100.9", Connected: true},
+		}}
+	m.Derive(md, nil)
+	for id, want := range map[string]string{
+		"pub:karlsruhe":      "ka-router", // through an unlabelled row box
+		"dns:ka.example.com": "ka-router",
+		"pub:stuttgart":      "udm",    // the name-only check of a site without a NetBird address
+		"pub:weiterdingen":   "gw-wtd", // two routers: unclear which, stays on the peer
+		"pub:vps":            "vps",
+	} {
+		if c := m.checks[id]; c == nil || c.Node != want {
+			t.Errorf("%s: want on %s, got %+v", id, want, c)
+		}
+	}
+}

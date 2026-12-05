@@ -186,7 +186,11 @@ func neturl(s string) (string, error) {
 // A site or server with a public_name in the overlay also gets a DNS check: the name has to point at one of
 // the addresses NetBird sees its peers connect from. A public_name nothing connects from (a site whose
 // gateways reach NetBird over the LAN) gives the address check itself, pinging the name.
+//
+// A site's public address is its router's outside: when the site has exactly one router box, both checks are
+// shown there instead of on the first peer behind it.
 func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(string) []string) {
+	atRouter := siteRouter(md)
 	byIP := map[string][]*model.Node{}
 	for _, n := range md.Nodes {
 		if n.Kind == "peer" && n.PublicIP != "" && !n.NoMonitor && !model.ClientOS(n.OS) {
@@ -221,7 +225,7 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 			name = g[0]
 		}
 		pub := &Check{Spec: checks.Spec{ID: uniq("pub:" + slug(name)), Kind: checks.Ping, Target: ip}, Name: name + " public address", Runner: Server,
-			Node: ns[0].ID, Layer: LayerPublic}
+			Node: atRouter(ns[0].ID), Layer: LayerPublic}
 		add(pub)
 		for _, n := range ns {
 			pn, _, _ := publicName(n.ID)
@@ -230,7 +234,7 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 			}
 			x := names[pn]
 			if x == nil {
-				x = &named{label: name, node: ns[0].ID}
+				x = &named{label: name, node: atRouter(ns[0].ID)}
 				names[pn] = x
 				order = append(order, pn)
 			}
@@ -263,13 +267,64 @@ func (m *Monitor) derivePublic(md *model.Model, add func(*Check), place func(str
 		names[pn] = &named{}
 		label := ownerLabel[id]
 		add(&Check{Spec: checks.Spec{ID: uniq("pub:" + slug(label)), Kind: checks.Ping, Target: pn}, Name: label + " public address", Runner: Server,
-			Node: id, Layer: LayerPublic, PublicName: pn})
+			Node: atRouter(id), Layer: LayerPublic, PublicName: pn})
 	}
 	for _, pn := range order {
 		x := names[pn]
 		sort.Strings(x.ips)
 		add(&Check{Spec: checks.Spec{ID: uniq("dns:" + slug(pn)), Kind: checks.DNS, Target: pn, Expect: x.ips, Interval: dnsInterval},
 			Name: x.label + " DNS name (" + pn + ")", Runner: Server, Node: x.node, Layer: LayerDNS})
+	}
+}
+
+// siteRouter returns a function mapping a box to the router box of the site it sits in (outermost box of kind
+// site), or to itself when that site has no router box or more than one.
+func siteRouter(md *model.Model) func(id string) string {
+	conts := map[string]*model.Container{}
+	for i := range md.Containers {
+		conts[md.Containers[i].ID] = &md.Containers[i]
+	}
+	nodes := map[string]*model.Node{}
+	for _, n := range md.Nodes {
+		nodes[n.ID] = n
+	}
+	siteOf := func(id string) string {
+		site, in := "", ""
+		if n := nodes[id]; n != nil {
+			in = n.In
+		} else if c := conts[id]; c != nil {
+			if c.Kind == "site" {
+				site = c.ID
+			}
+			in = c.In
+		}
+		for seen := 0; in != "" && seen < 64; seen++ {
+			if c := conts[in]; c != nil {
+				if c.Kind == "site" {
+					site = c.ID
+				}
+				in = c.In
+			} else if n := nodes[in]; n != nil {
+				in = n.In
+			} else {
+				break
+			}
+		}
+		return site
+	}
+	routers := map[string][]string{}
+	for _, n := range md.Nodes {
+		if n.Kind == "router" {
+			if s := siteOf(n.ID); s != "" {
+				routers[s] = append(routers[s], n.ID)
+			}
+		}
+	}
+	return func(id string) string {
+		if r := routers[siteOf(id)]; len(r) == 1 {
+			return r[0]
+		}
+		return id
 	}
 }
 

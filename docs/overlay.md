@@ -42,7 +42,7 @@ checks: [ … ]              # extra measurements (see Monitoring)
 | `chips` | `true`: add a small box for every port that reverse-proxy services or port policies reach on this box (e.g. one per container on a Docker host), named after the service (`wiki :3000`). Explicit `endpoints` win. |
 | `hidden` | `true`: leave the box out (mostly used in `extend`). |
 | `monitor` | `false`: no checks for this box (e.g. a peer that blocks inbound traffic by design). |
-| `public_name` | The DNS name this site or server is reached by from outside (e.g. a dynamic DNS name). Shown on the box; netmap checks every 2 minutes that it points at an address NetBird sees the peers inside connect from (alert after 30 minutes pointing elsewhere). For a site whose peers reach NetBird over the LAN (no public address known) the name itself becomes the site's public-address check. |
+| `public_name` | The DNS name this site or server is reached by from outside (e.g. a dynamic DNS name). Shown on the box; netmap checks every 2 minutes that it points at an address NetBird sees the peers inside connect from (alert after 30 minutes pointing elsewhere). For a site whose peers reach NetBird over the LAN (no public address known) the name itself becomes the site's public-address check. These checks (and the derived public-address ping) are shown on the site's router box when the site has exactly one (`kind: router`), else on the first peer that connects from the address. |
 | `w`, `h` | Minimum size in pixels. |
 | `grow` | `false` stops the box from taking spare width in a row. |
 | `gap` | Space between the children in pixels (default 10) – e.g. room between rows for underlay lines. |
