@@ -33,6 +33,7 @@ func Expand(o *overlay.Overlay, s *netbird.Snapshot, pve []proxmox.Cluster) *ove
 //     in its range and connecting from the same public address as its routing peers); other peers are placed by
 //     the usual rules;
 //   - every site and top-row box hangs off "internet" (through the site's router if one is listed);
+//   - NetBird host resources that nothing else stands for become boxes in their site, named after the resource;
 //   - boxes that are the target of reverse-proxy services on two or more ports show their ports as chips.
 //
 // The layout is fixed: externals in the top row, sites in the order of the file below, roaming last.
@@ -289,6 +290,46 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 		} else {
 			tb := topBox(e.Site)
 			tb.Children = append(tb.Children, group...)
+		}
+	}
+	// NetBird host resources nothing else stands for (no listed host, no Proxmox guest or node, no extend
+	// address) become boxes of their own, named after the resource, in the site / LAN area holding them
+	taken := map[string]bool{}
+	for _, h := range l.Hosts {
+		taken[h.Address] = true
+	}
+	for _, e := range l.Extend {
+		taken[e.Address] = true
+	}
+	for _, cl := range pve {
+		for _, n := range cl.Nodes {
+			taken[n.IP] = true
+		}
+		for _, g := range cl.Guests {
+			for _, ip := range g.IPs {
+				taken[ip] = true
+			}
+		}
+	}
+	for _, n := range s.Networks {
+		for _, r := range n.ResourceList {
+			if !r.Enabled || r.Type != "host" {
+				continue
+			}
+			addr := strings.TrimSuffix(r.Address, "/32")
+			if taken[addr] {
+				continue
+			}
+			st, ln := locate(addr)
+			if st == nil {
+				continue // outside every site: the usual "(auto)" box shows it
+			}
+			taken[addr] = true
+			b := &overlay.Box{ID: id(r.Name), Label: r.Name, Address: addr, Sub: addr, Note: r.Description}
+			if ports[addr] >= 2 {
+				b.Chips = true
+			}
+			put(st, ln, b)
 		}
 	}
 	// guests that serve two or more ports get chips (unless extended otherwise)

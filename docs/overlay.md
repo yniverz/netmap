@@ -157,6 +157,8 @@ itself. It is expanded with the live data every time the map is built:
   192.168.4.0/24. They move back when they leave. Other peers netmap can't place show up as unplaced, with a
   finding;
 * every site (through its router, if one is listed) and every top-row box hangs off `internet`;
+* NetBird **host resources** that nothing else stands for (no listed host, Proxmox guest or node, no extend address)
+  become boxes in their site, named after the resource – list one under `hosts:` only for a note or another label;
 * boxes that are the target of reverse-proxy services on two or more ports get port chips.
 
 The arrangement is fixed: external boxes in the top row, then the sites in file order, then the roaming clients.

@@ -29,6 +29,8 @@ func TestLeanExpansion(t *testing.T) {
 	snap.Networks[0].ResourceList = []netbird.NetworkResource{
 		{ID: "r1", Name: "home-lan", Address: "10.20.0.0/16", Type: "subnet", Enabled: true},
 		{ID: "r2", Name: "home-lan-servers", Address: "10.20.4.0/24", Type: "subnet", Enabled: true},
+		{ID: "r3", Name: "Printer", Address: "10.20.4.30/32", Type: "host", Enabled: true}, // nothing stands for it → own box
+		{ID: "r4", Name: "Apps", Address: "10.20.4.10/32", Type: "host", Enabled: true},    // the guest "apps" has this IP
 	}
 	snap.Networks[0].RouterList = []netbird.NetworkRouter{{Peer: "p1", Enabled: true}}
 	pve := []proxmox.Cluster{{Name: "c1", Nodes: []proxmox.Node{{Name: "node1", IP: "10.20.4.5", Online: true}},
@@ -96,6 +98,7 @@ checks:
 		"NAS": "Home > servers", "Router": "Home", "Shop": "Cloud", "vps": "Cloud",
 		// both have a Home LAN address; only the phone connects from where Home's routing peer does
 		"laptop": "Roaming clients", "phone": "Home",
+		"Printer": "Home > servers",
 	} {
 		if got := in(label); got != want {
 			t.Errorf("%s in %q, want %q", label, got, want)
@@ -103,6 +106,11 @@ checks:
 	}
 	if got := in("apps"); !strings.HasPrefix(got, "Home > servers") {
 		t.Errorf("guest apps in %q (cluster should be in the servers LAN)", got)
+	}
+	for _, n := range m.Nodes {
+		if n.Label == "Apps" {
+			t.Error("a host resource a guest already stands for must not get a second box")
+		}
 	}
 	if got := in("stray"); got == "Roaming clients" {
 		t.Errorf("a server peer with an unknown address isn't a roaming client: %q", got)
