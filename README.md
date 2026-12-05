@@ -84,7 +84,13 @@ target).
 
 ## The overlay
 
-The overlay is a tree of boxes. A box with children is a container that lays them out in a `row` or `column`;
+There are two formats. The **lean format** (recognised by a top-level `sites:` key) holds only what NetBird and
+Proxmox can't know – sites as NetBird networks, hosts outside NetBird, additions to known boxes, traffic outside
+NetBird, extra checks – and netmap places and arranges everything itself from the live data (a site's subnets,
+addresses, client OS for roaming laptops). See [docs/overlay.md](docs/overlay.md#lean-format). The **full format**
+below gives you complete control over the arrangement.
+
+The full overlay is a tree of boxes. A box with children is a container that lays them out in a `row` or `column`;
 sizes are computed, you never give coordinates. A box can be:
 
 * a **site** or **host** (`style: site | host`) – a dashed or solid outline with a title,

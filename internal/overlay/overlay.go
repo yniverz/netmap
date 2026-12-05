@@ -25,6 +25,9 @@ type Overlay struct {
 	// Checks are extra measurements beyond what netmap derives from the map itself
 	// (e.g. a site's public address, public DNS resolvers).
 	Checks []Check `yaml:"checks"`
+	// Lean is set when the file uses the short format (see lean.go); the rest is then empty until
+	// model.Build expands it with the live data.
+	Lean *Lean `yaml:"-"`
 }
 
 // Check is one extra measurement.
@@ -127,6 +130,13 @@ func Load(path string) (*Overlay, error) {
 
 // Parse decodes overlay YAML strictly (unknown keys are errors, so typos surface).
 func Parse(b []byte) (*Overlay, error) {
+	if isLean(b) {
+		l, err := parseLean(b)
+		if err != nil {
+			return nil, err
+		}
+		return &Overlay{Title: l.Title, Lean: l}, nil
+	}
 	var o Overlay
 	dec := yaml.NewDecoder(strings.NewReader(string(b)))
 	dec.KnownFields(true)

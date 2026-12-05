@@ -1,0 +1,124 @@
+package model
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/yniverz/netmap/internal/netbird"
+	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/proxmox"
+)
+
+// The lean format places things from live data alone: site from the NetBird network, LAN area from its
+// narrower subnet, hosts and the Proxmox cluster by address, laptops as roaming clients, a peer outside the
+// networks in its named box, references between parts.
+func TestLeanExpansion(t *testing.T) {
+	var snap netbird.Snapshot
+	if err := json.Unmarshal([]byte(`{"peers":[
+	  {"id":"p1","name":"gw","ip":"100.64.0.2","os":"linux","network_addresses":[{"net_ip":"10.20.4.2/24"}]},
+	  {"id":"p2","name":"laptop","ip":"100.64.0.3","os":"Darwin 15","network_addresses":[{"net_ip":"10.20.9.7/16"}]},
+	  {"id":"p3","name":"vps","ip":"100.64.0.4","os":"linux","network_addresses":[{"net_ip":"203.0.113.9/24"}]},
+	  {"id":"p4","name":"stray","ip":"100.64.0.5","os":"linux","network_addresses":[{"net_ip":"192.0.2.5/24"}]}],
+	  "networks":[{"id":"n1","name":"Home0"}],
+	  "services":[{"id":"s1","domain":"a.example.com","enabled":true,"targets":[
+	    {"host":"10.20.4.10","port":3000,"protocol":"http","enabled":true},{"host":"10.20.4.10","port":3001,"protocol":"http","enabled":true}]}]}`), &snap); err != nil {
+		t.Fatal(err)
+	}
+	snap.Networks[0].ResourceList = []netbird.NetworkResource{
+		{ID: "r1", Name: "home-lan", Address: "10.20.0.0/16", Type: "subnet", Enabled: true},
+		{ID: "r2", Name: "home-lan-servers", Address: "10.20.4.0/24", Type: "subnet", Enabled: true},
+	}
+	snap.Networks[0].RouterList = []netbird.NetworkRouter{{Peer: "p1", Enabled: true}}
+	pve := []proxmox.Cluster{{Name: "c1", Nodes: []proxmox.Node{{Name: "node1", IP: "10.20.4.5", Online: true}},
+		Guests: []proxmox.Guest{{VMID: 101, Name: "apps", Type: "lxc", Node: "node1", Status: "running", IPs: []string{"10.20.4.10"}}}}}
+	o, err := overlay.Parse([]byte(`
+sites:
+  Home: { network: Home0 }
+hosts:
+  router: { label: Router, address: 10.20.0.1, kind: router }
+  nas:    { label: NAS, address: 10.20.4.20 }
+  shop:   { label: Shop, address: 198.51.100.7, group: Cloud }
+extend:
+  vps:
+    site: Cloud
+    parts: [traefik]
+  apps:
+    parts: ["web :8080"]
+flows:
+  Shop sync:
+    - vps/traefik → shop (public)
+    - apps :3000 → nas (lan)
+checks:
+  - ping 198.51.100.7 as "Shop" at shop
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Build(&snap, o, pve)
+	in := func(label string) string {
+		for _, n := range m.Nodes {
+			if n.Label == label {
+				var chain []string
+				for i := n.In; i != ""; {
+					found := false
+					for _, c := range m.Containers {
+						if c.ID == i {
+							if c.Label != "" {
+								chain = append([]string{c.Label}, chain...)
+							}
+							i, found = c.In, true
+							break
+						}
+					}
+					if !found {
+						for _, x := range m.Nodes {
+							if x.ID == i {
+								if x.Label != "" {
+									chain = append([]string{x.Label}, chain...)
+								}
+								i, found = x.In, true
+								break
+							}
+						}
+					}
+					if !found {
+						break
+					}
+				}
+				return strings.Join(chain, " > ")
+			}
+		}
+		return "?"
+	}
+	for label, want := range map[string]string{
+		"NAS": "Home > servers", "Router": "Home", "Shop": "Cloud", "vps": "Cloud", "laptop": "Roaming clients",
+	} {
+		if got := in(label); got != want {
+			t.Errorf("%s in %q, want %q", label, got, want)
+		}
+	}
+	if got := in("apps"); !strings.HasPrefix(got, "Home > servers") {
+		t.Errorf("guest apps in %q (cluster should be in the servers LAN)", got)
+	}
+	if got := in("stray"); got == "Roaming clients" {
+		t.Errorf("a server peer with an unknown address isn't a roaming client: %q", got)
+	}
+	for _, f := range m.Findings {
+		if f.Level == "warn" {
+			t.Errorf("finding: %s", f.Text)
+		}
+	}
+	ep := false
+	for _, n := range m.Nodes {
+		if n.Label == "web :8080" && n.Endpoint == "10.20.4.10:8080" {
+			ep = true
+		}
+	}
+	if !ep {
+		t.Error("a part named \"web :8080\" in a guest with a known address gets that endpoint")
+	}
+	if len(m.Flows) != 1 {
+		t.Fatalf("flows: %+v", m.Flows)
+	}
+}

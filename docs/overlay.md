@@ -140,3 +140,67 @@ checks:
     runner: probe           # server (default) | probe
     interval: 60            # seconds
 ```
+
+## Lean format
+
+A top-level `sites:` (or `hosts:`) key switches to the lean format: no layout, no placement netmap can work out
+itself. It is expanded with the live data every time the map is built:
+
+* a **site** is a NetBird network: its broadest subnet resource is the site, narrower subnets inside it become LAN
+  areas;
+* **hosts** listed here, **Proxmox clusters** (where most of their nodes are) and guests land in the site / LAN area
+  whose range holds their address; hosts outside every site go to the top row (`group:` puts several in one box);
+* routing peers sit in their network's site; peers that run a client OS (macOS, iOS, Android, Windows) and aren't
+  placed otherwise are **Roaming clients**; other peers netmap can't place show up as unplaced, with a finding;
+* every site (through its router, if one is listed) and every top-row box hangs off `internet`;
+* boxes that are the target of reverse-proxy services on two or more ports get port chips.
+
+The arrangement is fixed: external boxes in the top row, then the sites in file order, then the roaming clients.
+
+```yaml
+title: my network
+sites:                                   # name: { network: <NetBird network> } – order = order on the map
+  Home:   { network: home-net }
+  Office: { network: office-net }
+
+hosts:                                   # things neither NetBird nor Proxmox knows, by id
+  router: { label: Router, address: 10.10.0.1, kind: router }
+  nas:    { label: NAS, address: 10.10.4.20, note: "file server" }
+  shop:   { label: Shop, address: 203.0.113.7, group: Hosting }   # outside every site → top row, box "Hosting"
+  ext-router: { label: router, site: Office, kind: router }        # no address → site given
+
+extend:                                  # additions to known boxes (Proxmox guests, NetBird peers), by name
+  vps:                                   # a peer outside every NetBird network: its own top-row box
+    site: Cloud
+    parts: [traefik, frps]               # boxes inside it, addressed as vps/traefik
+  apps:                                  # a Proxmox guest
+    parts: ["web :8080"]                 # "name :port" in a box with a known address = that host:port
+    peers: [sidecar]                     # NetBird peers running inside it
+  gateway:
+    parts: [traefik, proxy]
+    proxy: proxy                         # where the NetBird reverse proxy lives
+  vm-without-agent: { address: 10.10.4.30 }
+
+no_ping: [sidecar]                       # peers that can never answer a ping
+
+entry:                                   # how the public reaches the reverse proxy
+  public: [internet, vps/traefik, gateway/traefik]   # first hop public, then mesh
+  mesh: gateway/traefik                              # where mesh peers connect directly
+
+service_hints:                           # per domain, as in services.hints of the full format
+  www.example.com: { then: [apps/web :8080], note: "served by the web part" }
+
+flows:                                   # traffic outside NetBird: "from → to (kind)"; a side may be "[a, b]"
+  Mail forward:
+    - internet → router (public)
+    - router → nas (lan)
+
+checks:                                  # kind target as "name" [at box]
+  - ping 203.0.113.7 as "Shop" at shop
+  - tcp office.example.com:443 as "Office public" at Office
+  - http https://status.example.com/ as "Status page"
+```
+
+References everywhere: an id from `hosts`, a peer or guest name, a site name, `box/part`, `box :port` (a port chip)
+or `internet`. Kinds of hops: `public`, `lan`, `mesh`, `tunnel` (default `mesh`). A check's name is part of its id
+(its history) – rename on purpose only. Unknown keys are errors, as in the full format.
