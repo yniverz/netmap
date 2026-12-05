@@ -105,3 +105,4 @@ svg text{font-family:var(--sans)}
 .flowing{animation:flow 1.2s linear infinite}
 @media (prefers-reduced-motion:reduce){.flowing{animation:none}}
 @media (max-width:1100px){main{grid-template-columns:240px minmax(0,1fr);height:auto}#stage{height:70vh}#detail{grid-column:1/-1;border-left:0;border-top:1px solid var(--border)}}
+.ref{font-size:12px;margin:2px 0 4px}.ref code.copy{cursor:copy;padding:1px 5px;border-radius:4px;background:var(--chip);color:var(--text)}.ref code.copy.copied{outline:1px solid var(--accent)}

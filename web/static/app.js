@@ -420,6 +420,20 @@ function renderCrumbs(F) {
 // ---------- detail ----------
 const chip = (tab, id, text) => `<span class="chip" data-go="${tab}|${esc(id)}">${esc(text ?? id)}</span>`;
 const nodeChip = id => `<span class="chip" data-node="${esc(id)}">${esc(label(id))}</span>`;
+// the nearest enclosing box that is drawn (layout-only rows/columns have no label and aren't places)
+const placeOf = id => { let p = id, n = 0; while (p && n++ < 50 && conts[p] && conts[p].kind === 'plain') p = conts[p].in; return p; };
+// the name to use for this box in the overlay (at …, flows, continues_to) – click copies it
+const slugOf = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+// a service inside a box (services_inside) is written box/service in the overlay; everything else by its id
+const refName = id => {
+  const n = nodes[id], tail = n && '-' + slugOf(n.label);
+  if (n && id.endsWith(tail)) {
+    const owner = id.slice(0, -tail.length);
+    if (owner && (nodes[owner] || conts[owner])) return owner + '/' + n.label; // e.g. nb-control/traefik, docker/web :3009
+  }
+  return id;
+};
+const refHtml = id => { const r = refName(id); return `<div class="ref muted">in the overlay: <code class="copy" data-copy="${esc(r)}" title="click to copy – use it after at, in traffic_outside_netbird or continues_to">${esc(r)}</code></div>`; };
 const groupChip = g => chip('groups', g);
 const none = '<span class="muted">none</span>';
 // flows that touch a box or anything inside it; "via" names the inner boxes they touch
@@ -436,7 +450,7 @@ function nodeHtml(id) {
   const n = nodes[id], c = conts[id];
   let h = '';
   if (c) {
-    h += `<h2>${esc(c.label)}</h2><div class="mono muted">${esc(c.kind)} ${esc(c.sub || '')}</div>`;
+    h += `<h2>${esc(c.label)}</h2><div class="mono muted">${esc(c.kind)} ${esc(c.sub || '')}</div>` + refHtml(c.id);
     if (c.note) h += `<p class="muted">${esc(c.note)}</p>`;
     h += `<div class="k">Contains peers</div><div class="chips">${peers.filter(p => within(p.id, c.id)).map(p => chip('peers', p.id, p.label)).join('') || none}</div>`;
     h += flowsHtml(c.id);
@@ -444,14 +458,15 @@ function nodeHtml(id) {
     return h;
   }
   if (!n) return '';
-  h += `<h2>${esc(n.label)}</h2><div class="mono muted">${esc(n.ip || n.sub || '')}</div>`;
+  h += `<h2>${esc(n.label)}</h2><div class="mono muted">${esc(n.ip || n.sub || '')}</div>` + refHtml(n.id);
   if (n.kind === 'peer' && !n.missing) h += `<div class="st ${n.connected ? 'on' : ''}"><i></i>${n.connected ? 'online' : 'offline' + (n.last_seen ? ', last seen ' + ago(n.last_seen) : '')}${n.login_expired ? ' · login expired' : ''}</div>`;
   if (n.missing) h += `<div class="warn">The overlay names this peer, but NetBird has no peer with that name.</div>`;
   if (n.status) h += `<div class="warn">${esc(n.status)}</div>`;
   if (n.auto_placed) h += `<div class="rule">Placed automatically: ${esc(n.auto_placed)}. Add it to the overlay to fix its spot.</div>`;
   if (n.note) h += `<p class="muted">${esc(n.note)}</p>`;
   if (n.dns || n.os) h += `<div class="rule">${esc(n.dns || '')}${n.os ? ' · ' + esc(n.os) : ''}${n.version ? ' · NetBird ' + esc(n.version) : ''}</div>`;
-  h += `<div class="k">Location</div><div class="chips">${n.in && !n.in.startsWith('_') ? nodeChip(n.in) : '<span class="muted">top level</span>'}</div>`;
+  const where = placeOf(n.in);
+  h += `<div class="k">Location</div><div class="chips">${where && !where.startsWith('_') ? nodeChip(where) : '<span class="muted">top level</span>'}</div>`;
   if (n.kind === 'peer' && !n.missing) {
     h += `<div class="k">Groups</div><div class="chips">${(n.groups || []).map(groupChip).join('') || none}</div>`;
     const { out, inn } = policiesOfNode(n.id);
@@ -580,6 +595,11 @@ $('#crumbs').addEventListener('click', e => { const b = e.target.closest('button
 $('#detail').addEventListener('click', e => {
   const rg = e.target.closest('[data-range]');
   if (rg) { graphRange = rg.dataset.range; if (state.detail) showDetail(state.detail, true); else update(); return; }
+  const cp = e.target.closest('[data-copy]');
+  if (cp) {
+    navigator.clipboard?.writeText(cp.dataset.copy).then(() => { cp.classList.add('copied'); setTimeout(() => cp.classList.remove('copied'), 900); }).catch(() => {});
+    return;
+  }
   const g = e.target.closest('[data-go]'), nd = e.target.closest('[data-node]');
   if (g) {
     const i = g.dataset.go.indexOf('|'); const t = g.dataset.go.slice(0, i), id = g.dataset.go.slice(i + 1);
