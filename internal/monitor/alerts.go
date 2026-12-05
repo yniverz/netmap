@@ -75,6 +75,34 @@ func (m *Monitor) loadEvents() {
 	if len(m.events) > maxEvents {
 		m.events = m.events[len(m.events)-maxEvents:]
 	}
+	for _, e := range m.events {
+		m.trackOpen(e)
+	}
+}
+
+// openKey names an incident the event log has open: check, runner and incident kind.
+type openKey struct{ check, by, kind string }
+
+// trackOpen keeps m.logOpen in step with the log – the incidents the log shows as going on (m.mu held). The
+// alert engine's own state can be lost (an older version, a restart without its state file, a reset when a
+// peer went offline); the log then needs the closing event from the engine's next look at the check.
+func (m *Monitor) trackOpen(e Event) {
+	if m.logOpen == nil {
+		m.logOpen = map[openKey]bool{}
+	}
+	if e.Kind == EvCleared {
+		for _, k := range []string{EvDown, EvLatency, EvLoss} {
+			delete(m.logOpen, openKey{e.Check, e.By, k})
+		}
+		return
+	}
+	if ki, ok := incidentKind[e.Kind]; ok {
+		if ki.open {
+			m.logOpen[openKey{e.Check, e.By, ki.kind}] = true
+		} else {
+			delete(m.logOpen, openKey{e.Check, e.By, ki.kind})
+		}
+	}
 }
 
 // appendEvent logs an event (m.mu held) and queues it for notification.
@@ -86,6 +114,7 @@ func (m *Monitor) appendEvent(e Event) {
 	}
 	e.Notified = m.shouldNotify(e)
 	m.events = append(m.events, e)
+	m.trackOpen(e)
 	m.eventsSinceCompact++
 	if m.eventsSinceCompact > maxEvents {
 		m.compactEvents()
@@ -311,7 +340,7 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 	if c.peer && !c.online {
 		// NetBird says the peer is away (a laptop on the road): not an outage. Forget the counters
 		// so it doesn't come back as "down" or "up"; the offline/online events cover it.
-		if a.Down || a.LatHigh || a.LossHigh {
+		if a.Down || a.LatHigh || a.LossHigh || m.logOpen[openKey{c.ID, r.Runner, EvDown}] || m.logOpen[openKey{c.ID, r.Runner, EvLatency}] || m.logOpen[openKey{c.ID, r.Runner, EvLoss}] {
 			m.appendEvent(Event{Check: c.ID, By: r.Runner, Name: c.Name, Kind: EvCleared,
 				Message: c.Name + " disconnected from NetBird – no longer checked as an outage"})
 			m.stateDirty = true
@@ -375,6 +404,9 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		}
 		ev(up, EvUp, false, msg)
 	}
+	if !a.Down && a.OKs >= s.UpAfter && m.logOpen[openKey{c.ID, r.Runner, EvDown}] {
+		ev(a.okSince, EvUp, false, fmt.Sprintf("%s is up again", c.Name))
+	}
 	if a.Down {
 		return
 	}
@@ -415,6 +447,9 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 			}
 		}
 	}
+	if !a.LatHigh && a.latCount == 0 && m.logOpen[openKey{c.ID, r.Runner, EvLatency}] { // open only in the log
+		ev(r.Time, EvLatencyOK, false, fmt.Sprintf("%s: latency normal", c.Name))
+	}
 	// packet loss over the last 5 measurements
 	if c.Kind == checks.Ping {
 		a.recentLoss = push(a.recentLoss, r.Loss, 5)
@@ -441,6 +476,8 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 				end = a.lossTimes[0]
 			}
 			ev(end, EvLossOK, false, fmt.Sprintf("%s: no packet loss any more", c.Name))
+		} else if !a.LossHigh && avg == 0 && m.logOpen[openKey{c.ID, r.Runner, EvLoss}] { // open only in the log
+			ev(r.Time, EvLossOK, false, fmt.Sprintf("%s: no packet loss any more", c.Name))
 		}
 	}
 	// certificate expiry

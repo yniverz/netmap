@@ -89,6 +89,7 @@ type Monitor struct {
 	alerts             map[key]*alertState
 	events             []Event
 	lastEventID        int64
+	logOpen            map[openKey]bool // incidents the event log has open (trackOpen)
 	eventsSinceCompact int
 	stateDirty         bool
 	routes             map[key][]RouteEntry

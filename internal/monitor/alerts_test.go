@@ -442,3 +442,30 @@ func TestHealth(t *testing.T) {
 		t.Fatalf("failing notifications: %v", why)
 	}
 }
+
+// the log has a "down" open but the engine lost that state (older version, restart, reset): the first
+// answers close it, so the incident doesn't run on until some later "up" (seen 2026-12-05)
+func TestLogOnlyIncidentClosesWhenAnswering(t *testing.T) {
+	m, _ := newTest(t)
+	m.mu.Lock()
+	m.appendEvent(Event{Check: "ping:a", By: Server, Name: "Site A", Kind: EvDown, Problem: true, Message: "Site A is down", Time: time.Now().Add(-48 * time.Hour)})
+	m.appendEvent(Event{Check: "ping:a", By: Server, Name: "Site A", Kind: EvLatency, Problem: true, Message: "slow", Time: time.Now().Add(-47 * time.Hour)})
+	m.mu.Unlock()
+	ok := checks.Result{Check: "ping:a", Runner: Server, Time: time.Now(), Sent: 5, Received: 5, Min: 9, Med: 10, Max: 11}
+	m.record(ok)
+	if k := kinds(m); k != "down,latency,latency_ok" {
+		t.Fatalf("one answer: latency closes (no normal level to judge), down waits for up_after: %q", k)
+	}
+	ok.Time = ok.Time.Add(time.Minute)
+	m.record(ok)
+	if k := kinds(m); k != "down,latency,latency_ok,up" {
+		t.Fatalf("second answer: up, got %q", k)
+	}
+	if in := m.Incidents("ping:a", 10, time.Time{}); len(in.Current) != 0 || len(in.Past) != 2 || in.Past[0].End.IsZero() {
+		t.Fatalf("both incidents over with an end: %+v", in)
+	}
+	m.record(ok)
+	if k := kinds(m); k != "down,latency,latency_ok,up" {
+		t.Errorf("closed once only, got %q", k)
+	}
+}
