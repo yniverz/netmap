@@ -127,7 +127,7 @@ netmap checks what it draws – no separate monitoring configuration:
 
 * every **NetBird peer** (ping of its mesh IP; peers NetBird reports offline show as *offline*, not as an alarm),
 * every box with an **address** (Proxmox guests, hosts, devices: ping), every **service chip** (TCP connect),
-* every **reverse-proxy service** (HTTPS request: up below 500, certificate expiry – degraded 14 days before),
+* every **reverse-proxy service**, in three layers (see below),
 * extra targets from the overlay's `checks:` (e.g. a site's public address, public resolvers).
 
 Pings are SmokePing-style bursts (5 echoes every minute, 1 s apart – routers often answer pings to their own
@@ -139,6 +139,23 @@ Every pinged target is also **traced every 2 minutes** (configurable, 1–60 min
 history keeps only changes; a new route has to be seen twice in a row before it counts (load-balanced paths would
 flap otherwise). On Linux traceroute needs no privileges either (unprivileged ICMP socket + `IP_RECVERR`, like
 `tracepath`); `netmap trace <host>` and `netmap ping <host>` run one measurement from the command line.
+
+**Reverse-proxy services in three layers** – all derived from NetBird's service list, nothing to configure:
+
+* **front door** – the proxy cluster's public path, once per cluster, every minute, through one of its services
+  that the proxy answers itself (an SSO-protected one: the login redirect never touches a backend);
+* **backend** – every service target, requested directly from netmap the way the proxy would (same Host header,
+  backend certificate not verified, no secrets sent), every minute; any answer below 500 means the app answers
+  (a 401/403 without the proxy's headers still does). Only where netmap may reach it: its own networks, or – when
+  netmap runs on a NetBird peer – a NetBird policy that lets its peer reach the target on that port. Targets it
+  may not reach are listed as "not checked directly" with the reason; a target that has never answered netmap
+  (a host firewall NetBird doesn't know about) shows as unknown and never alerts until it has answered once;
+* **end to end** – every domain through the whole public path every 10 minutes (every minute while it fails):
+  the certificate (degraded 14 days before expiry) and "this service works in the proxy". Its alerts wait while
+  its front door or backend is down – that one was reported already.
+
+Port checks of map boxes (service chips) that a backend check covers are dropped. A service can be left out
+completely with the overlay hint `monitor: false`.
 
 **The path under the tunnel** – inside NetBird every peer is one hop away, so a peer's traceroute says little. When
 netmap runs on a NetBird peer, it can also trace the *internet* path the tunnel takes: give it the output of

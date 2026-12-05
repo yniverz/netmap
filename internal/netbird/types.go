@@ -171,9 +171,10 @@ type Service struct {
 			Header  string `json:"header"`
 		} `json:"header_auths"`
 	} `json:"auth"`
-	AccessGroups []string        `json:"access_groups"`
-	Targets      []ServiceTarget `json:"targets"`
-	Meta         struct {
+	AccessGroups   []string        `json:"access_groups"`
+	Targets        []ServiceTarget `json:"targets"`
+	PassHostHeader bool            `json:"pass_host_header"`
+	Meta           struct {
 		Status string `json:"status"`
 	} `json:"meta"`
 }

@@ -40,6 +40,7 @@ type alertState struct {
 	baselineAt  time.Time
 	CertWarned  bool
 	Online      *bool
+	Answered    bool          // backend checks: answered netmap at least once (before that: no alerts)
 	route       *checks.Route // established route
 	candidate   *checks.Route
 	candCount   int
@@ -124,6 +125,19 @@ func (m *Monitor) shouldNotify(e Event) bool {
 	if (e.Kind == EvShift || e.Kind == EvJitter) && m.inOpenGroup(e.Check, e.By) {
 		return false // part of an open "checks at once" incident, which was sent already
 	}
+	if e.Problem && m.lowerLayerFailing(e.Check, e.By) {
+		return false // the service's front door or backend is down: that one was reported
+	}
+	if e.Kind == EvUp {
+		for i := len(m.events) - 1; i >= 0; i-- { // up again after a down that wasn't sent: no news either
+			if p := m.events[i]; p.Check == e.Check && p.By == e.By && p.Kind == EvDown {
+				if !p.Notified {
+					return false
+				}
+				break
+			}
+		}
+	}
 	if cs := s.Checks[e.Check]; cs != nil {
 		if time.Now().Before(cs.MuteUntil) {
 			return false
@@ -164,6 +178,7 @@ type savedState struct {
 	LossHigh   bool      `json:"loss_high,omitempty"`
 	CertWarned bool      `json:"cert_warned,omitempty"`
 	Online     *bool     `json:"online,omitempty"`
+	Answered   bool      `json:"answered,omitempty"`
 }
 
 func (m *Monitor) loadState() {
@@ -180,7 +195,7 @@ func (m *Monitor) loadState() {
 		if n, _ := fmt.Sscanf(k, "%q %q", &key.check, &key.runner); n != 2 {
 			continue
 		}
-		m.alerts[key] = &alertState{Down: s.Down, DownSince: s.DownSince, LatHigh: s.LatHigh, LossHigh: s.LossHigh, CertWarned: s.CertWarned, Online: s.Online}
+		m.alerts[key] = &alertState{Down: s.Down, DownSince: s.DownSince, LatHigh: s.LatHigh, LossHigh: s.LossHigh, CertWarned: s.CertWarned, Online: s.Online, Answered: s.Answered}
 	}
 }
 
@@ -188,8 +203,8 @@ func (m *Monitor) saveState() {
 	m.mu.RLock()
 	saved := map[string]savedState{}
 	for k, a := range m.alerts {
-		if a.Down || a.LatHigh || a.LossHigh || a.CertWarned || a.Online != nil {
-			saved[fmt.Sprintf("%q %q", k.check, k.runner)] = savedState{a.Down, a.DownSince, a.LatHigh, a.LossHigh, a.CertWarned, a.Online}
+		if a.Down || a.LatHigh || a.LossHigh || a.CertWarned || a.Online != nil || a.Answered {
+			saved[fmt.Sprintf("%q %q", k.check, k.runner)] = savedState{a.Down, a.DownSince, a.LatHigh, a.LossHigh, a.CertWarned, a.Online, a.Answered}
 		}
 	}
 	m.mu.RUnlock()
@@ -304,6 +319,17 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		a.Fails, a.OKs, a.Down, a.LatHigh, a.LossHigh = 0, 0, false, false, false
 		a.recent, a.recentLoss, a.latCount = nil, nil, 0
 		return
+	}
+	if c.Layer == LayerBackend {
+		// a backend that has never answered netmap is most likely closed to it on purpose (a host firewall,
+		// a rule NetBird doesn't show): no alerts until it answers once
+		if r.Received > 0 && !a.Answered {
+			a.Answered, m.stateDirty = true, true
+		}
+		if !a.Answered {
+			a.Fails, a.OKs = 0, 0
+			return
+		}
 	}
 	// at: when it really started or ended (the first measurement of the streak), not when the rule fired
 	ev := func(at time.Time, kind string, problem bool, msg string) {
@@ -438,4 +464,26 @@ func (m *Monitor) peerOnline(c *Check, online bool) {
 	}
 	v := online
 	a.Online = &v
+}
+
+// lowerLayerFailing: for an end-to-end service check, whether its cluster's front door or one of the
+// service's backend checks is failing right now (m.mu held).
+func (m *Monitor) lowerLayerFailing(check, by string) bool {
+	c := m.checks[check]
+	if c == nil || c.Layer != LayerService {
+		return false
+	}
+	failing := func(id string) bool {
+		a := m.alerts[key{id, by}]
+		return a != nil && (a.Down || a.Fails > 0)
+	}
+	if c.front != "" && failing(c.front) {
+		return true
+	}
+	for id, o := range m.checks {
+		if o.Layer == LayerBackend && o.Service == c.Service && failing(id) {
+			return true
+		}
+	}
+	return false
 }

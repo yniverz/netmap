@@ -19,6 +19,13 @@ function saveOpen() { try { localStorage.setItem('netmap.monitor.open', JSON.str
 const st = { open: loadOpen(), tab: 'overview', sel: null, range: '1d', compare: new Set(), q: '', group: '', sort: 'state', states: new Set(), evKind: '', evProblem: false };
 const keyOf = c => c.id + '|' + c.by;
 const groupOf = id => id.split(':')[0];
+// reverse-proxy service checks come in three layers (see the README)
+const LAYER_SHORT = { front: 'front door', backend: 'backend', service: 'end to end' };
+const LAYER_TEXT = {
+  front: 'Front door of the proxy cluster: the public path up to the reverse proxy, through a service the proxy answers itself. Checked every minute for all services of the cluster.',
+  backend: 'The service\'s backend, requested directly from netmap the way the proxy would (any answer below 500 = up). Checked every minute.',
+  service: 'The domain end to end through the proxy: certificate and "this service works in the proxy". Every 10 minutes (every minute while it fails); its alerts wait while the front door or the backend is down.',
+};
 const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
 
 // ---------- routing ----------
@@ -99,6 +106,8 @@ function renderOverview() {
   const slow = OV.checks.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
   h += '<h3>Highest latency now</h3><div class="card"><table class="t">' + slow.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td>${esc(x.name)}</td><td class="mono">${fmtMs(x.last.med)}</td><td>${x.baseline ? '<span class="muted">normal ' + fmtMs(x.baseline) + '</span>' : ''}</td><td>${sparkSVG(x.spark, 120, 22)}</td></tr>`).join('') + '</table></div>';
+  if ((OV.unchecked || []).length) h += `<h3>Not checked directly <span class="cnt">${OV.unchecked.length}</span></h3><div class="card"><div class="muted" style="margin-bottom:6px">Service backends netmap may not reach from where it runs – covered only by their end-to-end check.</div><table class="t">` +
+    OV.unchecked.map(u => `<tr><td>${esc(u.domain)}</td><td class="mono">${esc(u.target)}</td><td class="muted">${esc(u.reason)}</td></tr>`).join('') + '</table></div>';
   $('#v-overview').innerHTML = h;
 }
 // incidents referenced by "this is expected…" buttons
@@ -170,7 +179,7 @@ function renderChecks() {
   }
   const crow = c => {
     const k = keyOf(c);
-    const sub = [c.kind + (c.port ? ' :' + c.port : ''), c.by, c.last?.received ? fmtMs(c.last.med) : (c.last?.error || '').slice(0, 30), c.last?.loss > 0 && c.last.loss < 1 ? Math.round(c.last.loss * 100) + '% loss' : '', c.avail?.['1d'] >= 0 ? pct(c.avail['1d']) + ' 24h' : ''].filter(Boolean).join(' · ');
+    const sub = [(LAYER_SHORT[c.layer] || c.kind) + (c.port ? ' :' + c.port : ''), c.by, c.last?.received ? fmtMs(c.last.med) : (c.last?.error || '').slice(0, 30), c.last?.loss > 0 && c.last.loss < 1 ? Math.round(c.last.loss * 100) + '% loss' : '', c.avail?.['1d'] >= 0 ? pct(c.avail['1d']) + ' 24h' : ''].filter(Boolean).join(' · ');
     return `<div class="crow ${k === st.sel ? 'sel' : ''}" data-k="${esc(k)}"><span class="dot ${c.state}" title="${esc(c.state + (c.reason ? ': ' + c.reason : ''))}"></span><span><div class="n">${esc(c.name)}${c.muted_until ? ' 🔕' : ''}</div><div class="s">${esc(sub)}</div></span>${sparkSVG(c.spark, 110, 24)}</div>`;
   };
   if (!rows.length) { $('#crows').innerHTML = `<div class="muted" style="padding:12px">No checks match${filtered ? ` the filter${st.states.size ? ' (state: ' + esc([...st.states].join(', ')) + ')' : ''}. <button class="btn" data-clear-filters="1">clear filters</button>` : '.'}</div>`; return; }
@@ -332,7 +341,8 @@ function updateDetailHead(c) {
   const el = $('#dhead'); if (!el) return;
   const l = c.last || {};
   el.innerHTML = `<h2><span class="dot ${c.state}"></span> ${esc(c.name)}<button class="xbtn" data-deselect="1" title="close (or click the check in the list again)">×</button></h2>
-    <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./">on the map</a>` : ''}</div>
+    <div class="muted mono">${esc(c.kind)} ${esc(c.target)}${c.port ? ':' + c.port : ''}${c.host ? ' (Host: ' + esc(c.host) + ')' : ''} · every ${c.interval} s · by ${esc(c.by)}${c.node ? ` · <a href="./">on the map</a>` : ''}</div>
+    ${LAYER_TEXT[c.layer] ? `<div class="muted" style="font-size:12px;margin-top:2px">${LAYER_TEXT[c.layer]}</div>` : ''}
     <div class="badges"><span class="badge ${c.state}">${esc(c.state)}</span>${(c.alerts || []).filter(a => a !== c.state).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join('')}${c.muted_until ? `<span class="badge">muted until ${when(c.muted_until)}</span>` : ''}${c.since ? `<span class="badge down">down for ${ago(c.since)}</span>` : ''}</div>
     <div class="avail"><div>now<b>${l.received ? fmtMs(l.med) : '–'}</b></div><div>normal (24 h)<b>${fmtMs(c.baseline)}</b></div><div>loss<b>${l.sent ? Math.round(l.loss * 100) + '%' : '–'}</b></div>${['1d', '7d', '30d'].map(r => `<div>uptime ${r}<b>${pct(c.avail?.[r])}</b></div>`).join('')}${l.cert_expiry ? `<div>certificate<b>${esc(l.cert_expiry.slice(0, 10))}</b></div>` : ''}${c.route_hops ? `<div>route<b>${c.route_hops} hops</b></div>` : ''}</div>
     ${c.reason ? `<div class="reason ${c.state}"><b>${esc(c.state)}:</b> ${esc(c.reason)}</div>` : ''}

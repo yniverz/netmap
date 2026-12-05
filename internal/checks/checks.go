@@ -26,6 +26,9 @@ const (
 	Ping = "ping"
 	TCP  = "tcp"
 	HTTP = "http"
+	// Backend requests a reverse-proxy service's target directly, the way the proxy would (Host header of the
+	// public domain, certificate not verified – backends often use self-signed ones). Up = any answer below 500.
+	Backend = "backend"
 )
 
 // Spec says what to measure.
@@ -34,6 +37,7 @@ type Spec struct {
 	Kind     string `json:"kind"`
 	Target   string `json:"target"`         // host or IP (ping, tcp), URL (http)
 	Port     int    `json:"port,omitempty"` // tcp
+	Host     string `json:"host,omitempty"` // backend: Host header to send
 	Count    int    `json:"count,omitempty"`
 	Interval int    `json:"interval"` // seconds
 }
@@ -78,6 +82,13 @@ func Run(ctx context.Context, s Spec) Result {
 		r.Sent = 1
 		var d time.Duration
 		d, r.Status, r.CertExpiry, err = httpCheck(ctx, s.Target)
+		if err == nil {
+			rtts = []time.Duration{d}
+		}
+	case Backend:
+		r.Sent = 1
+		var d time.Duration
+		d, r.Status, err = backendCheck(ctx, s.Target, s.Host)
 		if err == nil {
 			rtts = []time.Duration{d}
 		}
@@ -291,4 +302,42 @@ func httpCheck(ctx context.Context, url string) (time.Duration, int, time.Time, 
 		return d, resp.StatusCode, exp, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return d, resp.StatusCode, exp, nil
+}
+
+var backendClient = &http.Client{
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport: &http.Transport{
+		// the backend's own certificate isn't what this measures (the public one is checked end to end)
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+		DisableKeepAlives: true,
+		Proxy:             nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return dial(ctx, "tcp4", addr, 5*time.Second)
+		},
+	},
+}
+
+// backendCheck requests a service backend directly. Without the secrets the proxy may add (custom
+// headers, the user's identity) the app often answers 401/403/404 – that still proves it answers.
+func backendCheck(ctx context.Context, url, host string) (time.Duration, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	if host != "" {
+		req.Host = host
+	}
+	req.Header.Set("User-Agent", "netmap-check")
+	start := time.Now()
+	resp, err := backendClient.Do(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	d := time.Since(start)
+	resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return d, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return d, resp.StatusCode, nil
 }

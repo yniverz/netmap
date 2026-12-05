@@ -154,6 +154,7 @@ type Target struct {
 	Host    string   `json:"host,omitempty"`
 	Port    int      `json:"port,omitempty"`
 	Path    string   `json:"path,omitempty"`
+	Proto   string   `json:"proto,omitempty"` // http | https (NetBird target protocol)
 	Access  string   `json:"access,omitempty"`
 	Direct  bool     `json:"direct,omitempty"`
 	Enabled bool     `json:"enabled"`
@@ -172,6 +173,8 @@ type Service struct {
 	AuthText  string   `json:"auth_text"`
 	Groups    []string `json:"groups,omitempty"`
 	Targets   []Target `json:"targets"`
+	Cluster   string   `json:"cluster,omitempty"`   // proxy cluster serving it
+	PassHost  bool     `json:"pass_host,omitempty"` // the proxy sends the public Host header to the target
 	Note      string   `json:"note,omitempty"`
 	NoMonitor bool     `json:"no_monitor,omitempty"` // overlay: monitor: false (no HTTPS check)
 }
@@ -1167,7 +1170,7 @@ func (b *builder) services() {
 		}
 	}
 	for _, s := range b.s.Services {
-		ms := Service{ID: s.ID, Domain: s.Domain, Enabled: s.Enabled, Status: s.Meta.Status, Mode: s.Mode, Private: s.Private}
+		ms := Service{ID: s.ID, Domain: s.Domain, Enabled: s.Enabled, Status: s.Meta.Status, Mode: s.Mode, Private: s.Private, Cluster: s.Cluster, PassHost: s.PassHostHeader}
 		if h, ok := ov.Hints[s.Domain]; ok && h.Monitor != nil && !*h.Monitor {
 			ms.NoMonitor = true
 		}
@@ -1192,7 +1195,7 @@ func (b *builder) services() {
 		}
 		var pathRules []string
 		for _, t := range s.Targets {
-			mt := Target{Host: t.Host, Port: t.Port, Path: t.Path, Access: t.AccessAction, Direct: t.Options.DirectUpstream, Enabled: t.Enabled}
+			mt := Target{Host: t.Host, Port: t.Port, Path: t.Path, Proto: t.Protocol, Access: t.AccessAction, Direct: t.Options.DirectUpstream, Enabled: t.Enabled}
 			if t.AccessAction != "" && t.AccessAction != "inherit" {
 				p := t.Path
 				if p == "" {

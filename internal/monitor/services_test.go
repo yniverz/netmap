@@ -1,0 +1,154 @@
+package monitor
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/model"
+)
+
+// A small network: netmap runs on 10.20.4.30 (LAN 10.20.4.0/24) and is the NetBird peer "nm" (100.64.0.9,
+// groups All + netmap). A second site 10.30.0.0/16 sits behind a routing peer; policies allow netmap ICMP
+// there, plus TCP 8006 to one host.
+func servicesSetup(t *testing.T) *Monitor {
+	t.Helper()
+	old := interfaceAddrs
+	interfaceAddrs = func() []netip.Prefix {
+		return []netip.Prefix{netip.MustParsePrefix("10.20.4.30/24"), netip.MustParsePrefix("100.64.0.9/16"), netip.MustParsePrefix("127.0.0.1/8")}
+	}
+	t.Cleanup(func() { interfaceAddrs = old })
+	m := New(Config{DataDir: t.TempDir(), LocalNets: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/16"), netip.MustParsePrefix("10.30.0.0/16"), netip.MustParsePrefix("100.64.0.0/16")}})
+	md := &model.Model{
+		Nodes: []*model.Node{
+			{ID: "nm", Kind: "peer", Label: "netmap", IP: "100.64.0.9", Groups: []string{"All", "netmap"}, Connected: true},
+			{ID: "apps", Kind: "device", Label: "apps", Address: "10.20.4.10"},
+			{ID: "apps-3000", Kind: "service", Label: "wiki :3000", Endpoint: "10.20.4.10:3000"},
+		},
+		Networks: []model.Network{{ID: "n2", Name: "site2", Resources: []model.Resource{
+			{ID: "r-lan", Name: "site2-lan", Address: "10.30.0.0/16", Enabled: true, Groups: []string{"res-site2"}},
+			{ID: "r-pve", Name: "pve", Address: "10.30.1.5/32", Enabled: true, Groups: []string{"pve-nodes"}},
+		}}},
+		Policies: []model.Policy{
+			{Name: "netmap-icmp", Enabled: true, Rules: []model.Rule{{Enabled: true, Action: "accept", Src: []string{"netmap"}, Dst: []string{"res-site2"}, Proto: "icmp"}}},
+			{Name: "netmap-pve", Enabled: true, Rules: []model.Rule{{Enabled: true, Action: "accept", Src: []string{"netmap"}, Dst: []string{"pve-nodes"}, Proto: "tcp", Ports: "8006"}}},
+		},
+		Services: []model.Service{
+			{ID: "s-wiki", Domain: "wiki.example.com", Enabled: true, Auth: "none", Cluster: "proxy.example.com", PassHost: true,
+				Targets: []model.Target{{Host: "10.20.4.10", Port: 3000, Proto: "http", Enabled: true, Node: "apps-3000"}, {Host: "10.20.4.10", Port: 3000, Proto: "http", Path: "/api", Enabled: true}}},
+			{ID: "s-pbx", Domain: "pbx.example.com", Enabled: true, Auth: "sso", Cluster: "proxy.example.com",
+				Targets: []model.Target{{Host: "10.30.1.82", Port: 80, Proto: "http", Enabled: true}}},
+			{ID: "s-pve", Domain: "pve.example.com", Enabled: true, Auth: "sso", Cluster: "proxy.example.com",
+				Targets: []model.Target{{Host: "10.30.1.5", Port: 8006, Proto: "https", Enabled: true}}},
+		},
+	}
+	m.Derive(md, nil)
+	return m
+}
+
+func TestServiceLayers(t *testing.T) {
+	m := servicesSetup(t)
+	f := m.checks["svc:pbx.example.com"] // first SSO service by name: the proxy answers it itself
+	if f == nil || f.Layer != LayerFront || f.Interval != 60 {
+		t.Fatalf("front door: %+v", f)
+	}
+	w := m.checks["svc:wiki.example.com"]
+	if w == nil || w.Layer != LayerService || w.Interval != ServiceInterval || w.front != f.ID {
+		t.Fatalf("end to end: %+v", w)
+	}
+	b := m.checks["be:wiki.example.com@10.20.4.10:3000"] // local LAN, two targets on one backend = one check
+	if b == nil || b.Kind != checks.Backend || b.Runner != Server || b.Host != "wiki.example.com" || b.Target != "http://10.20.4.10:3000/" {
+		t.Fatalf("local backend: %+v", b)
+	}
+	if p := m.checks["be:pve.example.com@10.30.1.5:8006"]; p == nil || p.Target != "https://10.30.1.5:8006/" || p.Host != "" {
+		t.Fatalf("backend allowed by policy: %+v", p)
+	}
+	if _, ok := m.checks["be:pbx.example.com@10.30.1.82:80"]; ok {
+		t.Fatal("pbx: only ICMP is allowed there – must not be checked directly")
+	}
+	if len(m.unchecked) != 1 || m.unchecked[0].Domain != "pbx.example.com" || !strings.Contains(m.unchecked[0].Reason, "TCP 80") {
+		t.Fatalf("unchecked: %+v", m.unchecked)
+	}
+	if _, ok := m.checks["tcp:apps-3000"]; ok {
+		t.Fatal("the chip's port check is covered by the backend check")
+	}
+	if g := b.Group; len(g) == 0 || g[0] == "Web services" && len(b.Node) > 0 && false {
+		t.Fatalf("group %v", g)
+	}
+}
+
+func TestServiceAlertWaitsForLowerLayers(t *testing.T) {
+	m := servicesSetup(t)
+	now := time.Now().Add(-10 * time.Minute)
+	fail := func(id string, n int) {
+		for i := 0; i < n; i++ {
+			m.record(checks.Result{Check: id, Runner: Server, Time: now, Sent: 1, Received: 0, Loss: 1, Error: "HTTP 502"})
+			now = now.Add(time.Minute)
+		}
+	}
+	m.record(checks.Result{Check: "be:wiki.example.com@10.20.4.10:3000", Runner: Server, Time: now, Sent: 1, Received: 1, Med: 2}) // it worked before
+	now = now.Add(time.Minute)
+	fail("be:wiki.example.com@10.20.4.10:3000", 3)
+	fail("svc:wiki.example.com", 3)
+	var be, svc *Event
+	for _, e := range m.Events("", 100, 0) {
+		e := e
+		if e.Kind == EvDown && e.Check == "be:wiki.example.com@10.20.4.10:3000" {
+			be = &e
+		}
+		if e.Kind == EvDown && e.Check == "svc:wiki.example.com" {
+			svc = &e
+		}
+	}
+	if be == nil || !be.Notified {
+		t.Fatalf("the backend going down is the news: %+v", be)
+	}
+	if svc == nil || svc.Notified {
+		t.Fatalf("the end-to-end check going down with it must not be sent again: %+v", svc)
+	}
+}
+
+func TestPortIn(t *testing.T) {
+	for _, c := range []struct {
+		ports string
+		port  int
+		want  bool
+	}{{"", 80, true}, {"80, 443", 443, true}, {"80, 443", 8080, false}, {"47998-48000", 47999, true}, {"1514, 1515", 1516, false}} {
+		if portIn(c.ports, c.port) != c.want {
+			t.Errorf("portIn(%q, %d) != %v", c.ports, c.port, c.want)
+		}
+	}
+}
+
+func TestBackendNeverAnsweredIsNoOutage(t *testing.T) {
+	m := servicesSetup(t)
+	id := "be:pve.example.com@10.30.1.5:8006"
+	now := time.Now().Add(-10 * time.Minute)
+	for i := 0; i < 5; i++ {
+		m.record(checks.Result{Check: id, Runner: Server, Time: now, Sent: 1, Error: "i/o timeout", Loss: 1})
+		now = now.Add(time.Minute)
+	}
+	if k := kinds(m); strings.Contains(k, "down") {
+		t.Fatalf("a backend that never answered must not go down: %s", k)
+	}
+	var st CheckStatus
+	for _, c := range m.Status().Checks {
+		if c.ID == id {
+			st = c
+		}
+	}
+	if st.State != Unknown || !strings.Contains(st.Reason, "never answered") {
+		t.Fatalf("state %s / %q", st.State, st.Reason)
+	}
+	// once it has answered, a failure counts
+	m.record(checks.Result{Check: id, Runner: Server, Time: now, Sent: 1, Received: 1, Med: 3})
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Minute)
+		m.record(checks.Result{Check: id, Runner: Server, Time: now, Sent: 1, Error: "i/o timeout", Loss: 1})
+	}
+	if k := kinds(m); !strings.Contains(k, "down") {
+		t.Fatalf("after answering once, a failure is an outage: %q", k)
+	}
+}

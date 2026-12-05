@@ -49,6 +49,10 @@ type Check struct {
 	Trace   bool   `json:"trace,omitempty"` // traceroute companion of a ping check
 	// Underlay marks the traceroute of the internet path under a peer's NetBird tunnel (ID "under:peer:…").
 	Underlay bool `json:"underlay,omitempty"`
+	// Layer of a reverse-proxy service check: "front" (the proxy cluster's public path, one per cluster),
+	// "backend" (the service's target, requested directly) or "service" (the domain end to end, slowly).
+	Layer string `json:"layer,omitempty"`
+	front string // service layer: the front-door check of its cluster
 	// Group is where the target sits, derived from the map: [site, host] for map boxes, ["Web services",
 	// parent domain] for reverse-proxy services, ["Internet"] for extra checks without a box.
 	Group  []string `json:"group,omitempty"`
@@ -98,6 +102,7 @@ type Monitor struct {
 	patterns           []*Pattern
 	group              groupState
 	links              map[string]nbstatus.Link // netmap's own NetBird connections, by mesh IP
+	unchecked          []Unchecked
 	linksAt            time.Time
 	linksErr           string
 	started            time.Time
@@ -173,20 +178,7 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 				Runner: m.runnerFor(n.Address), Node: n.ID})
 		}
 	}
-	for _, s := range md.Services {
-		if !s.Enabled || s.Mode != "" && s.Mode != "http" || s.NoMonitor {
-			continue
-		}
-		r := Server
-		if s.Private {
-			if !m.HasProbes() {
-				continue
-			}
-			r = Probe
-		}
-		add(&Check{Spec: checks.Spec{ID: "svc:" + s.Domain, Kind: checks.HTTP, Target: "https://" + s.Domain + "/"}, Name: s.Domain,
-			Runner: r, Service: s.ID})
-	}
+	unchecked := m.deriveServices(md, add)
 	if ov != nil {
 		for _, c := range ov.Checks {
 			r := c.Runner
@@ -203,8 +195,9 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 	place := placer(md)
 	for _, c := range out {
 		switch {
-		case c.Service != "":
-			c.Group = []string{"Web services", parentDomain(c.Name)}
+		case len(c.Group) > 0: // set where it was derived (service checks)
+		case c.Layer == LayerBackend && c.Node != "":
+			c.Group = place(c.Node) // where the backend runs
 		case c.Node != "":
 			c.Group = place(c.Node)
 		}
@@ -229,7 +222,9 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 		}
 	}
 	m.syncUnderlay(out)
+	dropCoveredPorts(out)
 	m.checks = out
+	m.unchecked = unchecked
 	now := time.Now()
 	for id := range out {
 		if _, ok := m.nextRun[id]; !ok {
@@ -317,6 +312,11 @@ func (m *Monitor) Run(ctx context.Context) {
 					r := checks.Run(cctx, c.Spec)
 					r.Runner = Server
 					m.record(r)
+					if c.Layer == LayerService && r.Received == 0 {
+						m.mu.Lock() // a slow check that fails: look again in a minute, not in ten
+						m.nextRun[c.ID] = time.Now().Add(time.Minute)
+						m.mu.Unlock()
+					}
 				}
 				cancel()
 				m.mu.Lock()
@@ -457,6 +457,8 @@ type Status struct {
 	Nodes    map[string]string    `json:"nodes"`
 	Services map[string]string    `json:"services"`
 	Probes   map[string]time.Time `json:"probes"`
+	// service targets netmap can't check directly (they're covered by the end-to-end check)
+	Unchecked []Unchecked `json:"unchecked,omitempty"`
 }
 
 var rank = map[string]int{Unknown: 0, Offline: 1, Up: 2, Degraded: 3, Down: 4}
@@ -469,6 +471,9 @@ func state(c *Check, r *checks.Result, a *alertState, now time.Time) string {
 	}
 	if r == nil || now.Sub(r.Time) > time.Duration(3*c.Interval+30)*time.Second {
 		return Unknown
+	}
+	if c.Layer == LayerBackend && (a == nil || !a.Answered) {
+		return Unknown // never answered netmap: not reachable from here, not "down"
 	}
 	if a != nil && a.Down {
 		return Down
@@ -488,6 +493,9 @@ func reason(c *Check, r *checks.Result, a *alertState, s *Settings, now time.Tim
 	}
 	if r == nil {
 		return "not measured yet"
+	}
+	if c.Layer == LayerBackend && (a == nil || !a.Answered) && r.Received == 0 {
+		return "has never answered netmap (" + r.Error + ") – probably closed to it on purpose (a firewall on the host or on the way); no alerts until it answers once"
 	}
 	if age := now.Sub(r.Time); age > time.Duration(3*c.Interval+30)*time.Second {
 		return "no result for " + fmtDur(age)
@@ -572,7 +580,7 @@ func (m *Monitor) Status() Status {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	now := time.Now()
-	st := Status{Nodes: map[string]string{}, Services: map[string]string{}, Probes: map[string]time.Time{}}
+	st := Status{Nodes: map[string]string{}, Services: map[string]string{}, Probes: map[string]time.Time{}, Unchecked: m.unchecked}
 	for p, t := range m.probes {
 		st.Probes[p] = t
 	}
