@@ -307,7 +307,10 @@ func TestL4Services(t *testing.T) {
 		l4("s-elsewhere", "x.site2.proxy.example.com", "tcp", "site2.proxy.example.com", 1600, "192.0.2.0/24"),
 		l4("s-orphan", "y.nowhere.example.com", "tcp", "nowhere.example.com", 1700),
 		l4("s-lan", "z.lan.proxy.example.com", "tcp", "lan.proxy.example.com", 1800, "10.20.4.0/24"),
+		l4("s-routed", "pve2.site2.proxy.example.com", "tcp", "site2.proxy.example.com", 8006, "10.30.0.0/16"),
 	)
+	// the policy netmap-pve allows TCP 8006 to pve-nodes: make the instance one
+	md.Networks[0].Resources = append(md.Networks[0].Resources, model.Resource{ID: "r-px", Name: "px-a", Address: "10.30.1.116/32", Enabled: true, Groups: []string{"pve-nodes"}})
 	m.Derive(md, nil)
 	for _, box := range []string{"px-a", "px-b"} {
 		c := m.checks["l4:agent.site2.proxy.example.com@"+box]
@@ -318,6 +321,9 @@ func TestL4Services(t *testing.T) {
 	}
 	if c := m.checks["l4:secure.site2.proxy.example.com@px-a"]; c == nil || c.Hold != 0 || !slices.Equal(c.onlyProbes, []string{"site2"}) {
 		t.Fatalf("tls port (no hold, no ranges = any probe in that network): %+v", c)
+	}
+	if c := m.checks["l4:pve2.site2.proxy.example.com@px-a"]; c == nil || c.Runner != Server {
+		t.Fatalf("a NetBird policy lets netmap reach the port and the range holds the instance (masquerading gateway): %+v", c)
 	}
 	if c := m.checks["l4:z.lan.proxy.example.com@px-l"]; c == nil || c.Runner != Server {
 		t.Fatalf("an instance on netmap's own LAN, range admits it: %+v", c)

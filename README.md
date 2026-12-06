@@ -175,7 +175,9 @@ completely with the overlay hint `monitor: false`.
 domain to request. NetBird doesn't say where a proxy instance runs, so the overlay marks the box(es) running an
 instance of a cluster with `proxy_cluster: <cluster>`; every such instance gets a **port** check of each of the
 cluster's L4 services, every minute. It is run by whoever the service's allowed source ranges admit – netmap
-itself only on its own LAN, otherwise a probe sitting in the instance's network (no NetBird policy needed). For
+itself on its own LAN (or through a NetBird route when a policy allows it and a range holds the instance's address:
+the routing peer masquerades to its address there), otherwise a probe sitting in the instance's network (no
+NetBird policy needed). For
 TCP the connection is held open for 3 s: the proxy accepts first, then connects to the backend through the mesh
 and closes the client when it can't, so a connection that stays open means the relay works (a backend that
 silently drops packets only shows after the proxy's 30 s dial timeout – the backend check covers that). TLS

@@ -245,8 +245,9 @@ func (m *Monitor) deriveL4(md *model.Model, reach *reacher, s model.Service, add
 }
 
 // allowedFrom narrows a placement to checkers whose source address the service's allowed ranges admit: the
-// server only when it reaches the address on a directly attached network inside a range (through NetBird the
-// proxy sees a routing peer's address), probes when one of their networks overlaps a range.
+// server when it reaches the address on a directly attached network inside a range, or through NetBird when a
+// range holds the address itself (the routing peer masquerades to its own address in that network); probes
+// when one of their networks overlaps a range.
 func (m *Monitor) allowedFrom(reach *reacher, host, runner string, only []string, cidrs []netip.Prefix) (string, []string, string) {
 	overlaps := func(nets []netip.Prefix) bool {
 		for _, n := range nets {
@@ -260,10 +261,17 @@ func (m *Monitor) allowedFrom(reach *reacher, host, runner string, only []string
 	}
 	if runner == Server {
 		if ip, err := netip.ParseAddr(host); err == nil {
+			direct := false
 			for _, l := range reach.local {
-				if l.Contains(ip) && overlaps([]netip.Prefix{l}) {
-					return Server, nil, ""
+				if l.Contains(ip) {
+					direct = true
+					if overlaps([]netip.Prefix{l}) {
+						return Server, nil, ""
+					}
 				}
+			}
+			if !direct && ip.IsPrivate() && overlaps([]netip.Prefix{netip.PrefixFrom(ip, ip.BitLen())}) {
+				return Server, nil, "" // through a routing peer in that network
 			}
 		}
 		only = m.probesIn(host)
