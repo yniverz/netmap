@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yniverz/netmap/internal/analyst"
 	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/model"
 	"github.com/yniverz/netmap/internal/monitor"
@@ -30,6 +31,7 @@ type Config struct {
 	NetBird     *netbird.Client
 	Proxmox     *proxmox.Client  // optional
 	Monitor     *monitor.Monitor // optional
+	Analyst     *analyst.Analyst // optional (set later with SetAnalyst)
 	OverlayPath string
 	// OverlayInline, when set, is the overlay itself (from NETMAP_OVERLAY_YAML) and wins over OverlayPath.
 	OverlayInline string
@@ -69,6 +71,16 @@ type Server struct {
 	syncMu  sync.Mutex
 	trigger chan chan struct{}
 }
+
+// Model returns the current map (nil before the first sync).
+func (s *Server) Model() *model.Model {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.model
+}
+
+// SetAnalyst enables incident analyses (call before Handler).
+func (s *Server) SetAnalyst(a *analyst.Analyst) { s.cfg.Analyst = a }
 
 func New(cfg Config) *Server {
 	if cfg.Log == nil {
@@ -314,8 +326,17 @@ func (s *Server) Handler() http.Handler {
 		q := r.URL.Query()
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		before, _ := time.Parse(time.RFC3339Nano, q.Get("before"))
-		return s.cfg.Monitor.Incidents(q.Get("check"), limit, before)
+		incs := s.cfg.Monitor.Incidents(q.Get("check"), limit, before)
+		if s.cfg.Analyst != nil {
+			s.cfg.Analyst.Annotate(&incs)
+		}
+		return incs
 	}))
+	mux.HandleFunc("GET /api/monitor/analyst", s.handleAnalystInfo)
+	mux.HandleFunc("POST /api/monitor/analyse", s.handleAnalyse)
+	mux.HandleFunc("GET /api/monitor/analyses/{id}/prompt", s.handleAnalysisPrompt)
+	mux.HandleFunc("GET /api/analyst/next", s.handleAnalystNext)
+	mux.HandleFunc("POST /api/analyst/result", s.handleAnalystResult)
 	mux.HandleFunc("GET /api/monitor/route", s.monitorGet(func(r *http.Request) any {
 		return s.cfg.Monitor.Route(r.URL.Query().Get("check"), r.URL.Query().Get("by"))
 	}))
@@ -336,7 +357,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// probes authenticate with their own bearer token (checked in the handlers)
-		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && r.URL.Path != "/healthz/monitor" && !strings.HasPrefix(r.URL.Path, "/api/probe/") {
+		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && r.URL.Path != "/healthz/monitor" && !strings.HasPrefix(r.URL.Path, "/api/probe/") &&
+			!strings.HasPrefix(r.URL.Path, "/api/analyst/") { // the analysis worker has its own token too
 			got := r.Header.Get("X-Netmap-Key")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.ProxyKey)) != 1 {
 				http.Error(w, "forbidden", http.StatusForbidden)
@@ -587,3 +609,107 @@ func (s *Server) handleProbeResults(w http.ResponseWriter, r *http.Request) {
 
 // ErrNoToken is returned by config loading when no NetBird token is configured.
 var ErrNoToken = errors.New("no NetBird token: set NETMAP_NETBIRD_TOKEN or NETMAP_NETBIRD_TOKEN_FILE")
+
+// ---------------------------------------------------------------- incident analyses
+
+func (s *Server) analystOn(w http.ResponseWriter) bool {
+	if s.cfg.Analyst == nil {
+		http.Error(w, "incident analysis is off", http.StatusNotFound)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleAnalystInfo(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Analyst == nil {
+		writeJSONResp(w, map[string]any{"enabled": false})
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	jobs := s.cfg.Analyst.Jobs(limit)
+	for i := range jobs {
+		jobs[i].Raw = "" // the answer as the model wrote it stays on disk; the UI shows the restored one
+	}
+	writeJSONResp(w, map[string]any{"enabled": true, "backends": s.cfg.Analyst.Backends(r.Context()), "jobs": jobs})
+}
+
+func (s *Server) handleAnalyse(w http.ResponseWriter, r *http.Request) {
+	if !s.monitorWrite(w, r) || !s.analystOn(w) {
+		return
+	}
+	var req struct {
+		Incident string `json:"incident"`
+		Backend  string `json:"backend"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.Incident == "" {
+		http.Error(w, "need {incident, backend?}", http.StatusBadRequest)
+		return
+	}
+	id, err := s.cfg.Analyst.Request(req.Incident, req.Backend)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSONResp(w, map[string]string{"job": id})
+}
+
+func (s *Server) handleAnalysisPrompt(w http.ResponseWriter, r *http.Request) {
+	if !s.analystOn(w) {
+		return
+	}
+	txt, err := s.cfg.Analyst.Prompt(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	io.WriteString(w, txt)
+}
+
+func (s *Server) workerAuth(w http.ResponseWriter, r *http.Request) bool {
+	if !s.analystOn(w) {
+		return false
+	}
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !s.cfg.Analyst.WorkerAuth(tok) {
+		http.Error(w, "unknown worker", http.StatusUnauthorized)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleAnalystNext(w http.ResponseWriter, r *http.Request) {
+	if !s.workerAuth(w, r) {
+		return
+	}
+	job, err := s.cfg.Analyst.NextRemote(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if job == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSONResp(w, job)
+}
+
+func (s *Server) handleAnalystResult(w http.ResponseWriter, r *http.Request) {
+	if !s.workerAuth(w, r) {
+		return
+	}
+	var res analyst.WorkerResult
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&res); err != nil || res.ID == "" {
+		http.Error(w, "bad result", http.StatusBadRequest)
+		return
+	}
+	if err := s.cfg.Analyst.RemoteResult(res); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

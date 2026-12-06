@@ -110,6 +110,7 @@ function syncHash() { // keep the URL in step with the filter without re-routing
 async function load() {
   try {
     OV = await api('monitor/overview');
+    if (!ANALYST) ANALYST = await api('monitor/analyst').catch(() => ({ enabled: false }));
     DNSINFO = (OV.dns || []).join(', ');
     $('#status').textContent = `${OV.checks.filter(c => !c.mirror).length} checks · updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
     $('#status').classList.remove('bad');
@@ -153,11 +154,63 @@ function renderOverview() {
     OV.unchecked.map(u => `<tr><td>${esc(u.domain)}</td><td class="mono">${esc(u.target)}</td><td class="muted">${esc(u.reason)}</td></tr>`).join('') + '</table></div>';
   $('#v-overview').innerHTML = h;
 }
+// the incident whose shading lies under a click in a chart (the narrowest one when they overlap)
+function pickChartIncident(svg, clientX) {
+  let best = null;
+  svg.querySelectorAll('rect.gmark[data-mark]').forEach(r => {
+    const b = r.getBoundingClientRect();
+    if (clientX >= b.left - 3 && clientX <= b.right + 3 && (!best || b.width < best.w)) best = { t0: +r.dataset.mark, w: b.width };
+  });
+  if (!best) return false;
+  document.querySelectorAll('#cdetail rect.gmark[data-mark]').forEach(r => r.classList.toggle('sel', Math.abs(+r.dataset.mark - best.t0) < 1500));
+  const rows = [...document.querySelectorAll('#devents [data-start], #devents [data-gstart]')];
+  const row = rows.find(x => Math.abs(Date.parse(x.dataset.start || x.dataset.gstart) - best.t0) < 1500);
+  if (!row) return true;
+  document.querySelectorAll('#devents .flash').forEach(x => x.classList.remove('flash'));
+  for (let d = row.tagName === 'SUMMARY' ? row.parentElement : row.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  void row.offsetWidth; // restart the highlight animation
+  row.classList.add('flash');
+  row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  return true;
+}
 // incidents referenced by "this is expected…" buttons
 const INCREG = [];
 const reg = list => { INCREG.push(list); return INCREG.length - 1; };
 const anomalous = i => i.kind === 'shift' || i.kind === 'jitter';
 const expectBtn = list => `<button class="xpect" data-expect="${reg(list)}" title="mark as a known, recurring pattern – it then no longer alerts, but a missing or changed occurrence will">this is expected…</button>`;
+// ---------- incident analyses (an optional language model explains incidents) ----------
+let ANALYST = null; // {enabled, backends}
+const ANA_SEEN = new Set(); // jobs already shown in this render (one analysis can cover several incidents)
+const incId = i => `${i.check}|${i.by}|${i.kind}|${Math.floor(Date.parse(i.start) / 1000)}`;
+const CONF = { high: 'up', medium: 'warn', low: 'warn', unclear: '' };
+function linkNames(text, links) {
+  let h = esc(text);
+  Object.entries(links || {}).sort((a, b) => b[0].length - a[0].length).forEach(([name, node]) => {
+    h = h.split(esc(name)).join(`<a href="./#node=${encodeURIComponent(node)}" title="show on the map">${esc(name)}</a>`);
+  });
+  return h;
+}
+function anaBlock(i) {
+  if (!ANALYST?.enabled || st.tab === 'overview' || INSTANT.has(i.kind) || i.kind === 'offline' || i.by === 'netbird') return '';
+  const a = i.analysis;
+  if (!a) return `<div class="ana"><button class="anabtn" data-analyse="${esc(incId(i))}" title="ask the analysis backend what most likely caused this">explain</button></div>`;
+  if (a.status !== 'done') {
+    const what = a.status === 'running' ? 'analysing…' : a.status === 'queued' ? 'analysis queued' : 'analysis ' + a.status;
+    const why = a.waiting || a.error || '';
+    return `<div class="ana muted">🧠 ${esc(what)}${a.backend ? ' (' + esc(a.backend) + ')' : ''}${why ? ' – ' + esc(why) : ''}${a.status === 'failed' || a.status === 'expired' ? ` <button class="anabtn" data-analyse="${esc(incId(i))}">try again</button>` : ''}</div>`;
+  }
+  if (ANA_SEEN.has(a.job)) return `<div class="ana muted">🧠 ${esc(a.summary)} <span class="muted">(same analysis as above)</span></div>`;
+  ANA_SEEN.add(a.job);
+  const meta = [a.backend + (a.model ? ' · ' + a.model : ''), a.runtime_s ? Math.round(a.runtime_s) + ' s' : '', a.pseudonymized ? 'names replaced before sending' : 'sent with real names',
+    a.incidents > 1 ? `covers ${a.incidents} incidents` : '', a.interim ? 'made while it was still open' : '', a.finished ? when(a.finished) : ''].filter(Boolean).join(' · ');
+  return `<details class="ana"><summary>🧠 <span class="badge ${CONF[a.confidence] || ''}">${esc(a.confidence || '?')}</span> ${linkNames(a.summary, a.links)}</summary>
+    <div class="anab"><p>${linkNames(a.cause, a.links)}</p>
+    ${(a.evidence || []).length ? `<div class="muted">Evidence</div><ul>${a.evidence.map(x => `<li>${linkNames(x, a.links)}</li>`).join('')}</ul>` : ''}
+    ${(a.next_steps || []).length ? `<div class="muted">To check</div><ul>${a.next_steps.map(x => `<li>${linkNames(x, a.links)}</li>`).join('')}</ul>` : ''}
+    ${a.warn ? `<div class="warnt">⚠ ${esc(a.warn)}</div>` : ''}
+    <div class="muted anam">${esc(meta)} · <a href="api/monitor/analyses/${encodeURIComponent(a.job)}/prompt" target="_blank" rel="noopener">what the model saw</a> · <button class="anabtn" data-analyse="${esc(incId(i))}">analyse again</button>
+    <span class="muted"> – a likely cause, not a proof</span></div></div></details>`;
+}
 // a "many checks at once" incident: one row, unfolds to its checks (each opens its chart at that time)
 const memberKey = mb => mb.check + '|' + (mb.by === 'netbird' ? 'server' : mb.by);
 function groupIncRow(i, now) {
@@ -167,12 +220,13 @@ function groupIncRow(i, now) {
   const refs = ms.map(mb => ({ check: mb.check, by: mb.by, kind: mb.kind, start: i.start, end: i.end, name: mb.name }));
   return `<details class="incg"><summary class="inc ${now ? '' : 'past'}" data-gstart="${esc(i.start)}"><span class="ic">${INC_ICON.group}</span>
     <div class="ib"><div class="it"><b>${ms.length} checks at once</b> <span class="badge ${now ? 'warn' : ''}">${esc(INC_LABEL.group)}${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span>${refs.length ? expectBtn(refs) : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
-    <div class="iw">${right}</div></summary><div class="incg-body">${ms.map(mb => `<div class="inc ${now ? '' : 'past'}" data-k="${esc(memberKey(mb))}" data-start="${esc(mb.from || i.start)}"${(mb.to || i.end) ? ` data-end="${esc(mb.to || i.end)}"` : ''}><span class="ic">${INC_ICON[mb.kind] || ''}</span><div class="ib"><div class="it"><b>${esc(mb.name)}</b> <span class="badge">${esc(INC_LABEL[mb.kind] || mb.kind)}</span></div></div><div class="iw">${mb.from ? `<div class="muted" title="when this check itself was unusual – the incident lasts as long as several checks are">unusual ${new Date(mb.from).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${mb.to ? new Date(mb.to).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'now'}</div>` : ''}</div></div>`).join('')}</div></details>`;
+    <div class="iw">${right}</div></summary><div class="incg-body">${ms.map(mb => `<div class="inc ${now ? '' : 'past'}" data-k="${esc(memberKey(mb))}" data-start="${esc(mb.from || i.start)}"${(mb.to || i.end) ? ` data-end="${esc(mb.to || i.end)}"` : ''}><span class="ic">${INC_ICON[mb.kind] || ''}</span><div class="ib"><div class="it"><b>${esc(mb.name)}</b> <span class="badge">${esc(INC_LABEL[mb.kind] || mb.kind)}</span></div></div><div class="iw">${mb.from ? `<div class="muted" title="when this check itself was unusual – the incident lasts as long as several checks are">unusual ${new Date(mb.from).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – ${mb.to ? new Date(mb.to).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'now'}</div>` : ''}</div></div>`).join('')}</div></details>${outAna(anaBlock(i))}`;
 }
+const outAna = h => h ? `<div class="ana-out">${h}</div>` : '';
 function incRowNow(i) {
   if (i.kind === 'group') return groupIncRow(i, true);
   return `<div class="inc" data-k="${esc(incKey(i))}" data-start="${esc(i.start)}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
-    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge ${i.kind === 'down' ? 'down' : 'warn'}">${esc(INC_LABEL[i.kind] || i.kind)}</span>${i.by !== 'server' && i.by !== 'netbird' ? ` <span class="muted">from ${esc(i.by)}</span>` : ''}${anomalous(i) ? expectBtn([i]) : ''}</div><div class="im">${esc(i.start_msg)}</div></div>
+    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge ${i.kind === 'down' ? 'down' : 'warn'}">${esc(INC_LABEL[i.kind] || i.kind)}</span>${i.by !== 'server' && i.by !== 'netbird' ? ` <span class="muted">from ${esc(i.by)}</span>` : ''}${anomalous(i) ? expectBtn([i]) : ''}</div><div class="im">${esc(i.start_msg)}</div>${anaBlock(i)}</div>
     <div class="iw"><b>for ${dur(Date.now() - Date.parse(i.start))}</b><div class="muted">since ${when(i.start)}</div></div></div>`;
 }
 function incRowPast(i) {
@@ -184,7 +238,7 @@ function incRowPast(i) {
   else right = `<b>${dur(t1 - t0)}</b><div class="muted">${when(i.start)} – ${new Date(t1).toDateString() === new Date(t0).toDateString() ? new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : when(i.end)}</div>`;
   const what = INSTANT.has(i.kind) ? i.start_msg : i.cleared && i.end_msg ? i.end_msg : i.start_msg;
   return `<div class="inc past" data-k="${esc(incKey(i))}" data-start="${esc(i.start)}" data-end="${esc(i.end || i.start)}"><span class="ic">${INC_ICON[i.kind] || ''}</span>
-    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge">${INSTANT.has(i.kind) ? esc(INC_LABEL[i.kind] || i.kind) : esc(INC_LABEL[i.kind] || i.kind) + (i.kind === 'offline' ? '' : i.cleared ? ' · cleared' : ' · resolved')}</span>${anomalous(i) && !(i.end_msg || '').includes('marked as expected') ? expectBtn([i]) : ''}</div><div class="im">${esc(what)}</div></div>
+    <div class="ib"><div class="it"><b>${esc(i.name)}</b> <span class="badge">${INSTANT.has(i.kind) ? esc(INC_LABEL[i.kind] || i.kind) : esc(INC_LABEL[i.kind] || i.kind) + (i.kind === 'offline' ? '' : i.cleared ? ' · cleared' : ' · resolved')}</span>${anomalous(i) && !(i.end_msg || '').includes('marked as expected') ? expectBtn([i]) : ''}</div><div class="im">${esc(what)}</div>${anaBlock(i)}</div>
     <div class="iw">${right}</div></div>`;
 }
 function evRow(e) {
@@ -329,7 +383,7 @@ async function drawCheck(c, box, refresh) {
   $('#ch-stats').innerHTML = latencyStats(d);
   $('#ch-loss').innerHTML = lossSVG(d, cw('#ch-loss'), 60, { range: st.range, marks });
   $('#ch-jit').innerHTML = jitterSVG(d, cw('#ch-jit'), 110, { range: st.range, marks }) || '<div class="muted" style="padding:10px">No data in this range yet.</div>';
-  $('#ch-inclegend').innerHTML = (inWindow ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>incidents (${inWindow})</span>` : '') +
+  $('#ch-inclegend').innerHTML = (inWindow ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>incidents (${inWindow}) <span class="muted">– click one in the chart to find it below</span></span>` : '') +
     (st.mark ? ` <span><i class="gmark k-warn sel" style="height:9px"></i>selected <button class="linkbtn" data-unmark="1">clear</button></span>` : '');
   $('#devents').innerHTML = mine.length ? inc.current.filter(i => mine.includes(i)).map(incRowNow).concat(inc.past.filter(i => mine.includes(i)).map(incRowPast)).join('') : '<span class="muted">No incidents for this check.</span>';
   renderCompare();
@@ -501,6 +555,7 @@ const incPast = { list: [], before: '', more: false };
 let incCurrent = [];
 async function renderIncidents(more) {
   const box = $('#v-incidents');
+  if (!more) ANA_SEEN.clear();
   if (st.incLog) return renderEventLog(more);
   const r = await api(`monitor/incidents?limit=100${more && incPast.before ? '&before=' + encodeURIComponent(incPast.before) : ''}`).catch(() => null);
   if (!r) { box.innerHTML = '<p class="muted">Incidents not available.</p>'; return; }
@@ -552,13 +607,14 @@ function clusters(list) {
 }
 function clusterRow(c, now) {
   if (c.length === 1) return now ? incRowNow(c[0]) : incRowPast(c[0]);
+  const ana = anaBlock(c.find(i => i.analysis?.status === 'done') || c.find(i => i.analysis) || c[0]);
   const f = c[0], names = c.map(i => i.name), shown = names.slice(0, 5).join(', ') + (names.length > 5 ? ` +${names.length - 5} more` : '');
   const t0 = Math.min(...c.map(i => Date.parse(i.start))), t1 = Math.max(...c.map(i => i.end ? Date.parse(i.end) : 0));
   const right = now ? `<b>for ${dur(Date.now() - t0)}</b><div class="muted">since ${when(new Date(t0))}</div>`
     : t1 ? `<b>${dur(t1 - t0)}</b><div class="muted">${when(new Date(t0))} – ${new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>` : `<b>ended</b><div class="muted">from ${when(new Date(t0))}</div>`;
   return `<details class="incg"><summary class="inc ${now ? '' : 'past'}"><span class="ic">${INC_ICON[f.kind] || ''}</span>
     <div class="ib"><div class="it"><b>${c.length} checks</b> <span class="badge ${now && f.kind === 'down' ? 'down' : now ? 'warn' : ''}">${esc(INC_LABEL[f.kind] || f.kind)}${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span>${anomalous(f) ? expectBtn(c) : ''}</div><div class="im">${esc(shown)}</div></div>
-    <div class="iw">${right}</div></summary><div class="incg-body">${c.map(now ? incRowNow : incRowPast).join('')}</div></details>`;
+    <div class="iw">${right}</div></summary><div class="incg-body">${c.map(now ? incRowNow : incRowPast).join('')}</div></details>${outAna(ana)}`;
 }
 async function renderPatterns() {
   const el = $('#patlist'); if (!el) return;
@@ -633,6 +689,18 @@ async function renderSettings() {
 
 // ---------- events wiring ----------
 document.addEventListener('click', async e => {
+  // a click on an incident's shading in a chart: select it in all charts and jump to it in the list below
+  const chart = e.target.closest('#ch-lat svg, #ch-loss svg, #ch-jit svg');
+  if (chart && pickChartIncident(chart, e.clientX)) return;
+  const ab = e.target.closest('[data-analyse]');
+  if (ab) {
+    e.preventDefault(); e.stopPropagation();
+    ab.disabled = true; ab.textContent = 'queued…';
+    try { await send('POST', 'monitor/analyse', { incident: ab.dataset.analyse }); setTimeout(() => { if (st.tab === 'incidents') renderIncidents(); }, 1500); }
+    catch (err) { ab.textContent = 'failed: ' + err.message; }
+    return;
+  }
+  if (e.target.closest('.ana')) { if (!e.target.closest('a')) e.stopPropagation(); return; } // reading an analysis doesn't open the chart
   const xd = e.target.closest('[data-expect-do]');
   if (xd) {
     e.preventDefault(); e.stopPropagation();

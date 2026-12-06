@@ -269,6 +269,14 @@ it"); a second message that would only repeat that is not sent. A probe that sto
 incident of its own ("probe fra stopped reporting"). If netmap's own site loses its internet connection, a probe
 can't report either – watch `/healthz/monitor` from outside for that.
 
+## Incident analysis (optional)
+
+A language model can explain what most likely caused an incident – a self-hosted one (Ollama or any
+OpenAI-compatible endpoint) or Claude Code through a small worker. netmap gathers the evidence (measurements,
+route changes, other incidents, NetBird activity log, Proxmox tasks), scrubs secrets, can replace every name and
+address with a token before it leaves, and shows the answer under the incident. The model gets no tools.
+See [docs/analyst.md](docs/analyst.md).
+
 ## Using the map
 
 * **Click** an item in the list to add it (each gets a colour), **Alt+click** to show only that one; the header shows

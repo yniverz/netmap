@@ -16,6 +16,7 @@ import (
 	"time"
 	_ "time/tzdata" // NETMAP_TZ works in the distroless image too
 
+	"github.com/yniverz/netmap/internal/analyst"
 	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/monitor"
 	"github.com/yniverz/netmap/internal/nbstatus"
@@ -62,6 +63,13 @@ func main() {
 			log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 			if err := runProbe(log); err != nil {
 				log.Error("probe stopped", "err", err)
+				os.Exit(1)
+			}
+			return
+		case "analyst":
+			log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+			if err := runWorker(log); err != nil {
+				log.Error("analyst worker stopped", "err", err)
 				os.Exit(1)
 			}
 			return
@@ -244,9 +252,19 @@ func run(log *slog.Logger) error {
 	if proxyKey == "" {
 		log.Warn("NETMAP_PROXY_KEY is not set: anyone who can reach this port sees the whole network map")
 	}
+	an, err := newAnalyst(log, mon, srv, nb, pve, data)
+	if err != nil {
+		return err
+	}
+	if an != nil {
+		srv.SetAnalyst(an)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go srv.Run(ctx)
+	if an != nil {
+		go an.Run(ctx)
+	}
 	if mon != nil {
 		go mon.Run(ctx)
 		if path := env("NETMAP_NETBIRD_STATUS", ""); path != "" {
@@ -342,4 +360,124 @@ func readLinks(ctx context.Context, log *slog.Logger, mon *monitor.Monitor, path
 		case <-t.C:
 		}
 	}
+}
+
+// newAnalyst reads the NETMAP_ANALYST* settings (nil = off).
+func newAnalyst(log *slog.Logger, mon *monitor.Monitor, srv *server.Server, nb *netbird.Client, pve *proxmox.Client, data string) (*analyst.Analyst, error) {
+	mode := env("NETMAP_ANALYST", "off")
+	if mode == "off" {
+		return nil, nil
+	}
+	if mode != "on" && mode != "manual" {
+		return nil, errors.New("NETMAP_ANALYST must be on, manual or off")
+	}
+	if mon == nil {
+		return nil, errors.New("NETMAP_ANALYST needs monitoring (NETMAP_MONITOR)")
+	}
+	backends := map[string]analyst.Backend{}
+	if cfg := env("NETMAP_ANALYST_LOCAL", ""); cfg != "" {
+		l, err := analyst.ParseLocal("local", cfg)
+		if err != nil {
+			return nil, fmt.Errorf("NETMAP_ANALYST_LOCAL: %w", err)
+		}
+		if k, err := secret("NETMAP_ANALYST_LOCAL_KEY"); err != nil {
+			return nil, err
+		} else {
+			l.Key = k
+		}
+		backends["local"] = l
+	}
+	workerTok, err := secret("NETMAP_ANALYST_WORKER_TOKEN")
+	if err != nil {
+		return nil, err
+	}
+	if workerTok != "" {
+		if len(workerTok) < 24 {
+			return nil, errors.New("NETMAP_ANALYST_WORKER_TOKEN must be at least 24 characters")
+		}
+		// the worker runs Claude Code; evidence leaves the network, so names are replaced unless switched off
+		backends["claude"] = &analyst.Remote{ID: "claude", Pseudo: env("NETMAP_ANALYST_CLAUDE_PSEUDONYMIZE", "on") != "off"}
+	}
+	var order []analyst.Backend
+	for _, n := range strings.Split(env("NETMAP_ANALYST_ORDER", "local,claude"), ",") {
+		if b, ok := backends[strings.TrimSpace(n)]; ok {
+			order = append(order, b)
+			delete(backends, strings.TrimSpace(n))
+		}
+	}
+	if len(order) == 0 {
+		return nil, errors.New("NETMAP_ANALYST: no backend – set NETMAP_ANALYST_LOCAL and/or NETMAP_ANALYST_WORKER_TOKEN (and NETMAP_ANALYST_ORDER)")
+	}
+	dur := func(k, def string) (time.Duration, error) {
+		d, err := time.ParseDuration(env(k, def))
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", k, err)
+		}
+		return d, nil
+	}
+	fallback, err := dur("NETMAP_ANALYST_FALLBACK_AFTER", "30m")
+	if err != nil {
+		return nil, err
+	}
+	openAfter, err := dur("NETMAP_ANALYST_OPEN_AFTER", "15m")
+	if err != nil {
+		return nil, err
+	}
+	perHour := 6
+	fmt.Sscanf(env("NETMAP_ANALYST_PER_HOUR", "6"), "%d", &perHour)
+	loc := time.Local
+	if tz := env("NETMAP_TZ", ""); tz != "" {
+		if loc, err = time.LoadLocation(tz); err != nil {
+			return nil, err
+		}
+	}
+	cfg := analyst.Config{DataDir: data, Backends: order, FallbackAfter: fallback, OpenAfter: openAfter, MaxPerHour: perHour,
+		WorkerToken: workerTok, Location: loc, Monitor: mon, Model: srv.Model, Log: log, Auto: mode == "on"}
+	srcs := env("NETMAP_ANALYST_SOURCES", "netbird,proxmox")
+	if strings.Contains(srcs, "netbird") {
+		cfg.NetBird = nb
+	}
+	if strings.Contains(srcs, "proxmox") && pve != nil {
+		cfg.Proxmox = pve
+	}
+	an, err := analyst.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, b := range order {
+		names = append(names, b.Name())
+	}
+	log.Info("incident analysis on", "mode", mode, "backends", strings.Join(names, " → "), "fallback_after", fallback)
+	return an, nil
+}
+
+// runWorker: `netmap analyst` fetches analysis jobs from netmap and answers them with Claude Code.
+func runWorker(log *slog.Logger) error {
+	server := env("NETMAP_SERVER", "")
+	if server == "" {
+		return errors.New("NETMAP_SERVER is required (the netmap server's URL)")
+	}
+	tok, err := secret("NETMAP_ANALYST_TOKEN")
+	if err != nil {
+		return err
+	}
+	if tok == "" {
+		return errors.New("NETMAP_ANALYST_TOKEN or NETMAP_ANALYST_TOKEN_FILE is required")
+	}
+	if ct, err := secret("CLAUDE_CODE_OAUTH_TOKEN"); err != nil {
+		return err
+	} else if ct != "" {
+		os.Setenv("CLAUDE_CODE_OAUTH_TOKEN", ct) // _FILE variant: hand it to the CLI as the variable it knows
+	}
+	to, err := time.ParseDuration(env("NETMAP_CLAUDE_TIMEOUT", "10m"))
+	if err != nil {
+		return fmt.Errorf("NETMAP_CLAUDE_TIMEOUT: %w", err)
+	}
+	cl := &analyst.Claude{Bin: env("NETMAP_CLAUDE_BIN", "claude"), Model: env("NETMAP_CLAUDE_MODEL", "sonnet"),
+		Effort: env("NETMAP_CLAUDE_EFFORT", ""), Timeout: to}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	log.Info("netmap analyst worker", "server", server, "model", cl.Model, "version", version)
+	return (&analyst.Worker{Server: server, Token: tok, Claude: cl, Log: log}).Run(ctx)
 }

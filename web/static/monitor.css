@@ -185,3 +185,17 @@ h3 .more{float:right;text-transform:none;letter-spacing:0;font-weight:400;font-s
 .runbar.small{margin:6px 0 2px}
 #crunners .runbar{margin:0;padding:6px 10px;border-bottom:1px solid var(--border)}
 @media (max-width:760px){.runbar button{padding:6px 12px;font-size:13px}}
+.ana{margin-top:6px;font-size:12px;cursor:default}
+.ana>summary{cursor:pointer;color:var(--text);list-style:none}
+.ana>summary::-webkit-details-marker{display:none}
+.ana>summary::before{content:"▸ ";color:var(--muted)}
+.ana[open]>summary::before{content:"▾ "}
+.anab{margin:6px 0 2px 14px;line-height:1.45}
+.anab p{margin:0 0 6px}
+.anab ul{margin:2px 0 6px;padding-left:18px}
+.anam{margin-top:4px}
+.anabtn{font:inherit;font-size:11px;border:1px solid var(--border);background:var(--chip);color:var(--muted);border-radius:999px;padding:0 8px;cursor:pointer}
+.anabtn:hover{color:var(--text)}
+.warnt{color:var(--warn);margin:4px 0}
+.ana-out{padding:0 0 8px 32px;border-bottom:1px solid var(--border)}
+.ana-out .ana{margin-top:0}

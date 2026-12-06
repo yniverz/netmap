@@ -21,7 +21,8 @@ type Incident struct {
 	StartMsg string        `json:"start_msg"`
 	EndMsg   string        `json:"end_msg,omitempty"`
 	Notified bool          `json:"notified,omitempty"`
-	Members  []GroupMember `json:"members,omitempty"` // group incidents
+	Members  []GroupMember `json:"members,omitempty"`  // group incidents
+	Analysis *AnalysisNote `json:"analysis,omitempty"` // set by the API when an analyst runs
 }
 
 // Incidents lists what is wrong now and what was wrong before.
