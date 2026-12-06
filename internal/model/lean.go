@@ -159,7 +159,7 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 	// ---- hosts
 	ports := targetPorts(s)
 	for _, h := range l.Hosts {
-		b := &overlay.Box{ID: h.ID, Label: firstNonEmpty(h.Label, h.ID), Address: h.Address, Kind: h.Kind, Note: h.Note, Sub: h.Sub, Monitor: h.Monitor}
+		b := &overlay.Box{ID: h.ID, Label: firstNonEmpty(h.Label, h.ID), Address: h.Address, Kind: h.Kind, Note: h.Note, Sub: h.Sub, Monitor: h.Monitor, ProxyCluster: h.Proxy}
 		if b.Sub == "" && h.Address != "" {
 			b.Sub = h.Address
 		}
@@ -274,7 +274,7 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 			children = append(children, row)
 		}
 		if guestNames[strings.ToLower(e.Name)] || e.Site == "" {
-			x := &overlay.Box{Label: e.Label, Sub: e.Sub, Note: e.Note, Address: e.Address, Hidden: e.Hidden, Children: children, PublicName: e.PublicName}
+			x := &overlay.Box{Label: e.Label, Sub: e.Sub, Note: e.Note, Address: e.Address, Hidden: e.Hidden, Children: children, PublicName: e.PublicName, ProxyCluster: e.Cluster}
 			if noPing[strings.ToLower(e.Name)] {
 				x.Monitor = &no
 			}
@@ -283,7 +283,7 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 		}
 		// a peer with its own place (e.g. a VPS): its box in that site
 		used[strings.ToLower(e.Name)] = true
-		pb := &overlay.Box{Peer: e.Name, ID: id(e.Name), Label: e.Label, Note: e.Note, PublicName: e.PublicName}
+		pb := &overlay.Box{Peer: e.Name, ID: id(e.Name), Label: e.Label, Note: e.Note, PublicName: e.PublicName, ProxyCluster: e.Cluster}
 		group := append([]*overlay.Box{pb}, children...) // its parts next to it, in the same box
 		if st := siteByName[strings.ToLower(e.Site)]; st != nil {
 			st.rest = append(st.rest, &overlay.Box{Dir: "row", Children: group})

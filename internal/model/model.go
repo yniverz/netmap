@@ -3,9 +3,11 @@ package model
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +33,18 @@ type Model struct {
 	Flows      []Flow      `json:"flows"`
 	Entry      Entry       `json:"entry"`
 	Findings   []Finding   `json:"findings"`
+	// ProxyInstances: boxes the overlay marks as running an instance of a NetBird proxy cluster (proxy_cluster) –
+	// where its L4 services listen
+	ProxyInstances []ProxyInstance `json:"proxy_instances,omitempty"`
+}
+
+// ProxyInstance is one reverse-proxy instance of a cluster: the box it runs on and the address its L4 ports
+// listen on.
+type ProxyInstance struct {
+	Cluster string `json:"cluster"`
+	Box     string `json:"box"`
+	Label   string `json:"label"`
+	Address string `json:"address,omitempty"`
 }
 
 type Meta struct {
@@ -169,20 +183,23 @@ type Target struct {
 }
 
 type Service struct {
-	ID        string   `json:"id"`
-	Domain    string   `json:"domain"`
-	Enabled   bool     `json:"enabled"`
-	Status    string   `json:"status,omitempty"`
-	Mode      string   `json:"mode,omitempty"`
-	Private   bool     `json:"private"`
-	Auth      string   `json:"auth"` // sso | none | mixed | other
-	AuthText  string   `json:"auth_text"`
-	Groups    []string `json:"groups,omitempty"`
-	Targets   []Target `json:"targets"`
-	Cluster   string   `json:"cluster,omitempty"`   // proxy cluster serving it
-	PassHost  bool     `json:"pass_host,omitempty"` // the proxy sends the public Host header to the target
-	Note      string   `json:"note,omitempty"`
-	NoMonitor bool     `json:"no_monitor,omitempty"` // overlay: monitor: false (no HTTPS check)
+	ID       string   `json:"id"`
+	Domain   string   `json:"domain"`
+	Enabled  bool     `json:"enabled"`
+	Status   string   `json:"status,omitempty"`
+	Mode     string   `json:"mode,omitempty"`
+	Private  bool     `json:"private"`
+	Auth     string   `json:"auth"` // sso | none | mixed | other
+	AuthText string   `json:"auth_text"`
+	Groups   []string `json:"groups,omitempty"`
+	Targets  []Target `json:"targets"`
+	Cluster  string   `json:"cluster,omitempty"`   // proxy cluster serving it
+	PassHost bool     `json:"pass_host,omitempty"` // the proxy sends the public Host header to the target
+	// L4 services (mode tcp/udp/tls): the port the cluster's proxy instances listen on, and the sources allowed
+	ListenPort   int      `json:"listen_port,omitempty"`
+	AllowedCIDRs []string `json:"allowed_cidrs,omitempty"`
+	Note         string   `json:"note,omitempty"`
+	NoMonitor    bool     `json:"no_monitor,omitempty"` // overlay: monitor: false (no HTTPS check)
 }
 
 type Record struct {
@@ -533,6 +550,9 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 			}
 		}
 		b.register(x, id)
+		if x.ProxyCluster != "" {
+			b.m.ProxyInstances = append(b.m.ProxyInstances, ProxyInstance{Cluster: x.ProxyCluster, Box: id, Label: n.Label, Address: firstNonEmpty(n.Address, n.IP)})
+		}
 		b.nodes[id] = n
 		b.m.Nodes = append(b.m.Nodes, n)
 		if hasKids {
@@ -562,6 +582,9 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 		}
 		b.m.Containers = append(b.m.Containers, Container{ID: id, Kind: kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, PublicName: x.PublicName})
 		b.register(x, id)
+		if x.ProxyCluster != "" {
+			b.m.ProxyInstances = append(b.m.ProxyInstances, ProxyInstance{Cluster: x.ProxyCluster, Box: id, Label: firstNonEmpty(x.Label, id), Address: normAddr(x.Address)})
+		}
 		it.Plain = kind == "plain"
 		it.Titled = kind != "plain" && x.Label != ""
 		if it.Titled {
@@ -1180,7 +1203,8 @@ func (b *builder) services() {
 		}
 	}
 	for _, s := range b.s.Services {
-		ms := Service{ID: s.ID, Domain: s.Domain, Enabled: s.Enabled, Status: s.Meta.Status, Mode: s.Mode, Private: s.Private, Cluster: s.Cluster, PassHost: s.PassHostHeader}
+		ms := Service{ID: s.ID, Domain: s.Domain, Enabled: s.Enabled, Status: s.Meta.Status, Mode: s.Mode, Private: s.Private, Cluster: s.Cluster, PassHost: s.PassHostHeader,
+			ListenPort: s.ListenPort, AllowedCIDRs: s.AccessRestrictions.AllowedCIDRs}
 		if h, ok := ov.Hints[s.Domain]; ok && h.Monitor != nil && !*h.Monitor {
 			ms.NoMonitor = true
 		}
@@ -1275,6 +1299,37 @@ func (b *builder) services() {
 		b.m.Services = append(b.m.Services, ms)
 	}
 	sort.SliceStable(b.m.Services, func(i, j int) bool { return domainLess(b.m.Services[i].Domain, b.m.Services[j].Domain) })
+	b.proxyInstances()
+}
+
+// IsL4 says whether a service is a plain port relay (mode tcp/udp/tls) rather than HTTP.
+func IsL4(mode string) bool { return mode == "tcp" || mode == "udp" || mode == "tls" }
+
+// proxyInstances reports proxy_cluster boxes that can't be used and L4 services whose cluster has none.
+func (b *builder) proxyInstances() {
+	used := map[string]bool{}
+	for _, s := range b.m.Services {
+		used[s.Cluster] = true
+	}
+	have := map[string]bool{}
+	for _, p := range b.m.ProxyInstances {
+		have[p.Cluster] = true
+		if p.Address == "" {
+			b.warn("warn", fmt.Sprintf("%s runs proxy cluster %s, but has no address – its L4 ports can't be checked (give it address:)", p.Label, p.Cluster), "", p.Box)
+		}
+		if !used[p.Cluster] {
+			b.warn("info", fmt.Sprintf("%s: no NetBird service uses proxy cluster %s (proxy_cluster)", p.Label, p.Cluster), "", p.Box)
+		}
+	}
+	missing := map[string]string{}
+	for _, s := range b.m.Services {
+		if s.Enabled && IsL4(s.Mode) && !have[s.Cluster] && missing[s.Cluster] == "" {
+			missing[s.Cluster] = s.ID
+		}
+	}
+	for _, cl := range slices.Sorted(maps.Keys(missing)) {
+		b.warn("info", fmt.Sprintf("Proxy cluster %s has L4 services, but no box is marked proxy_cluster: %s – netmap can't check their ports", cl, cl), "services", missing[cl])
+	}
 }
 
 // domainLess sorts by registrable part first (example.com before its subdomains, grouped).

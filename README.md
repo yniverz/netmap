@@ -171,6 +171,17 @@ flap otherwise). On Linux traceroute needs no privileges either (unprivileged IC
 Port checks of map boxes (service chips) that a backend check covers are dropped. A service can be left out
 completely with the overlay hint `monitor: false`.
 
+**L4 services** (NetBird proxy services in mode `tcp`/`tls`/`udp`: plain port relays on `listen_port`) have no
+domain to request. NetBird doesn't say where a proxy instance runs, so the overlay marks the box(es) running an
+instance of a cluster with `proxy_cluster: <cluster>`; every such instance gets a **port** check of each of the
+cluster's L4 services, every minute. It is run by whoever the service's allowed source ranges admit – netmap
+itself only on its own LAN, otherwise a probe sitting in the instance's network (no NetBird policy needed). For
+TCP the connection is held open for 3 s: the proxy accepts first, then connects to the backend through the mesh
+and closes the client when it can't, so a connection that stays open means the relay works (a backend that
+silently drops packets only shows after the proxy's 30 s dial timeout – the backend check covers that). TLS
+ports (routed by SNI) are only checked for answering; UDP isn't checked. The targets get a backend check (TCP
+connect) like HTTP services; the port check's alerts wait while the backend is down.
+
 **The path under the tunnel** – inside NetBird every peer is one hop away, so a peer's traceroute says little. When
 netmap runs on a NetBird peer, it can also trace the *internet* path the tunnel takes: give it the output of
 `netbird status --json` as a file (`NETMAP_NETBIRD_STATUS`) – the container can't ask the daemon itself, a small host

@@ -531,11 +531,11 @@ func (m *Monitor) peerOnline(c *Check, online bool) {
 	a.Online = &v
 }
 
-// lowerLayerFailing: for an end-to-end service check, whether its cluster's front door or one of the
-// service's backend checks is failing right now (m.mu held).
+// lowerLayerFailing: for an end-to-end service check (or an L4 service's port on a proxy instance), whether
+// its cluster's front door or one of the service's backend checks is failing right now (m.mu held).
 func (m *Monitor) lowerLayerFailing(check, by string) bool {
 	c := m.checks[check]
-	if c == nil || c.Layer != LayerService {
+	if c == nil || c.Layer != LayerService && c.Layer != LayerPort {
 		return false
 	}
 	failingBy := func(id, r string) bool {
@@ -549,7 +549,9 @@ func (m *Monitor) lowerLayerFailing(check, by string) bool {
 		if o.Layer != LayerBackend || o.Service != c.Service {
 			continue
 		}
-		if o.Runner == Probe { // a backend only a probe in its network can reach: its result counts for everyone
+		// a backend only a probe in its network can reach: its result counts for everyone; so does any backend for
+		// a port relay (usually measured by another checker than the backend)
+		if o.Runner == Probe || c.Layer == LayerPort {
 			for _, r := range m.runnersOf(o) {
 				if failingBy(id, r) {
 					return true

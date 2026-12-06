@@ -79,6 +79,10 @@ type Box struct {
 	// PublicName: the DNS name this site / server is reached by from outside (e.g. a dynamic DNS name). netmap
 	// shows it and checks that it points at the public address NetBird sees the peers connect from.
 	PublicName string `yaml:"public_name"`
+	// ProxyCluster: an instance of this NetBird reverse-proxy cluster (its NB_PROXY_DOMAIN) runs on this box, so
+	// the cluster's L4 services (mode tcp/udp/tls) listen on the box's address. Several boxes may name the same
+	// cluster (redundant instances): each is checked.
+	ProxyCluster string `yaml:"proxy_cluster"`
 	// Monitor: false switches off the checks netmap would derive for this box (e.g. a peer
 	// that blocks all inbound traffic by design).
 	Monitor *bool `yaml:"monitor"`

@@ -46,6 +46,7 @@ type LeanHost struct {
 	Site    string `yaml:"in_site"` // a NetBird site, when the address doesn't place it
 	Group   string `yaml:"in_box"`  // outside every site: the top-row box to show it in
 	Monitor *bool  `yaml:"monitor"`
+	Proxy   string `yaml:"proxy_cluster"` // an instance of this NetBird proxy cluster runs here (see Box.ProxyCluster)
 }
 
 // LeanExtend adds to a box netmap knows (a Proxmox guest or a NetBird peer), by name.
@@ -60,7 +61,8 @@ type LeanExtend struct {
 	Proxy      string   `yaml:"netbird_proxy"`   // which of those services is the NetBird reverse proxy
 	Peers      []string `yaml:"peers_inside"`    // NetBird peers running inside it (sidecars)
 	Hidden     bool     `yaml:"hidden"`
-	PublicName string   `yaml:"public_name"` // DNS name the box is reached by from outside (see Box.PublicName)
+	PublicName string   `yaml:"public_name"`   // DNS name the box is reached by from outside (see Box.PublicName)
+	Cluster    string   `yaml:"proxy_cluster"` // an instance of this NetBird proxy cluster runs here (see Box.ProxyCluster)
 }
 
 // LeanFlow: hops written as "from → to (kind)"; either side may be a list "[a, b]".
@@ -165,7 +167,7 @@ func parseLean(b []byte) (*Lean, error) {
 			})
 		case "hosts_outside_netbird":
 			return pairs(v, "hosts_outside_netbird", func(id string, hv *yaml.Node) error {
-				if err := strict(hv, "host "+id, "label", "address", "kind", "note", "subtitle", "in_site", "in_box", "monitor"); err != nil {
+				if err := strict(hv, "host "+id, "label", "address", "kind", "note", "subtitle", "in_site", "in_box", "monitor", "proxy_cluster"); err != nil {
 					return err
 				}
 				var h LeanHost
@@ -178,7 +180,7 @@ func parseLean(b []byte) (*Lean, error) {
 			})
 		case "add_to_known_boxes":
 			return pairs(v, "add_to_known_boxes", func(name string, ev *yaml.Node) error {
-				if err := strict(ev, "add_to_known_boxes "+name, "label", "subtitle", "note", "address", "in_box", "services_inside", "netbird_proxy", "peers_inside", "hidden", "public_name"); err != nil {
+				if err := strict(ev, "add_to_known_boxes "+name, "label", "subtitle", "note", "address", "in_box", "services_inside", "netbird_proxy", "peers_inside", "hidden", "public_name", "proxy_cluster"); err != nil {
 					return err
 				}
 				var e LeanExtend

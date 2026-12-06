@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"sort"
@@ -52,9 +53,15 @@ func (m *Monitor) deriveServices(md *model.Model, add func(*Check)) []Unchecked 
 	front := map[string]*Check{} // cluster -> front-door check
 	e2e := map[string]*Check{}   // domain -> end-to-end check
 	var svcs []model.Service
+	var l4 []model.Service
 	for _, s := range md.Services {
-		if s.Enabled && (s.Mode == "" || s.Mode == "http") && !s.NoMonitor {
+		if !s.Enabled || s.NoMonitor {
+			continue
+		}
+		if s.Mode == "" || s.Mode == "http" {
 			svcs = append(svcs, s)
+		} else if model.IsL4(s.Mode) {
+			l4 = append(l4, s)
 		}
 	}
 	sort.Slice(svcs, func(i, j int) bool { return svcs[i].Domain < svcs[j].Domain })
@@ -102,24 +109,10 @@ func (m *Monitor) deriveServices(md *model.Model, add func(*Check)) []Unchecked 
 			if proto != "https" {
 				proto = "http"
 			}
-			runner := Server
-			var only []string
-			if ok, known, why := reach.tcp(t.Host, t.Port); !known {
-				runner = m.runnerFor(t.Host)
-				if runner == "" {
-					if only = m.probesIn(t.Host); len(only) == 0 {
-						unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: addr, Reason: "not reachable from netmap (outside NETMAP_LOCAL_NETS, no probe)"})
-						continue
-					}
-					runner = Probe
-				}
-			} else if !ok {
-				// netmap may not reach it – a probe sitting in that network checks it from there (no policy needed)
-				if only = m.probesIn(t.Host); len(only) == 0 {
-					unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: addr, Reason: why})
-					continue
-				}
-				runner = Probe
+			runner, only, why := m.placeTCP(reach, t.Host, t.Port)
+			if why != "" {
+				unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: addr, Reason: why})
+				continue
 			}
 			b := &Check{Spec: checks.Spec{ID: "be:" + s.Domain + "@" + addr, Kind: checks.Backend, Target: proto + "://" + addr + "/"},
 				Name: s.Domain + " → " + addr, Runner: runner, Service: s.ID, Node: t.Node, Layer: LayerBackend, onlyProbes: only}
@@ -139,7 +132,156 @@ func (m *Monitor) deriveServices(md *model.Model, add func(*Check)) []Unchecked 
 			}
 		}
 	}
+	sort.Slice(l4, func(i, j int) bool { return l4[i].Domain < l4[j].Domain })
+	for _, s := range l4 {
+		unchecked = append(unchecked, m.deriveL4(md, reach, s, add)...)
+	}
 	return unchecked
+}
+
+// placeTCP decides who opens a TCP connection to host:port: the server when it may (local network, a NetBird
+// policy for its peer, a public address), else a probe sitting in that network (onlyProbes; no policy needed).
+// why says why nobody can (the target is then left unchecked).
+func (m *Monitor) placeTCP(reach *reacher, host string, port int) (runner string, only []string, why string) {
+	ok, known, why := reach.tcp(host, port)
+	switch {
+	case !known:
+		if runner = m.runnerFor(host); runner != "" {
+			return runner, nil, ""
+		}
+		if only = m.probesIn(host); len(only) == 0 {
+			return "", nil, "not reachable from netmap (outside NETMAP_LOCAL_NETS, no probe)"
+		}
+		return Probe, only, ""
+	case !ok:
+		if only = m.probesIn(host); len(only) == 0 {
+			return "", nil, why
+		}
+		return Probe, only, ""
+	}
+	return Server, nil, ""
+}
+
+// L4 services (mode tcp/udp/tls) are plain port relays: every instance of the service's proxy cluster (the
+// boxes the overlay marks proxy_cluster) listens on listen_port at its own address. Each instance gets a TCP
+// check of that port (layer "port"), placed like a backend (a probe in the instance's network when netmap may
+// not reach it) and only given to checkers inside the service's allowed source ranges. TCP mode holds the
+// connection a few seconds: the proxy accepts first, dials the backend through the mesh afterwards and closes
+// the client when it can't, so a connection that stays open means the relay works. TLS mode (routed by SNI)
+// only checks that the port answers. UDP isn't checked (nothing to expect without knowing the protocol).
+// The targets get the usual direct backend check, as TCP connects.
+
+// LayerPort: an L4 service's port on one proxy instance.
+const LayerPort = "port"
+
+// l4Hold: how long (seconds) a TCP-mode port check keeps the connection open.
+const l4Hold = 3
+
+func (m *Monitor) deriveL4(md *model.Model, reach *reacher, s model.Service, add func(*Check)) []Unchecked {
+	var unchecked []Unchecked
+	skip := func(target, why string) {
+		unchecked = append(unchecked, Unchecked{Service: s.ID, Domain: s.Domain, Target: target, Reason: why})
+	}
+	if s.Mode == "udp" {
+		skip(":"+strconv.Itoa(s.ListenPort)+"/udp", "UDP relay: nothing to expect from a UDP port, not checked")
+		return unchecked
+	}
+	var cidrs []netip.Prefix
+	for _, c := range s.AllowedCIDRs {
+		if p, err := netip.ParsePrefix(strings.TrimSpace(c)); err == nil {
+			cidrs = append(cidrs, p.Masked())
+		} else if a, err := netip.ParseAddr(strings.TrimSpace(c)); err == nil {
+			cidrs = append(cidrs, netip.PrefixFrom(a, a.BitLen()))
+		}
+	}
+	found := false
+	for _, inst := range md.ProxyInstances {
+		if inst.Cluster != s.Cluster {
+			continue
+		}
+		found = true
+		if inst.Address == "" || s.ListenPort <= 0 {
+			continue // reported as a finding by the model
+		}
+		addr := net.JoinHostPort(inst.Address, strconv.Itoa(s.ListenPort))
+		runner, only, why := m.placeTCP(reach, inst.Address, s.ListenPort)
+		if why == "" && len(cidrs) > 0 {
+			runner, only, why = m.allowedFrom(reach, inst.Address, runner, only, cidrs)
+		}
+		if why != "" {
+			skip(addr+" ("+inst.Label+")", why)
+			continue
+		}
+		c := &Check{Spec: checks.Spec{ID: "l4:" + s.Domain + "@" + inst.Box, Kind: checks.TCP, Target: inst.Address, Port: s.ListenPort, Count: 1},
+			Name: s.Domain + " :" + strconv.Itoa(s.ListenPort) + " on " + inst.Label, Runner: runner, Service: s.ID, Node: inst.Box,
+			Layer: LayerPort, onlyProbes: only}
+		if s.Mode == "tcp" {
+			c.Hold = l4Hold
+		}
+		add(c)
+	}
+	if !found {
+		skip(":"+strconv.Itoa(s.ListenPort), "listen address unknown: no box is marked proxy_cluster: "+s.Cluster+" in the overlay")
+	}
+	seen := map[string]bool{}
+	for _, t := range s.Targets {
+		if !t.Enabled || t.Host == "" || t.Port <= 0 {
+			continue
+		}
+		addr := net.JoinHostPort(t.Host, strconv.Itoa(t.Port))
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		runner, only, why := m.placeTCP(reach, t.Host, t.Port)
+		if why != "" {
+			skip(addr, why)
+			continue
+		}
+		add(&Check{Spec: checks.Spec{ID: "be:" + s.Domain + "@" + addr, Kind: checks.TCP, Target: t.Host, Port: t.Port},
+			Name: s.Domain + " → " + addr, Runner: runner, Service: s.ID, Node: t.Node, Layer: LayerBackend, onlyProbes: only})
+	}
+	return unchecked
+}
+
+// allowedFrom narrows a placement to checkers whose source address the service's allowed ranges admit: the
+// server only when it reaches the address on a directly attached network inside a range (through NetBird the
+// proxy sees a routing peer's address), probes when one of their networks overlaps a range.
+func (m *Monitor) allowedFrom(reach *reacher, host, runner string, only []string, cidrs []netip.Prefix) (string, []string, string) {
+	overlaps := func(nets []netip.Prefix) bool {
+		for _, n := range nets {
+			for _, c := range cidrs {
+				if n.Overlaps(c) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if runner == Server {
+		if ip, err := netip.ParseAddr(host); err == nil {
+			for _, l := range reach.local {
+				if l.Contains(ip) && overlaps([]netip.Prefix{l}) {
+					return Server, nil, ""
+				}
+			}
+		}
+		only = m.probesIn(host)
+	} else if len(only) == 0 {
+		only = m.probeNames()
+	}
+	var keep []string
+	m.mu.RLock()
+	for _, p := range only {
+		if overlaps(m.probeNets[p]) {
+			keep = append(keep, p)
+		}
+	}
+	m.mu.RUnlock()
+	if len(keep) == 0 {
+		return "", nil, "its allowed source ranges admit neither netmap nor a probe in that network"
+	}
+	return Probe, keep, ""
 }
 
 func svcAuth(svcs []model.Service, domain string) string {
@@ -155,10 +297,13 @@ func svcAuth(svcs []model.Service, domain string) string {
 func dropCoveredPorts(out map[string]*Check) {
 	covered := map[string]bool{}
 	for _, c := range out {
-		if c.Kind == checks.Backend {
+		switch {
+		case c.Kind == checks.Backend:
 			if u, err := neturl(c.Target); err == nil {
 				covered[u] = true
 			}
+		case c.Layer == LayerBackend && c.Kind == checks.TCP:
+			covered[net.JoinHostPort(c.Target, strconv.Itoa(c.Port))] = true
 		}
 	}
 	for id, c := range out {

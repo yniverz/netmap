@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestTCPAndHTTP(t *testing.T) {
@@ -67,5 +69,42 @@ func TestSameRoute(t *testing.T) {
 	}
 	if SameRoute(b, c) {
 		t.Error("a different hop is a different route")
+	}
+}
+
+// A relay that accepts and then closes (couldn't reach its backend) is down with hold; one that keeps the
+// connection open, or speaks first, is up.
+func TestTCPHold(t *testing.T) {
+	serve := func(handle func(net.Conn)) int {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go handle(c)
+			}
+		}()
+		return ln.Addr().(*net.TCPAddr).Port
+	}
+	closer := serve(func(c net.Conn) { time.Sleep(50 * time.Millisecond); c.Close() })
+	keeper := serve(func(c net.Conn) { time.Sleep(3 * time.Second); c.Close() })
+	banner := serve(func(c net.Conn) { c.Write([]byte("SSH-2.0\r\n")); c.Close() })
+	if r := Run(context.Background(), Spec{ID: "c", Kind: TCP, Target: "127.0.0.1", Port: closer, Count: 1, Hold: 1}); r.Loss != 1 || !strings.Contains(r.Error, "closed by the other side") {
+		t.Errorf("closed after accept should be down: %+v", r)
+	}
+	if r := Run(context.Background(), Spec{ID: "c", Kind: TCP, Target: "127.0.0.1", Port: closer, Count: 1}); r.Loss != 0 {
+		t.Errorf("without hold a connect is enough: %+v", r)
+	}
+	if r := Run(context.Background(), Spec{ID: "k", Kind: TCP, Target: "127.0.0.1", Port: keeper, Count: 1, Hold: 1}); r.Loss != 0 {
+		t.Errorf("kept open should be up: %+v", r)
+	}
+	if r := Run(context.Background(), Spec{ID: "b", Kind: TCP, Target: "127.0.0.1", Port: banner, Count: 1, Hold: 1}); r.Loss != 0 {
+		t.Errorf("a banner should be up: %+v", r)
 	}
 }

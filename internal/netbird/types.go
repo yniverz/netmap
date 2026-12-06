@@ -155,7 +155,12 @@ type Service struct {
 	Mode    string `json:"mode"`
 	Private bool   `json:"private"`
 	Cluster string `json:"proxy_cluster"`
-	Auth    struct {
+	// ListenPort: the port a proxy instance of the cluster listens on for an L4 service (mode tcp/udp/tls)
+	ListenPort         int `json:"listen_port"`
+	AccessRestrictions struct {
+		AllowedCIDRs []string `json:"allowed_cidrs"`
+	} `json:"access_restrictions"`
+	Auth struct {
 		Bearer *struct {
 			Enabled            bool     `json:"enabled"`
 			DistributionGroups []string `json:"distribution_groups"`

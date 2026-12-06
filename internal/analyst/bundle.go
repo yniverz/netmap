@@ -317,6 +317,8 @@ func layerText(l string) string {
 		return "backend (target requested directly)"
 	case monitor.LayerService:
 		return "end to end (public URL)"
+	case monitor.LayerPort:
+		return "L4 port relayed by a reverse-proxy instance (connection held open = relayed to the backend)"
 	}
 	return l
 }

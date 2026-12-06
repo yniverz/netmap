@@ -44,6 +44,10 @@ type Spec struct {
 	Count    int      `json:"count,omitempty"`
 	Interval int      `json:"interval"`         // seconds
 	Expect   []string `json:"expect,omitempty"` // dns: the addresses the name should point at
+	// Hold (tcp, seconds): after connecting, keep the connection open this long – up when it is still open (or the
+	// other side sent something), down when the other side closes it first. For relays that accept first and
+	// connect onward afterwards (a reverse proxy's L4 port closes the client when it can't reach the backend).
+	Hold int `json:"hold,omitempty"`
 	// Slot (probes only): run when unix time % Interval == Slot-1 – a mirror probe runs half an interval
 	// after the server, so two ping bursts never hit a target at once. 0 = any time.
 	Slot int `json:"slot,omitempty"`
@@ -84,7 +88,7 @@ func Run(ctx context.Context, s Spec) Result {
 			n = 3
 		}
 		r.Sent = n
-		rtts, err = tcp(ctx, s.Target, s.Port, n)
+		rtts, err = tcp(ctx, s.Target, s.Port, n, time.Duration(s.Hold)*time.Second)
 	case HTTP:
 		r.Sent = 1
 		var d time.Duration
@@ -256,7 +260,7 @@ func ping(ctx context.Context, host string, n int) ([]time.Duration, error) {
 	return finishPing(rtts, lastErr)
 }
 
-func tcp(ctx context.Context, host string, port, n int) ([]time.Duration, error) {
+func tcp(ctx context.Context, host string, port, n int, hold time.Duration) ([]time.Duration, error) {
 	if port <= 0 {
 		return nil, errors.New("tcp check needs a port")
 	}
@@ -271,7 +275,15 @@ func tcp(ctx context.Context, host string, port, n int) ([]time.Duration, error)
 			lastErr = err
 			continue
 		}
-		rtts = append(rtts, time.Since(start))
+		d := time.Since(start)
+		if hold > 0 {
+			if err := holdOpen(ctx, c, hold); err != nil {
+				c.Close()
+				lastErr = err
+				continue
+			}
+		}
+		rtts = append(rtts, d)
 		c.Close()
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -279,6 +291,28 @@ func tcp(ctx context.Context, host string, port, n int) ([]time.Duration, error)
 		return nil, lastErr
 	}
 	return rtts, nil
+}
+
+// holdOpen waits up to hold for the other side to close the connection: nil when it stays open or sends data.
+func holdOpen(ctx context.Context, c net.Conn, hold time.Duration) error {
+	start := time.Now()
+	dl := start.Add(hold)
+	if d, ok := ctx.Deadline(); ok && d.Before(dl) {
+		dl = d
+	}
+	c.SetReadDeadline(dl)
+	var b [1]byte
+	n, err := c.Read(b[:])
+	var ne net.Error
+	switch {
+	case n > 0:
+		return nil // the far end spoke first (a banner): connected through
+	case errors.As(err, &ne) && ne.Timeout():
+		return nil // still open
+	case err == nil:
+		return nil
+	}
+	return fmt.Errorf("closed by the other side after %s (expected it to stay open %s)", time.Since(start).Round(time.Millisecond), hold)
 }
 
 var httpClient = &http.Client{

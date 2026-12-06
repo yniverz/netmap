@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -264,4 +265,9 @@ func (m *Monitor) watchProbes(now time.Time) {
 		}
 		m.appendEvent(e)
 	}
+}
+
+// probeNames lists the configured probes, sorted.
+func (m *Monitor) probeNames() []string {
+	return slices.Sorted(maps.Keys(m.cfg.Probes))
 }

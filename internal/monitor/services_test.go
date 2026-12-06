@@ -278,3 +278,71 @@ func TestPublicChecksSitOnTheSiteRouter(t *testing.T) {
 		}
 	}
 }
+
+// L4 services: a port check per proxy instance of the cluster, run by the probe in the instance's network that
+// the allowed source ranges admit; the target as a TCP backend check; UDP and clusters without an instance
+// are listed as not checked.
+func TestL4Services(t *testing.T) {
+	old := interfaceAddrs
+	interfaceAddrs = func() []netip.Prefix {
+		return []netip.Prefix{netip.MustParsePrefix("10.20.4.30/24"), netip.MustParsePrefix("100.64.0.9/16")}
+	}
+	t.Cleanup(func() { interfaceAddrs = old })
+	m := New(Config{DataDir: t.TempDir(), Probes: map[string]string{"site2": "a", "faraway": "b"}})
+	m.probeNets = map[string][]netip.Prefix{"site2": {netip.MustParsePrefix("10.30.0.0/16")}, "faraway": {netip.MustParsePrefix("10.40.0.0/16")}}
+	md := servicesModel()
+	md.ProxyInstances = []model.ProxyInstance{
+		{Cluster: "site2.proxy.example.com", Box: "px-a", Label: "px-a", Address: "10.30.1.116"},
+		{Cluster: "site2.proxy.example.com", Box: "px-b", Label: "px-b", Address: "10.30.1.117"},
+		{Cluster: "lan.proxy.example.com", Box: "px-l", Label: "px-l", Address: "10.20.4.40"},
+	}
+	l4 := func(id, domain, mode, cluster string, port int, cidrs ...string) model.Service {
+		return model.Service{ID: id, Domain: domain, Enabled: true, Mode: mode, Cluster: cluster, ListenPort: port, AllowedCIDRs: cidrs,
+			Targets: []model.Target{{Host: "10.20.4.21", Port: port, Proto: mode, Enabled: true, Node: "siem"}}}
+	}
+	md.Services = append(md.Services,
+		l4("s-agent", "agent.site2.proxy.example.com", "tcp", "site2.proxy.example.com", 1514, "10.30.0.0/16"),
+		l4("s-tls", "secure.site2.proxy.example.com", "tls", "site2.proxy.example.com", 8443),
+		l4("s-dns", "dns.site2.proxy.example.com", "udp", "site2.proxy.example.com", 53),
+		l4("s-elsewhere", "x.site2.proxy.example.com", "tcp", "site2.proxy.example.com", 1600, "192.0.2.0/24"),
+		l4("s-orphan", "y.nowhere.example.com", "tcp", "nowhere.example.com", 1700),
+		l4("s-lan", "z.lan.proxy.example.com", "tcp", "lan.proxy.example.com", 1800, "10.20.4.0/24"),
+	)
+	m.Derive(md, nil)
+	for _, box := range []string{"px-a", "px-b"} {
+		c := m.checks["l4:agent.site2.proxy.example.com@"+box]
+		if c == nil || c.Layer != LayerPort || c.Kind != checks.TCP || c.Port != 1514 || c.Hold != l4Hold || c.Count != 1 ||
+			c.Runner != Probe || !slices.Equal(c.onlyProbes, []string{"site2"}) || c.Node != box {
+			t.Fatalf("port check on %s: %+v", box, c)
+		}
+	}
+	if c := m.checks["l4:secure.site2.proxy.example.com@px-a"]; c == nil || c.Hold != 0 || !slices.Equal(c.onlyProbes, []string{"site2"}) {
+		t.Fatalf("tls port (no hold, no ranges = any probe in that network): %+v", c)
+	}
+	if c := m.checks["l4:z.lan.proxy.example.com@px-l"]; c == nil || c.Runner != Server {
+		t.Fatalf("an instance on netmap's own LAN, range admits it: %+v", c)
+	}
+	b := m.checks["be:agent.site2.proxy.example.com@10.20.4.21:1514"]
+	if b == nil || b.Kind != checks.TCP || b.Target != "10.20.4.21" || b.Port != 1514 || b.Runner != Server || b.Layer != LayerBackend {
+		t.Fatalf("backend: %+v", b)
+	}
+	for _, id := range []string{"l4:dns.site2.proxy.example.com@px-a", "l4:x.site2.proxy.example.com@px-a", "l4:y.nowhere.example.com@px-a"} {
+		if m.checks[id] != nil {
+			t.Errorf("%s must not be checked", id)
+		}
+	}
+	why := map[string]string{}
+	for _, u := range m.unchecked {
+		why[u.Domain] += u.Reason + ";"
+	}
+	for d, want := range map[string]string{"dns.site2.proxy.example.com": "UDP", "x.site2.proxy.example.com": "allowed source ranges", "y.nowhere.example.com": "proxy_cluster: nowhere.example.com"} {
+		if !strings.Contains(why[d], want) {
+			t.Errorf("unchecked %s: %q, want %q", d, why[d], want)
+		}
+	}
+	// the port's alerts wait while the backend is down (whoever measures it)
+	m.alerts[key{b.ID, Server}] = &alertState{Down: true}
+	if !m.lowerLayerFailing("l4:agent.site2.proxy.example.com@px-a", "site2") {
+		t.Error("backend down should hold the port check's alert")
+	}
+}

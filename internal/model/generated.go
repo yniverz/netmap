@@ -62,6 +62,9 @@ func apply(x, e *overlay.Box) {
 	if e.PublicName != "" {
 		x.PublicName = e.PublicName
 	}
+	if e.ProxyCluster != "" {
+		x.ProxyCluster = e.ProxyCluster
+	}
 	if e.Dir != "" {
 		x.Dir = e.Dir
 	}

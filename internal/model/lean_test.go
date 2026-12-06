@@ -136,3 +136,55 @@ extra_checks:
 		t.Fatalf("flows: %+v", m.Flows)
 	}
 }
+
+// proxy_cluster marks where a proxy cluster's instances run: their addresses are where its L4 services listen.
+func TestProxyInstances(t *testing.T) {
+	var snap netbird.Snapshot
+	if err := json.Unmarshal([]byte(`{"networks":[{"id":"n1","name":"Home0"}],
+	  "services":[
+	    {"id":"s1","domain":"agent.home.proxy.example.com","enabled":true,"mode":"tcp","listen_port":1514,"proxy_cluster":"home.proxy.example.com",
+	     "access_restrictions":{"allowed_cidrs":["10.20.0.0/16"]},"targets":[{"host":"10.20.4.21","port":1514,"protocol":"tcp","enabled":true}]},
+	    {"id":"s2","domain":"b.other.example.com","enabled":true,"mode":"tcp","listen_port":22,"proxy_cluster":"other.example.com","targets":[]}]}`), &snap); err != nil {
+		t.Fatal(err)
+	}
+	snap.Networks[0].ResourceList = []netbird.NetworkResource{{ID: "r1", Name: "home-lan", Address: "10.20.0.0/16", Type: "subnet", Enabled: true}}
+	pve := []proxmox.Cluster{{Name: "c1", Nodes: []proxmox.Node{{Name: "node1", IP: "10.20.4.5", Online: true}},
+		Guests: []proxmox.Guest{{VMID: 106, Name: "proxy-1", Type: "lxc", Node: "node1", Status: "running", IPs: []string{"10.20.4.116"}}}}}
+	o, err := overlay.Parse([]byte(`
+sites:
+  Home: { netbird_network: Home0 }
+hosts_outside_netbird:
+  proxy-2: { address: 10.20.4.117, proxy_cluster: home.proxy.example.com }
+  spare:   { address: 10.20.4.118, proxy_cluster: unused.example.com }
+add_to_known_boxes:
+  proxy-1: { proxy_cluster: home.proxy.example.com }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Build(&snap, o, pve)
+	got := map[string]string{}
+	for _, p := range m.ProxyInstances {
+		got[p.Label] = p.Cluster + " " + p.Address
+	}
+	if got["proxy-1"] != "home.proxy.example.com 10.20.4.116" || got["proxy-2"] != "home.proxy.example.com 10.20.4.117" {
+		t.Fatalf("instances: %v", got)
+	}
+	var s1 Service
+	for _, s := range m.Services {
+		if s.ID == "s1" {
+			s1 = s
+		}
+	}
+	if s1.ListenPort != 1514 || len(s1.AllowedCIDRs) != 1 || s1.Mode != "tcp" {
+		t.Fatalf("service: %+v", s1)
+	}
+	var texts []string
+	for _, f := range m.Findings {
+		texts = append(texts, f.Text)
+	}
+	all := strings.Join(texts, "\n")
+	if !strings.Contains(all, "no NetBird service uses proxy cluster unused.example.com") || !strings.Contains(all, "Proxy cluster other.example.com has L4 services, but no box") {
+		t.Fatalf("findings:\n%s", all)
+	}
+}

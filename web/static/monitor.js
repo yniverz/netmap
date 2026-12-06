@@ -20,13 +20,14 @@ const st = { runner: (() => { try { return localStorage.getItem('netmap.monitor.
 const keyOf = c => c.id + '|' + c.by;
 const groupOf = id => id.split(':')[0];
 // reverse-proxy service checks come in three layers (see the README)
-const LAYER_SHORT = { front: 'front door', backend: 'backend', service: 'end to end', public: 'public address', dns: 'DNS name' };
+const LAYER_SHORT = { front: 'front door', backend: 'backend', service: 'end to end', port: 'L4 port', public: 'public address', dns: 'DNS name' };
 const LAYER_TEXT = {
   front: 'Front door of the proxy cluster: the public path up to the reverse proxy, through a service the proxy answers itself. Checked every minute for all services of the cluster.',
   backend: 'The service\'s backend, requested directly from netmap the way the proxy would (any answer below 500 = up). Checked every minute.',
   public: 'The public address this site\'s (or server\'s) NetBird peers connect from, as NetBird sees it – follows address changes. An address that never answered (ICMP blocked at the router) stays unknown and doesn\'t alert; its traceroute still shows the path.',
   dns: 'The public DNS name of this site or server (public_name in the overlay), looked up through the public resolvers every 2 minutes. Up while it points at one of the addresses NetBird sees the peers connect from. Shown as degraded right away when it points elsewhere, but alerts only after 30 minutes – dynamic DNS updaters take a while to follow an address change.',
   service: 'The domain end to end through the proxy: certificate and "this service works in the proxy". Every 2 minutes (every minute while it fails); its alerts wait while the front door or the backend is down.',
+  port: 'A port the reverse proxy relays as an L4 service, on one instance of its proxy cluster (the box marked proxy_cluster in the overlay). Every minute; measured by a checker the service\'s allowed source ranges admit – a probe in that network when netmap may not reach it. For TCP the connection is held open 3 s: the proxy accepts first, then connects to the backend through the mesh and closes the connection when it can\'t, so "still open" means the relay works (a backend that silently drops packets only shows after the proxy\'s 30 s dial timeout – the backend check covers that). TLS ports: only "answers". Its alerts wait while the backend is down.',
 };
 const findCheck = k => (OV?.checks || []).find(c => keyOf(c) === k);
 // ---------- checkers: netmap itself and mirror probes (a second vantage point) ----------
