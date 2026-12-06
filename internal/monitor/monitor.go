@@ -236,11 +236,11 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 	dropCoveredPorts(out)
 	m.checks = out
 	m.gateways = gatewayNodes(md)
-	for i := range m.events { // log entries from before events carried their place: fill in what is known now
-		if len(m.events[i].Group) == 0 {
-			if c := out[trimTrace(m.events[i].Check)]; c != nil {
-				m.events[i].Group = c.Group
-			}
+	// the place of each logged event follows its check while the check exists (the first map after a restart can
+	// still be incomplete); once a check is renamed or removed, its last known place stays
+	for i := range m.events {
+		if c := out[trimTrace(m.events[i].Check)]; c != nil && len(c.Group) > 0 {
+			m.events[i].Group = c.Group
 		}
 	}
 	m.unchecked = unchecked
