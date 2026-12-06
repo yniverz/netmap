@@ -78,11 +78,19 @@ services:
       note: free text shown in the details
     autoconfig.example.com:
       monitor: false                 # stays on the map, but no HTTPS check
+    agent.site.proxy.example.com:
+      used_by: [host-a, host-b]      # L4 service: its clients (draws them as the flow's sources)
 ```
 
 From the proxy, targets are drawn through the routing peers of the target's network (or directly to a peer, or
 straight out for `direct_upstream` targets). Private services skip the public `entry`. When peers are in focus,
 their direct path to `mesh_entry` is drawn too.
+
+**L4 services** (mode `tcp`/`udp`/`tls`) get a derived flow each (one per proxy cluster and target host, ports in
+the name, listed with the overlay's flows): clients → every proxy instance of the cluster (the boxes marked
+`proxy_cluster`, `lan`) → the target (`mesh`). The clients are the networks the service's allowed source ranges
+stand for (the subnet resource with that range, or the narrowest one holding it) – or, with the hint `used_by`,
+those boxes (NetBird can't know which hosts really use a port). No hand-written flow is needed for them.
 
 ## Flows
 
@@ -197,8 +205,9 @@ public_entry:                                     # how the public reaches the r
   path: [internet, vps/traefik, gateway/traefik]  # first hop public, then mesh
   mesh_direct_to: gateway/traefik                 # where mesh peers connect directly
 
-service_hints:                                    # per domain: continues_to = boxes behind the target, note, monitor: false
-  www.example.com: { continues_to: [apps/web :8080], note: "served by the web part" }
+service_hints:                                    # per domain: continues_to = boxes behind the target, note, monitor: false,
+  www.example.com: { continues_to: [apps/web :8080], note: "served by the web part" }   # used_by = clients of an L4 service
+  agent.office.proxy.example.com: { used_by: [nas, apps] }
 
 traffic_outside_netbird:                          # traffic outside NetBird: "from → to (kind)"; a side may be "[a, b]"
   Mail forward:

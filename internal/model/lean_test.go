@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -186,5 +187,67 @@ add_to_known_boxes:
 	all := strings.Join(texts, "\n")
 	if !strings.Contains(all, "no NetBird service uses proxy cluster unused.example.com") || !strings.Contains(all, "Proxy cluster other.example.com has L4 services, but no box") {
 		t.Fatalf("findings:\n%s", all)
+	}
+}
+
+// L4 services become flows: the networks of their allowed ranges (or the used_by boxes) → each proxy instance
+// (lan) → the target (mesh); one flow per cluster and target host, ports in the name.
+func TestL4Flows(t *testing.T) {
+	var snap netbird.Snapshot
+	if err := json.Unmarshal([]byte(`{"networks":[{"id":"n1","name":"Home0"},{"id":"n2","name":"Lake0"}],
+	  "services":[
+	    {"id":"s1","domain":"agent.home.proxy.example.com","enabled":true,"mode":"tcp","listen_port":1514,"proxy_cluster":"home.proxy.example.com",
+	     "access_restrictions":{"allowed_cidrs":["10.20.0.0/16"]},"targets":[{"host":"10.30.4.21","port":1514,"protocol":"tcp","enabled":true}]},
+	    {"id":"s2","domain":"enroll.home.proxy.example.com","enabled":true,"mode":"tcp","listen_port":1515,"proxy_cluster":"home.proxy.example.com",
+	     "access_restrictions":{"allowed_cidrs":["10.20.4.0/26"]},"targets":[{"host":"10.30.4.21","port":1515,"protocol":"tcp","enabled":true}]},
+	    {"id":"s3","domain":"agent.lake.proxy.example.com","enabled":true,"mode":"tcp","listen_port":1514,"proxy_cluster":"lake.proxy.example.com",
+	     "access_restrictions":{"allowed_cidrs":["10.40.0.0/16"]},"targets":[{"host":"10.30.4.21","port":1514,"protocol":"tcp","enabled":true}]}]}`), &snap); err != nil {
+		t.Fatal(err)
+	}
+	snap.Networks[0].ResourceList = []netbird.NetworkResource{{ID: "r1", Name: "home-lan", Address: "10.20.0.0/16", Type: "subnet", Enabled: true}}
+	snap.Networks[1].ResourceList = []netbird.NetworkResource{{ID: "r2", Name: "lake-lan", Address: "10.40.0.0/16", Type: "subnet", Enabled: true}}
+	o, err := overlay.Parse([]byte(`
+sites:
+  Home: { netbird_network: Home0 }
+  Lake: { netbird_network: Lake0 }
+hosts_outside_netbird:
+  siem:   { label: SIEM, address: 10.30.4.21 }
+  px-1:   { address: 10.20.4.116, proxy_cluster: home.proxy.example.com }
+  px-2:   { address: 10.20.4.117, proxy_cluster: home.proxy.example.com }
+  px-l:   { address: 10.40.0.5, proxy_cluster: lake.proxy.example.com }
+  boat:   { address: 10.40.0.9 }
+service_hints:
+  agent.lake.proxy.example.com: { used_by: [boat] }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Build(&snap, o, nil)
+	flows := map[string]Flow{}
+	for _, f := range m.Flows {
+		flows[f.Name] = f
+	}
+	home, ok := flows["home.proxy.example.com :1514, :1515 → SIEM"]
+	if !ok {
+		t.Fatalf("flows: %+v", m.Flows)
+	}
+	has := func(f Flow, s [3]string) bool { return slices.Contains(f.Segs, s) }
+	for _, px := range []string{"px-1", "px-2"} {
+		if !has(home, [3]string{"home", px, "lan"}) {
+			t.Errorf("site → %s missing (both ranges are in the home network): %v", px, home.Segs)
+		}
+	}
+	mesh := 0
+	for _, s := range home.Segs {
+		if s[2] == "mesh" && (s[0] == "px-1" || s[0] == "px-2") {
+			mesh++
+		}
+	}
+	if mesh != 4 { // 2 instances × 2 port chips of the SIEM
+		t.Errorf("instance → target segments: %v", home.Segs)
+	}
+	lake := flows["lake.proxy.example.com :1514 → SIEM"]
+	if !has(lake, [3]string{"boat", "px-l", "lan"}) || has(lake, [3]string{"lake", "px-l", "lan"}) {
+		t.Errorf("used_by replaces the network: %v", lake.Segs)
 	}
 }

@@ -101,7 +101,8 @@ sizes are computed, you never give coordinates. A box can be:
 * an invisible layout wrapper (no label, no style).
 
 Plus `links` (underlay lines), `flows` (traffic outside NetBird), and `services` (how requests reach the NetBird
-proxy). See [docs/overlay.md](docs/overlay.md) for every field.
+proxy). The traffic of L4 proxy services (clients → proxy instance → target) is drawn as flows by itself; the
+hint `used_by` names its real clients. See [docs/overlay.md](docs/overlay.md) for every field.
 
 ## Proxmox (optional)
 

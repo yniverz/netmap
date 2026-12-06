@@ -207,18 +207,19 @@ func parseLean(b []byte) (*Lean, error) {
 			l.EntryPublic, l.EntryMesh = e.Public, e.Mesh
 		case "service_hints":
 			return pairs(v, "service_hints", func(domain string, hv *yaml.Node) error {
-				if err := strict(hv, "service_hints "+domain, "continues_to", "note", "monitor"); err != nil {
+				if err := strict(hv, "service_hints "+domain, "continues_to", "note", "monitor", "used_by"); err != nil {
 					return err
 				}
 				var h struct {
 					ContinuesTo []string `yaml:"continues_to"`
 					Note        string   `yaml:"note"`
 					Monitor     *bool    `yaml:"monitor"`
+					UsedBy      []string `yaml:"used_by"`
 				}
 				if err := hv.Decode(&h); err != nil {
 					return err
 				}
-				l.ServiceHints[domain] = ServiceHint{Then: h.ContinuesTo, Note: h.Note, Monitor: h.Monitor}
+				l.ServiceHints[domain] = ServiceHint{Then: h.ContinuesTo, Note: h.Note, Monitor: h.Monitor, UsedBy: h.UsedBy}
 				return nil
 			})
 		case "traffic_outside_netbird":

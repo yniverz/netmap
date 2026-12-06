@@ -118,6 +118,9 @@ type ServiceHint struct {
 	Note string   `yaml:"note"`
 	// Monitor: false = no HTTPS check for this service (it stays on the map)
 	Monitor *bool `yaml:"monitor"`
+	// UsedBy: the boxes that use an L4 service (its clients – NetBird can't know them). Its derived flow then
+	// starts at these boxes instead of the networks its allowed source ranges stand for.
+	UsedBy []string `yaml:"used_by"`
 }
 
 // Load reads and checks an overlay file. A missing file is not an error (empty overlay).

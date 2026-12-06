@@ -508,6 +508,11 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 			then = append(then, ref(t))
 		}
 		h.Then = then
+		var used []string
+		for _, u := range h.UsedBy {
+			used = append(used, ref(u))
+		}
+		h.UsedBy = used
 		o.Services.Hints[d] = h
 	}
 	for _, f := range l.Flows {

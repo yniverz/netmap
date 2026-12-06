@@ -381,6 +381,7 @@ func Build(s *netbird.Snapshot, o *overlay.Overlay, pve []proxmox.Cluster) *Mode
 	b.services()
 	b.zones()
 	b.overlayLinks()
+	b.l4Flows()
 	b.m.normalize()
 	return b.m
 }
@@ -1424,6 +1425,146 @@ func (b *builder) seg(h []string, where string) ([3]string, bool) {
 		}
 	}
 	return [3]string{h[0], h[1], style}, true
+}
+
+// l4Flows draws the traffic of L4 proxy services (mode tcp/udp/tls), which has no other place on the map: the
+// clients reach a proxy instance of the service's cluster on its LAN address (lan), the instance relays to the
+// target through the mesh (mesh). One flow per cluster and target host; its ports are in the name. The clients
+// are the boxes of the overlay hint used_by, else the networks the allowed source ranges stand for (the subnet
+// resource with that range, or the narrowest one holding it).
+func (b *builder) l4Flows() {
+	type group struct {
+		cluster, host string
+		ports         []string
+		domains       []string
+		segs          [][3]string
+	}
+	var order []string
+	groups := map[string]*group{}
+	add := func(g *group, s [3]string) {
+		if s[0] == "" || s[1] == "" || s[0] == s[1] || slices.Contains(g.segs, s) {
+			return
+		}
+		g.segs = append(g.segs, s)
+	}
+	for _, s := range b.m.Services {
+		if !s.Enabled || !IsL4(s.Mode) {
+			continue
+		}
+		var insts []ProxyInstance
+		for _, p := range b.m.ProxyInstances {
+			if p.Cluster == s.Cluster {
+				insts = append(insts, p)
+			}
+		}
+		if len(insts) == 0 {
+			continue // reported by proxyInstances
+		}
+		var sources []string
+		if h, ok := b.o.Services.Hints[s.Domain]; ok && len(h.UsedBy) > 0 {
+			for _, u := range h.UsedBy {
+				if b.known(u) {
+					sources = append(sources, u)
+				} else {
+					b.warn("warn", fmt.Sprintf("service_hints %s: used_by %q isn't a box on the map", s.Domain, u), "services", s.ID)
+				}
+			}
+		} else {
+			for _, c := range s.AllowedCIDRs {
+				if n := b.subnetBox(c); n != "" {
+					sources = append(sources, n)
+				}
+			}
+		}
+		for _, t := range s.Targets {
+			if !t.Enabled || t.Node == "" {
+				continue
+			}
+			k := s.Cluster + "\x00" + t.Host
+			g := groups[k]
+			if g == nil {
+				g = &group{cluster: s.Cluster, host: b.hostLabel(t.Node)}
+				groups[k] = g
+				order = append(order, k)
+			}
+			port := strconv.Itoa(s.ListenPort)
+			if s.Mode == "udp" {
+				port += "/udp"
+			}
+			if !slices.Contains(g.ports, port) {
+				g.ports = append(g.ports, port)
+			}
+			g.domains = append(g.domains, s.Domain)
+			for _, in := range insts {
+				for _, src := range sources {
+					add(g, [3]string{src, in.Box, "lan"})
+				}
+				add(g, [3]string{in.Box, t.Node, "mesh"})
+			}
+		}
+	}
+	for _, k := range order {
+		g := groups[k]
+		b.m.Flows = append(b.m.Flows, Flow{Name: g.cluster + " :" + strings.Join(g.ports, ", :") + " → " + g.host,
+			Note: "NetBird L4 proxy services (derived): " + strings.Join(g.domains, ", "), Segs: g.segs})
+	}
+}
+
+// subnetBox returns the box of the subnet resource for a range: the resource with exactly that range, else the
+// narrowest one holding it.
+func (b *builder) subnetBox(cidr string) string {
+	want, err := netip.ParsePrefix(strings.TrimSpace(cidr))
+	if err != nil {
+		return ""
+	}
+	want = want.Masked()
+	best, bits := "", -1
+	for _, nw := range b.m.Networks {
+		for _, r := range nw.Resources {
+			if !r.Enabled || r.Node == "" || !b.known(r.Node) {
+				continue
+			}
+			p, err := netip.ParsePrefix(r.Address)
+			if err != nil {
+				continue
+			}
+			p = p.Masked()
+			if p == want {
+				return r.Node
+			}
+			if p.Bits() <= want.Bits() && p.Contains(want.Addr()) && p.Bits() > bits {
+				best, bits = r.Node, p.Bits()
+			}
+		}
+	}
+	return best
+}
+
+// hostLabel names the host a box stands for: a port chip's host, else the box itself.
+func (b *builder) hostLabel(id string) string {
+	n := b.nodes[id]
+	if n == nil {
+		return id
+	}
+	if n.Kind != "service" {
+		return n.Label
+	}
+	// up through layout boxes to the host node
+	in := n.In
+	for seen := 0; in != "" && seen < 16; seen++ {
+		if h := b.nodes[in]; h != nil {
+			return h.Label
+		}
+		next := ""
+		for _, c := range b.m.Containers {
+			if c.ID == in {
+				next = c.In
+				break
+			}
+		}
+		in = next
+	}
+	return n.Label
 }
 
 func (b *builder) overlayLinks() {
