@@ -54,6 +54,8 @@ function buckets(d, W, L, range) {
   return { list, bs, t0, t1 };
 }
 // a small triangle at the top edge for a value the scale cuts off
+// the value of the biggest cut-off outlier, written just below its triangle
+const peakLabel = (peak, L, W) => peak ? `<text x="${Math.min(W - 14, Math.max(L + 14, peak.cx)).toFixed(1)}" y="17" text-anchor="middle" class="gpeak">${esc(fmtMs(peak.v))}</text>` : '';
 const clipMark = (cx, top, title) => `<path d="M${cx - 3.5} ${top} L${cx + 3.5} ${top} L${cx} ${top - 5} Z" class="gclip"><title>${esc(title)}</title></path>`;
 
 // Jitter: per bucket, how far the slowest echo was above the median (light) and the typical scatter of a
@@ -70,17 +72,21 @@ function jitterSVG(d, W, H, o = {}) {
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
   const bw = Math.max(1, (W - L) * bs * 1000 / (t1 - t0));
   let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1, o.marks), top = '';
+  let peak = null; // biggest value above the scale
   ok.forEach(b => {
     const xx = x(b.t); if (xx + bw < L) return;
     const x0 = Math.max(L, xx), w = Math.max(1, Math.min(bw, xx + bw - x0, b.partial ? x(t1) - x0 : bw) - (bw > 3 ? 0.5 : 0));
     const fade = b.partial ? ' opacity="0.45"' : '';
     s += `<rect x="${x0}" y="${y(b.worst)}" width="${w}" height="${Math.max(0.5, y(0) - y(b.worst))}" class="gjw"${fade}/>`;
     s += `<rect x="${x0}" y="${y(b.typical)}" width="${w}" height="${Math.max(0.5, y(0) - y(b.typical))}" class="gjt"${fade}/>`;
-    if (b.worst > ymax && !b.partial) top += clipMark(x0 + w / 2, 6, `slowest echo ${fmtMs(b.worst)} above the median – above the scale`);
+    if (b.worst > ymax && !b.partial) {
+      top += clipMark(x0 + w / 2, 6, `slowest echo ${fmtMs(b.worst)} above the median – above the scale`);
+      if (!peak || b.worst > peak.v) peak = { cx: x0 + w / 2, v: b.worst };
+    }
     s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" fill="transparent"><title>${when(b.t)} (${Math.round(bs / 60)} min): slowest echo ${fmtMs(b.worst)} above the median, typical scatter ${fmtMs(b.typical)}</title></rect>`;
   });
   s += `<line x1="${L}" x2="${W}" y1="${y(usual)}" y2="${y(usual)}" class="gusual"><title>usual scatter in this range: ${fmtMs(usual)}</title></line>`;
-  return s + top + '</svg>';
+  return s + top + peakLabel(peak, L, W) + '</svg>';
 }
 // incident spans: every incident of the check tinted by kind, the selected one outlined
 function markSVG(W, H, L, B, t0, t1, marks) {
@@ -90,7 +96,7 @@ function markSVG(W, H, L, B, t0, t1, marks) {
     if (b < L || a > W) return '';
     const cls = 'gmark ' + (m.kind === 'down' ? 'k-down' : INSTANT.has(m.kind) ? 'k-route' : 'k-warn') + (m.sel ? ' sel' : '');
     const label = `${INC_LABEL[m.kind] || 'incident'}: ${when(new Date(m.t0))}${INSTANT.has(m.kind) ? '' : m.open ? ' – now' : ' – ' + when(new Date(m.t1))}`;
-    return `<rect x="${a}" y="2" width="${Math.max(INSTANT.has(m.kind) ? 1.5 : 3, b - a)}" height="${H - B - 2}" class="${cls}"><title>${esc(label)}</title></rect>`;
+    return `<rect x="${a}" y="2" width="${Math.max(INSTANT.has(m.kind) ? 1.5 : 3, b - a)}" height="${H - B - 2}" class="${cls}" data-mark="${m.t0}"><title>${esc(label)}</title></rect>`;
   }).join('');
 }
 // for one check's chart: a group incident is drawn as that check's own part of it
@@ -106,11 +112,16 @@ function latencySVG(d, W, H, o = {}) {
   const full = list.filter(b => !b.partial).length ? list.filter(b => !b.partial) : list;
   const meds = full.filter(b => b.med != null).map(b => b.med).sort((a, b) => a - b);
   const p95 = meds.length ? meds[Math.floor(meds.length * 0.95)] : 1;
-  const top = Math.max(1, ...full.map(b => b.vals[b.vals.length - 1] || 0));
-  const ymax = Math.max(1, Math.min(top, p95 * 3)) * 1.1;
+  const tops = full.map(b => b.vals[b.vals.length - 1] || 0).sort((a, b) => a - b);
+  const top = Math.max(1, tops[tops.length - 1] || 0);
+  // the scale follows the median (3× its 95th percentile) but also fits the smoke of at least 80 % of the buckets,
+  // so a check whose echoes regularly scatter far above the median isn't drawn clipped everywhere; outliers still clip
+  const p80top = tops.length ? tops[Math.floor(tops.length * 0.8)] : 0;
+  const ymax = Math.max(1, Math.min(top, Math.max(p95 * 3, p80top))) * 1.1;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
   const bw = Math.max(1, (W - L) * bs * 1000 / (t1 - t0));
   let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1, o.marks), line = '', conn = '';
+  let peak = null; // biggest value above the scale
   let prev = null; // the previous bucket's median, to join the steps like SmokePing does
   list.forEach(b => {
     const xx = x(b.t); if (xx + bw < L) { prev = null; return; }
@@ -130,20 +141,37 @@ function latencySVG(d, W, H, o = {}) {
     }
     s += '</g>';
     line += `<rect x="${x0}" y="${(my - 0.7).toFixed(1)}" width="${Math.max(w, 1.2)}" height="1.4" fill="${lossColor(b.loss)}"${fade}/>`;
-    if (v[v.length - 1] > ymax && !b.partial) line += clipMark(x0 + w / 2, 6, `slowest echo ${fmtMs(v[v.length - 1])} – above the scale`);
+    if (v[v.length - 1] > ymax && !b.partial) {
+      line += clipMark(x0 + w / 2, 6, `slowest echo ${fmtMs(v[v.length - 1])} – above the scale`);
+      if (!peak || v[v.length - 1] > peak.v) peak = { cx: x0 + w / 2, v: v[v.length - 1] };
+    }
     s += `<rect x="${x0}" y="6" width="${w}" height="${H - B - 6}" fill="transparent"><title>${when(b.t)} (${Math.round(bs / 60)} min${note}): median ${fmtMs(b.med)}, ${fmtMs(v[0])} – ${fmtMs(v[v.length - 1])}, loss ${Math.round(b.loss * 100)}%</title></rect>`;
   });
-  return s + conn + line + '</svg>';
+  return s + conn + line + peakLabel(peak, L, W) + '</svg>';
 }
+// summary of everything in the visible range: the median line (avg, lowest, highest, 95th percentile, spread) and
+// the single echoes behind the smoke (fastest, slowest), loss and how many measurements got any answer
 function latencyStats(d) {
   if (!d || !d.points?.length) return '';
   const ok = d.points.filter(p => p.ok);
   if (!ok.length) return '';
   const m = ok.map(p => p.med), avg = m.reduce((a, b) => a + b, 0) / m.length;
   const sd = Math.sqrt(m.reduce((a, b) => a + (b - avg) ** 2, 0) / m.length);
-  let n = 0, lost = 0; d.points.forEach(p => { const k = p.n || 1; n += k; lost += p.loss * k; });
-  const sorted = [...m].sort((a, b) => a - b);
-  return `<div class="lstats"><span>median avg <b>${fmtMs(avg)}</b></span><span>min <b>${fmtMs(sorted[0])}</b></span><span>max <b>${fmtMs(sorted[sorted.length - 1])}</b></span><span>std dev <b>${fmtMs(sd)}</b></span><span>loss avg <b>${n ? (lost / n * 100).toFixed(2) : '–'}%</b></span></div>`;
+  let n = 0, lost = 0, answered = 0;
+  d.points.forEach(p => { const k = p.n || 1; n += k; lost += p.loss * k; answered += p.ok || 0; });
+  const sorted = [...m].sort((a, b) => a - b), p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+  const fastest = Math.min(...ok.map(p => p.min || p.med)), slowest = Math.max(...ok.map(p => p.max || p.med));
+  const it = (label, v, title) => `<span title="${esc(title)}">${label} <b>${v}</b></span>`;
+  return `<div class="lstats">` +
+    it('median avg', fmtMs(avg), 'average of the medians in the visible range') +
+    it('median low–high', `${fmtMs(sorted[0])} – ${fmtMs(sorted[sorted.length - 1])}`, 'lowest and highest median of a measurement period in the visible range') +
+    it('median p95', fmtMs(p95), '95 % of the periods had a median at or below this') +
+    it('std dev', fmtMs(sd), 'spread of the medians') +
+    it('fastest echo', fmtMs(fastest), 'the single fastest answer in the visible range') +
+    it('slowest echo', fmtMs(slowest), 'the single slowest answer in the visible range (top of the smoke)') +
+    it('loss avg', n ? (lost / n * 100).toFixed(2) + '%' : '–', 'share of echoes without an answer') +
+    it('answered', n ? (answered / n * 100).toFixed(2) + '%' : '–', 'measurements with at least one answer (availability)') +
+    `</div>`;
 }
 function lossSVG(d, W, H, o = {}) {
   if (!d || !d.points?.length) return '';

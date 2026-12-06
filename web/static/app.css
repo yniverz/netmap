@@ -74,6 +74,7 @@ aside{border-right:1px solid var(--border);background:var(--panel);display:flex;
 .gjt{fill:var(--text);background:var(--text);opacity:.6}
 .gusual{stroke:var(--accent);stroke-width:1;stroke-dasharray:4 3}
 .gclip{fill:var(--warn);background:var(--warn)}
+.gpeak{fill:var(--warn);font:600 9px var(--mono);paint-order:stroke;stroke:var(--bg);stroke-width:3px;pointer-events:none}
 .gmark{opacity:.2;fill:var(--warn);background:var(--warn)}
 .gmark.k-down{fill:var(--bad);background:var(--bad)}
 .gmark.k-route{fill:var(--accent);background:var(--accent);opacity:.6}
