@@ -396,8 +396,8 @@ function focusNode(id) { // details + the box in the middle of the map, zoomed i
   const b = nodes[id] || conts[id]; if (!b) return;
   showDetail({ type: 'node', id });
   const w = Math.min(D.meta.w, Math.max(b.w * 2.5, 700)), h = w * D.meta.h / D.meta.w;
-  vb = { x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - h / 2, w, h }; setVB();
-  if (PHONE.matches) setPane('detail');
+  vb = { x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - h / 2, w, h }; setVB(); fitted = false;
+  if (PHONE.matches && !FULL()) setPane('detail');
 }
 window.addEventListener('hashchange', () => { const id = nodeFromHash(); if (id && D) { focusNode(id); update(); } });
 
@@ -640,7 +640,7 @@ function setPane(p) {
   $('.mapbar').classList.remove('open'); $('#optBtn').setAttribute('aria-expanded', 'false');
 }
 function toPane(p) { // switch on phones only, as a history step so "back" returns
-  if (!PHONE.matches || document.body.dataset.pane === p) return;
+  if (!PHONE.matches || FULL() || document.body.dataset.pane === p) return;
   history.replaceState({ pane: document.body.dataset.pane }, '');
   history.pushState({ pane: p }, '');
   setPane(p);
@@ -659,8 +659,9 @@ setPane(history.state?.pane || 'map');
 // ---------- zoom / pan ----------
 let vb = { x: 0, y: 0, w: 100, h: 100 };
 const setVB = () => map.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
-function fit() { vb = { x: 0, y: 0, w: D.meta.w, h: D.meta.h }; setVB(); }
-function zoom(f, cx, cy) { cx ??= vb.x + vb.w / 2; cy ??= vb.y + vb.h / 2; vb = { x: cx - (cx - vb.x) * f, y: cy - (cy - vb.y) * f, w: vb.w * f, h: vb.h * f }; setVB(); }
+let fitted = false; // the whole map is shown and nobody zoomed or panned since: keep it that way when the map changes
+function fit() { vb = { x: 0, y: 0, w: D.meta.w, h: D.meta.h }; setVB(); fitted = true; }
+function zoom(f, cx, cy) { fitted = false; cx ??= vb.x + vb.w / 2; cy ??= vb.y + vb.h / 2; vb = { x: cx - (cx - vb.x) * f, y: cy - (cy - vb.y) * f, w: vb.w * f, h: vb.h * f }; setVB(); }
 // Zoom proportional to the scroll distance: a trackpad sends many small events, a mouse wheel a few
 // big ones, so both feel the same. Pinch (ctrlKey on macOS) sends tiny deltas and gets more weight.
 map.addEventListener('wheel', e => {
@@ -694,14 +695,14 @@ window.addEventListener('pointermove', e => {
     const f = Math.min(8, Math.max(0.05, P.d / Math.max(1, dist(a, b))));
     const ox = c.e + P.vb.x * c.a, oy = c.f + P.vb.y * c.d;
     const px = (P.m.x - c.e) / c.a, py = (P.m.y - c.f) / c.d;
-    vb = { x: px - (m.x - ox) / c.a * f, y: py - (m.y - oy) / c.d * f, w: P.vb.w * f, h: P.vb.h * f }; setVB();
+    vb = { x: px - (m.x - ox) / c.a * f, y: py - (m.y - oy) / c.d * f, w: P.vb.w * f, h: P.vb.h * f }; setVB(); fitted = false;
     return;
   }
   if (!drag) return;
   const ctm = map.getScreenCTM(); const s = ctm ? 1 / ctm.a : 1;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (Math.abs(dx) + Math.abs(dy) > drag.slop) { drag.moved = true; map.classList.add('drag'); }
-  if (drag.moved) { vb.x = drag.vb.x - dx * s; vb.y = drag.vb.y - dy * s; setVB(); }
+  if (drag.moved) { fitted = false; vb.x = drag.vb.x - dx * s; vb.y = drag.vb.y - dy * s; setVB(); }
 });
 function pointerEnd(e) {
   if (!ptrs.delete(e.pointerId)) return;
@@ -718,13 +719,46 @@ window.addEventListener('pointerup', pointerEnd);
 window.addEventListener('pointercancel', pointerEnd);
 $('#zIn').onclick = () => zoom(1 / 1.25); $('#zOut').onclick = () => zoom(1.25); $('#zFit').onclick = fit;
 
+// ---------- full map (kiosk) ----------
+// Only the map: header, list, details, legend and phone panel bar hidden; zoom, Fit and the status dots stay.
+// ?view=full opens it directly (bookmarks, wall screens: plain full-window layout, as the browser's Fullscreen
+// API needs a click); the button and the "f" key also ask the browser for real fullscreen. Esc or the button
+// again returns. While shown whole, the map is fitted again on window resize and when the layout changes.
+const FULL = () => document.body.classList.contains('full');
+function setFull(on, gesture) {
+  if (on === FULL()) return;
+  document.body.classList.toggle('full', on);
+  const b = $('#zFull'); b.setAttribute('aria-pressed', on); b.querySelector('span').textContent = on ? 'Exit' : 'Full';
+  const u = new URL(location.href);
+  if (on) u.searchParams.set('view', 'full'); else u.searchParams.delete('view');
+  history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+  if (on && gesture && document.documentElement.requestFullscreen && !document.fullscreenElement)
+    document.documentElement.requestFullscreen().catch(() => { });
+  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => { });
+  if (!on && PHONE.matches) setPane('map');
+  renderStatus();
+  if (D) requestAnimationFrame(fit);
+}
+$('#zFull').onclick = e => { e.stopPropagation(); setFull(!FULL(), true); };
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input,textarea,select,[contenteditable]')) return;
+  if ((e.key === 'f' || e.key === 'F') && !e.repeat) { e.preventDefault(); setFull(!FULL(), true); }
+  else if (e.key === 'Escape' && FULL()) setFull(false);
+});
+// leaving the browser's fullscreen (its own Esc handling) leaves the full map too
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && FULL()) setFull(false); });
+let resizeT = 0;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (D && FULL() && fitted) fit(); }, 150); });
+if (new URLSearchParams(location.search).get('view') === 'full') setFull(true, false);
+
 // ---------- loading ----------
 function renderStatus() {
   const st = $('#status');
-  if (!STATUS) { st.textContent = ''; return; }
+  if (!STATUS) { st.textContent = ''; $('#fullStat').hidden = true; return; }
   st.classList.toggle('bad', !STATUS.ok);
   st.textContent = STATUS.ok ? `synced ${ago(STATUS.synced_at)} · ${STATUS.version}` : `sync failed${STATUS.stale ? ' (showing older data)' : ''}: ${STATUS.error || ''}`;
   st.title = STATUS.error || '';
+  const fs = $('#fullStat'); fs.hidden = STATUS.ok; fs.textContent = st.textContent; fs.title = st.title;
 }
 let firstLoad = true, lastJSON = '';
 
@@ -803,6 +837,7 @@ function apply(resp) {
   $('#empty').hidden = true;
   const j = JSON.stringify(resp.model);
   if (j === lastJSON) return;
+  const dims = D ? D.meta.w + 'x' + D.meta.h : '';
   lastJSON = j; D = resp.model;
   index(); buildTabs();
   TABS.forEach(t => { const valid = new Set(t.items().map(i => i.id)); state.sel[t.id] = (state.sel[t.id] || []).filter(id => valid.has(id)); });
@@ -811,6 +846,7 @@ function apply(resp) {
   renderStatic();
   applyStatus();
   if (firstLoad) { fit(); firstLoad = false; const id = nodeFromHash(); if (id) focusNode(id); }
+  else if (fitted && dims !== D.meta.w + 'x' + D.meta.h) fit();
   update();
 }
 async function load() {

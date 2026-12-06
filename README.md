@@ -287,6 +287,11 @@ See [docs/analyst.md](docs/analyst.md).
 * **Peers / Groups / Physical** set the *focus*: in the other views, items involving the focused peers sort to the top
   with a count, and other paths fade (or disappear with *focus paths only*).
 * **Click** any box for its details, **double-click** a peer to select it. Scroll to zoom, drag to pan.
+* **Full** (next to Fit) or the **f** key shows only the map – header, list, details and legend hidden – and asks the
+  browser for fullscreen; **Esc** or the button again returns. `?view=full` opens the map that way (wall screen,
+  tablet, bookmark; plain full window, since browsers allow fullscreen only after a click). While the whole map is
+  shown it is fitted again when the window is resized or the layout changes; it keeps updating like the normal view.
+  Combine with `#node=<box id>` to start zoomed onto one box.
 
 ## Roadmap
 

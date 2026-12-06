@@ -96,6 +96,16 @@ aside{border-right:1px solid var(--border);background:var(--panel);display:flex;
 .lg-focus{stroke:var(--accent);stroke-dasharray:3 2}
 .dot-on{fill:var(--on)}
 .zoom{display:flex;gap:4px}
+.zoom svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;vertical-align:-1px;margin-right:4px}
+#zFull[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.fullstat{display:none}
+/* full map (kiosk): nothing but the map; zoom/Fit/Exit float in the corner */
+body.full header.top,body.full main>aside,body.full #detail,body.full .legend,body.full .panes,body.full .crumbs,body.full .optbtn,body.full .toggles{display:none!important}
+body.full main{grid-template-columns:minmax(0,1fr);flex:1}
+body.full #stage{height:auto}
+body.full .mapbar{position:absolute;top:10px;right:10px;padding:0;border:0;background:none;min-height:0;z-index:5;flex-direction:column;align-items:flex-end;gap:6px}
+body.full .zoom button{background:var(--panel)}
+body.full .fullstat:not([hidden]){display:block;max-width:60vw;font-size:12px;color:var(--bad);background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:4px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .panes{display:none}
 .empty[hidden]{display:none}
 .empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);padding:24px;text-align:center}
@@ -179,5 +189,11 @@ svg text{font-family:var(--sans)}
   .panes i:empty{display:none}
   #detail .chip{padding:5px 10px;font-size:13px}
   .graph .gsvg{max-width:100%}
+  body.map.full #stage{visibility:visible;pointer-events:auto}
+  body.full .mapbar{top:auto;bottom:max(12px,env(safe-area-inset-bottom));right:12px}
+  body.full .zoom{position:static}
+  .zoom #zFull{font-size:12px}
+  .zoom #zFull svg{margin:0}
+  .zoom #zFull span{display:none}
 }
 .ref{font-size:12px;margin:2px 0 4px}.ref code.copy{cursor:copy;padding:1px 5px;border-radius:4px;background:var(--chip);color:var(--text)}.ref code.copy.copied{outline:1px solid var(--accent)}
