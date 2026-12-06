@@ -7,8 +7,9 @@ anything.
 ## What happens
 
 1. **When**: an incident that has ended (and 5 minutes passed, so incidents nearby can join), or one still open after
-   `NETMAP_ANALYST_OPEN_AFTER` (default 15 min; a final analysis follows once it has ended). Incidents that overlap in
-   time (10 min slack) are analysed together, once. Kinds: down, loss, latency, unusual latency/jitter, "many checks at
+   `NETMAP_ANALYST_OPEN_AFTER` (default 15 min; a final analysis follows once it has ended). The incidents of one event (netmap's
+   grouping: same time, same place – see README "Incidents") are analysed together, once; incidents outside any event
+   that overlap in time (10 min slack) too. Kinds: down, loss, latency, unusual latency/jitter, "many checks at
    once", certificates. Route changes, peers going offline and patterns are not analysed. Incidents from before the
    analyst was switched on are left alone. Any incident can also be analysed by hand ("explain" in the incidents tab).
 2. **Evidence**: the incidents, the measurements of their checks (all runners) from 30 min before to 15 min after,

@@ -273,12 +273,28 @@ func (a *Analyst) scan(now time.Time) {
 		return
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].Start.Before(cands[j].Start) })
-	// clusters: incidents whose time ranges overlap (with 10 min slack)
+	// clusters: the incidents of one event (netmap's grouping: same time, same place) are analysed together;
+	// incidents outside any event are clustered by overlapping time (10 min slack)
 	const slack = 10 * time.Minute
 	var clusters [][]monitor.Incident
-	var curEnd time.Time
+	byEvent := map[string]int{}
+	var loose []monitor.Incident
 	for _, in := range cands {
-		if len(clusters) > 0 && !in.Start.After(curEnd.Add(slack)) {
+		if in.Event == "" {
+			loose = append(loose, in)
+			continue
+		}
+		if i, ok := byEvent[in.Event]; ok {
+			clusters[i] = append(clusters[i], in)
+			continue
+		}
+		byEvent[in.Event] = len(clusters)
+		clusters = append(clusters, []monitor.Incident{in})
+	}
+	var curEnd time.Time
+	first := len(clusters)
+	for _, in := range loose {
+		if len(clusters) > first && !in.Start.After(curEnd.Add(slack)) {
 			clusters[len(clusters)-1] = append(clusters[len(clusters)-1], in)
 		} else {
 			clusters = append(clusters, []monitor.Incident{in})
@@ -484,6 +500,11 @@ func (a *Analyst) prepare(ctx context.Context, j *Job, b Backend) (Request, *Pse
 	}
 	ev := a.cfg.Monitor.Evidence(incs, md)
 	src := a.sources(ctx, ev.From, ev.To)
+	if id := incs[0].Event; id != "" {
+		if e, ok := a.cfg.Monitor.Incidents("", 1000, time.Time{}).Events[id]; ok {
+			src.EventTitle = e.Title
+		}
+	}
 	bundle := Render(ev, src, md, a.cfg.Location)
 	for level := 1; b.MaxPromptChars() > 0 && len(bundle) > b.MaxPromptChars() && level <= 4; level++ {
 		ev = Trim(ev, level)

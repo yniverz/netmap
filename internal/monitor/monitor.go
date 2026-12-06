@@ -115,6 +115,7 @@ type Monitor struct {
 	started            time.Time
 	probeLost          map[string]bool           // probes reported as silent
 	probeNets          map[string][]netip.Prefix // the private networks each probe sits in (it reports them)
+	gateways           map[string]bool           // map node ids of routing peers (for event titles)
 }
 
 func New(cfg Config) *Monitor {
@@ -234,6 +235,7 @@ func (m *Monitor) Derive(md *model.Model, ov *overlay.Overlay) {
 	m.syncUnderlay(out)
 	dropCoveredPorts(out)
 	m.checks = out
+	m.gateways = gatewayNodes(md)
 	m.unchecked = unchecked
 	now := time.Now()
 	for id := range out {

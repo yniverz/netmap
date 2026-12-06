@@ -223,8 +223,11 @@ checks that join while it lasts, and holds back their own notifications meanwhil
 
 **Incidents** – the event log is paired into incidents (down → up, latency → back to normal, …): what is going on
 now with its duration so far, and past incidents with start, end and duration, grouped by day. Incidents of the
-same kind that started and ended together (a site going away, a slow uplink) are folded into one row. The raw
-event log is still there.
+same kind that started and ended together are folded into one row, and incidents that began within minutes of
+each other and touch the same place form one **event** ("Lake unreachable – 12 down, 47 route changes"): the same
+site for their target (a web service counts for the site of its backend) or the site of the probe that saw them – a
+probe that loses its own uplink sees every route change. Long incidents only pull others in around their start. Each
+event gets one analysis when the analyst runs. The raw event log is still there.
 
 **The monitoring view** (`/monitor`, linked from the map) is separate from the topology: an overview of open
 problems and recent events, a filterable list of every check with sparklines and 24 h uptime – in folders taken

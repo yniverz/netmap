@@ -134,19 +134,19 @@ function renderOverview() {
   const view = OV.checks.filter(inView), c = {};
   view.forEach(x => c[x.state] = (c[x.state] || 0) + 1);
   const problems = view.filter(x => x.state !== 'offline' && ((x.alerts || []).length || x.state === 'down') && !covered.has(keyOf(x)));
-  const openCount = clusters(now).length + problems.length;
+  const openCount = incRows(now, true, OV.incidents?.events).length + problems.length;
   const n = OV.notify || {};
   let h = runnerBar() + '<div class="tiles">' + ['down', 'degraded', 'up', 'offline', 'unknown'].map(s =>
     `<div class="tile ${s}" data-state="${s}"><div class="v">${c[s] || 0}</div><div class="l">${s}</div></div>`).join('') +
     `<div class="tile" data-goto="incidents"><div class="v">${openCount}</div><div class="l">open problems</div></div>` +
     `<div class="tile"><div class="v ${n.last_error ? 'bad' : n.via ? 'ok' : 'muted'}" style="font-size:15px;padding:6px 0">${n.via ? esc(n.via) : 'no alerts'}</div><div class="l">${n.last_error ? 'last send failed' : n.last_ok ? 'last sent ' + ago(n.last_ok) + ' ago' : n.via ? 'nothing sent yet' : 'set NETMAP_TELEGRAM_*'}</div></div></div>`;
   h += '<h3>Now <a class="more" href="#incidents">all incidents →</a></h3>';
-  if (now.length) h += '<div class="card">' + clusters(now).map(cl => clusterRow(cl, true)).join('') + '</div>';
+  if (now.length) h += '<div class="card">' + incRows(now, true, OV.incidents?.events).map(x => x.html).join('') + '</div>';
   h += problems.length ? `<div class="card"><table class="t"><tr><th>check</th><th>state</th><th>alerts</th><th>since</th><th>now</th></tr>` + problems.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td><span class="dot ${x.state}"></span> ${esc(x.name)} <span class="muted">· ${esc(runnerName(x.by))}</span></td><td>${esc(x.state)}</td><td>${(x.alerts || []).map(a => `<span class="badge warn">${esc(KIND_LABEL[a] || a)}</span>`).join(' ')}<div class="muted" style="font-size:12px">${esc(x.reason || '')}</div></td><td>${x.since ? ago(x.since) : ''}</td><td class="mono">${x.last?.received ? fmtMs(x.last.med) : esc((x.last?.error || '').slice(0, 50))}</td></tr>`).join('') + '</table></div>'
     : now.length ? '' : '<div class="card muted">Nothing wrong right now.</div>';
-  const resolved = clusters((OV.incidents?.past || []).filter(i => i.kind !== 'offline')).slice(0, 6);
-  h += '<h3>Recently resolved <a class="more" href="#incidents">all incidents →</a></h3><div class="card">' + (resolved.length ? resolved.map(c => clusterRow(c, false)).join('') : '<span class="muted">Nothing resolved yet.</span>') + '</div>';
+  const resolved = incRows((OV.incidents?.past || []).filter(i => i.kind !== 'offline'), false, OV.incidents?.events).slice(0, 6);
+  h += '<h3>Recently resolved <a class="more" href="#incidents">all incidents →</a></h3><div class="card">' + (resolved.length ? resolved.map(x => x.html).join('') : '<span class="muted">Nothing resolved yet.</span>') + '</div>';
   const slow = view.filter(x => x.last?.received && x.kind === 'ping').sort((a, b) => b.last.med - a.last.med).slice(0, 8);
   h += '<h3>Highest latency now</h3><div class="card"><table class="t">' + slow.map(x =>
     `<tr class="click" data-k="${esc(keyOf(x))}"><td>${esc(x.name)}</td><td class="mono">${fmtMs(x.last.med)}</td><td>${x.baseline ? '<span class="muted">normal ' + fmtMs(x.baseline) + '</span>' : ''}</td><td>${sparkSVG(x.spark, 120, 22)}</td></tr>`).join('') + '</table></div>';
@@ -210,6 +210,44 @@ function anaBlock(i) {
     ${a.warn ? `<div class="warnt">⚠ ${esc(a.warn)}</div>` : ''}
     <div class="muted anam">${esc(meta)} · <a href="api/monitor/analyses/${encodeURIComponent(a.job)}/prompt" target="_blank" rel="noopener">what the model saw</a> · <button class="anabtn" data-analyse="${esc(incId(i))}">analyse again</button>
     <span class="muted"> – a likely cause, not a proof</span></div></div></details>`;
+}
+// ---------- events: incidents at the same time that touch the same place (server-side grouping) ----------
+const KIND_ORDER = ['down', 'loss', 'latency', 'group', 'cert', 'shift', 'jitter', 'offline', 'route'];
+// one row per event (2+ visible members), the rest as before (same-kind clusters); returns [{html, t}] in list order
+function incRows(list, now, evs) {
+  evs = evs || {};
+  const items = [], byEv = new Map();
+  list.forEach(i => {
+    const e = i.event && evs[i.event];
+    if (!e) { items.push({ inc: i }); return; }
+    if (!byEv.has(i.event)) { const it = { ev: e, members: [] }; byEv.set(i.event, it); items.push(it); }
+    byEv.get(i.event).members.push(i);
+  });
+  const out = [];
+  let buf = [];
+  const flush = () => { clusters(buf).forEach(c => out.push({ html: clusterRow(c, now), t: c[0].end || c[0].start })); buf = []; };
+  items.forEach(x => {
+    if (x.inc) { buf.push(x.inc); return; }
+    if (x.members.length < 2) { buf.push(...x.members); return; }
+    flush();
+    out.push({ html: eventRow(x.ev, x.members, now), t: x.ev.end || x.ev.start });
+  });
+  flush();
+  return out;
+}
+function eventRow(e, ms, now) {
+  ms = [...ms].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  const ana = anaBlock(ms.find(i => i.analysis?.status === 'done') || ms.find(i => i.analysis && i.kind !== 'route') || ms.find(i => i.kind !== 'route') || ms[0]);
+  const kinds = Object.entries(e.kinds || {}).sort((a, b) => KIND_ORDER.indexOf(a[0]) - KIND_ORDER.indexOf(b[0]))
+    .map(([k, n]) => `${n} ${INC_LABEL[k] || k}`).join(' · ');
+  const t0 = Date.parse(e.start), t1 = e.end ? Date.parse(e.end) : 0;
+  const right = now ? `<b>for ${dur(Date.now() - t0)}</b><div class="muted">since ${when(e.start)}</div>`
+    : t1 ? `<b>${dur(t1 - t0)}</b><div class="muted">${when(e.start)} – ${new Date(t1).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>` : `<b>ended</b><div class="muted">from ${when(e.start)}</div>`;
+  const sev = e.worst === 'down' ? 'down' : now ? 'warn' : '';
+  return `<details class="incg evt"><summary class="inc ${now ? '' : 'past'}" data-gstart="${esc(e.start)}"><span class="ic">${INC_ICON[e.worst] || ''}</span>
+    <div class="ib"><div class="it"><b>${esc(e.title)}</b> <span class="badge ${sev}">${Math.max(e.count || 0, ms.length)} incidents${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span></div>
+    <div class="im">${esc(kinds)} · seen by ${esc((e.runners || []).join(', '))}${(e.sites || []).length > 1 ? ' · ' + esc(e.sites.join(', ')) : ''}</div></div>
+    <div class="iw">${right}</div></summary><div class="incg-body">${clusters(ms).map(c => clusterRow(c, now)).join('')}</div></details>${outAna(ana)}`;
 }
 // a "many checks at once" incident: one row, unfolds to its checks (each opens its chart at that time)
 const memberKey = mb => mb.check + '|' + (mb.by === 'netbird' ? 'server' : mb.by);
@@ -551,7 +589,7 @@ function routeBlock(info, w, note, showTarget) {
 }
 
 // ---------- incidents ----------
-const incPast = { list: [], before: '', more: false };
+const incPast = { list: [], before: '', more: false, events: {} };
 let incCurrent = [];
 async function renderIncidents(more) {
   const box = $('#v-incidents');
@@ -559,7 +597,8 @@ async function renderIncidents(more) {
   if (st.incLog) return renderEventLog(more);
   const r = await api(`monitor/incidents?limit=100${more && incPast.before ? '&before=' + encodeURIComponent(incPast.before) : ''}`).catch(() => null);
   if (!r) { box.innerHTML = '<p class="muted">Incidents not available.</p>'; return; }
-  if (!more) { incPast.list = []; incCurrent = r.current; }
+  if (!more) { incPast.list = []; incPast.events = {}; incCurrent = r.current; }
+  incPast.events = { ...incPast.events, ...(r.events || {}) };
   incPast.list = incPast.list.concat(r.past);
   incPast.more = r.more;
   const last = incPast.list[incPast.list.length - 1];
@@ -572,14 +611,18 @@ async function renderIncidents(more) {
     <select id="inckind"><option value="">all kinds</option>${Object.entries(INC_LABEL).map(([k, l]) => `<option value="${k}" ${k === st.incKind ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
     <label><input type="checkbox" id="incoff" ${st.incOffline ? 'checked' : ''}> peers going offline</label>
     <span class="grow"></span><button class="btn" data-raw="1">raw event log</button></div>`;
-  h += `<h3>Now <span class="cnt">${now.length}</span></h3><div class="card">${now.length ? clusters(now).map(c => clusterRow(c, true)).join('') : '<span class="muted">Nothing going on right now.</span>'}${!st.incOffline && offlineNow ? `<div class="muted" style="margin-top:6px">${offlineNow} peer${offlineNow > 1 ? 's are' : ' is'} offline in NetBird (not an outage) – tick "peers going offline" to list them.</div>` : ''}</div>`;
+  // an event with a member still open is "now" as a whole
+  const openEv = new Set(now.map(i => i.event).filter(Boolean));
+  const nowRows = incRows(now.concat(past.filter(i => openEv.has(i.event))), true, incPast.events);
+  const pastRows = incRows(past.filter(i => !openEv.has(i.event)), false, incPast.events);
+  h += `<h3>Now <span class="cnt">${nowRows.length}</span></h3><div class="card">${nowRows.length ? nowRows.map(x => x.html).join('') : '<span class="muted">Nothing going on right now.</span>'}${!st.incOffline && offlineNow ? `<div class="muted" style="margin-top:6px">${offlineNow} peer${offlineNow > 1 ? 's are' : ' is'} offline in NetBird (not an outage) – tick "peers going offline" to list them.</div>` : ''}</div>`;
   h += '<h3>Earlier</h3>';
-  if (!past.length) h += '<div class="card muted">No past incidents.</div>';
+  if (!pastRows.length) h += '<div class="card muted">No past incidents.</div>';
   let day = '';
-  clusters(past).forEach(c => {
-    const i = c[0], label = dayLabel(new Date(i.end || i.start));
+  pastRows.forEach(x => {
+    const label = dayLabel(new Date(x.t));
     if (label !== day) { h += (day ? '</div>' : '') + `<div class="day">${esc(label)}</div><div class="card">`; day = label; }
-    h += clusterRow(c, false);
+    h += x.html;
   });
   if (day) h += '</div>';
   if (incPast.more) h += '<button class="btn" id="incmore">load older</button>';

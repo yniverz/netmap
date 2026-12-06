@@ -23,6 +23,8 @@ type Incident struct {
 	Notified bool          `json:"notified,omitempty"`
 	Members  []GroupMember `json:"members,omitempty"`  // group incidents
 	Analysis *AnalysisNote `json:"analysis,omitempty"` // set by the API when an analyst runs
+	// Event: the id of the event this incident is part of (incidents at the same time touching the same place)
+	Event string `json:"event,omitempty"`
 }
 
 // Incidents lists what is wrong now and what was wrong before.
@@ -30,6 +32,8 @@ type Incidents struct {
 	Current []Incident `json:"current"`
 	Past    []Incident `json:"past"`
 	More    bool       `json:"more"` // older past incidents exist (ask again with before=<end of the last one>)
+	// Events: incidents that belong together, by id (only events of two or more incidents)
+	Events map[string]EventInfo `json:"events,omitempty"`
 }
 
 // incidentKind maps an event kind to its incident kind and whether it opens (true) or closes it.
@@ -124,6 +128,8 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 		in.Open, in.Cleared = false, true
 		past = append(past, *in)
 	}
+	// events are found over everything (before the past list is cut to its limit)
+	out.Events = m.groupEvents(out.Current, past)
 	sort.Slice(out.Current, func(i, j int) bool {
 		if a, b := severity(out.Current[i].Kind), severity(out.Current[j].Kind); a != b {
 			return a > b

@@ -17,6 +17,7 @@ import (
 
 // Sources is what other systems add to netmap's own evidence (each part optional).
 type Sources struct {
+	EventTitle string // netmap's own grouping of the incidents (e.g. "Lake unreachable"), if they form one event
 	Audit      []netbird.AuditEvent
 	AuditErr   string
 	Tasks      []proxmox.Task
@@ -44,6 +45,9 @@ func Render(ev monitor.Evidence, src Sources, md *model.Model, loc *time.Locatio
 	b.WriteString("\n")
 
 	w("## Incidents to explain\n")
+	if src.EventTitle != "" {
+		w("netmap grouped them into one event (same time, same place): %q\n", src.EventTitle)
+	}
 	for i, in := range ev.Incidents {
 		state := "ended"
 		dur := in.End.Sub(in.Start)
