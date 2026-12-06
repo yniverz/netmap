@@ -25,6 +25,8 @@ type Incident struct {
 	Analysis *AnalysisNote `json:"analysis,omitempty"` // set by the API when an analyst runs
 	// Event: the id of the event this incident is part of (incidents at the same time touching the same place)
 	Event string `json:"event,omitempty"`
+	// Group: where the check sat on the map when the incident began (from the event log)
+	Group []string `json:"group,omitempty"`
 }
 
 // Incidents lists what is wrong now and what was wrong before.
@@ -67,7 +69,7 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 			continue // group incidents are kept here and filtered by membership below
 		}
 		if e.Kind == EvRoute || e.Kind == EvPattern || e.Kind == EvLearned {
-			past = append(past, Incident{Check: trimTrace(e.Check), By: e.By, Name: e.Name, Kind: e.Kind, Start: e.Time, End: e.Time,
+			past = append(past, Incident{Check: trimTrace(e.Check), By: e.By, Name: e.Name, Kind: e.Kind, Start: e.Time, End: e.Time, Group: e.Group,
 				StartMsg: e.Message, Notified: e.Notified})
 			continue
 		}
@@ -88,7 +90,7 @@ func (m *Monitor) Incidents(check string, limit int, before time.Time) Incidents
 		k := ik{e.Check, e.By, ki.kind}
 		if ki.open {
 			if open[k] == nil {
-				open[k] = &Incident{Check: e.Check, By: e.By, Name: e.Name, Kind: ki.kind, Start: e.Time, Open: true,
+				open[k] = &Incident{Check: e.Check, By: e.By, Name: e.Name, Kind: ki.kind, Start: e.Time, Open: true, Group: e.Group,
 					StartMsg: e.Message, Notified: e.Notified, Members: e.Members}
 			}
 		} else if in := open[k]; in != nil {

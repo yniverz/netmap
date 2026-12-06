@@ -27,6 +27,9 @@ type Event struct {
 	// Others: down/up of a check several runners measure – how the others saw it at that moment
 	// (runner -> failing | ok | unknown), for the message and to skip a second message that is no news
 	Others map[string]string `json:"others,omitempty"`
+	// Group: where the check sat on the map when this happened ([site, host]) – keeps events grouped after a check
+	// was renamed or removed
+	Group []string `json:"group,omitempty"`
 }
 
 // alertState is what the engine remembers per check and runner.
@@ -114,6 +117,11 @@ func (m *Monitor) appendEvent(e Event) {
 	e.ID = m.lastEventID
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
+	}
+	if len(e.Group) == 0 {
+		if c := m.checks[trimTrace(e.Check)]; c != nil {
+			e.Group = c.Group
+		}
 	}
 	e.Notified = m.shouldNotify(e)
 	m.events = append(m.events, e)

@@ -48,6 +48,9 @@ func TestGroupEventsSiteOutage(t *testing.T) {
 		inc("ping:pbx", Server, EvLatency, 200, 205),  // hours later: not part of it
 		inc("peer:laptop", Server, EvDown, -3000, 30), // days long; started long before
 	}
+	gone := inc("ping:old-name", Server, EvDown, 1, 4) // a check renamed since: its logged group keeps it in
+	gone.Group = []string{"Lake"}
+	past = append(past, gone)
 	current := []Incident{}
 	evs := m.groupEvents(current, past)
 	if len(evs) != 1 {
@@ -57,7 +60,7 @@ func TestGroupEventsSiteOutage(t *testing.T) {
 	for _, e := range evs {
 		ev = e
 	}
-	if ev.Count != 7 || ev.Title != "Lake unreachable" || ev.Kinds[EvDown] != 5 || ev.Kinds[EvRoute] != 2 {
+	if ev.Count != 8 || ev.Title != "Lake unreachable" || ev.Kinds[EvDown] != 6 || ev.Kinds[EvRoute] != 2 {
 		t.Fatalf("event %+v", ev)
 	}
 	for _, in := range past {

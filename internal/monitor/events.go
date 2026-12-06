@@ -100,7 +100,7 @@ func (m *Monitor) groupEvents(current, past []Incident) map[string]EventInfo {
 			svcSites[c.Service] = append(svcSites[c.Service], c.Group[0])
 		}
 	}
-	touchOf := func(check, by string) map[string]bool {
+	touchOf := func(check, by string, group []string) map[string]bool {
 		t := map[string]bool{}
 		id := trimTrace(check)
 		if p, ok := strings.CutPrefix(id, probeCheck); ok { // a probe that went silent
@@ -121,6 +121,9 @@ func (m *Monitor) groupEvents(current, past []Incident) map[string]EventInfo {
 			}
 		} else {
 			t["check:"+id] = true
+			if len(group) > 0 { // renamed or removed since: where it was when it happened
+				t["site:"+group[0]], t["link:"+group[0]] = true, true
+			}
 		}
 		if _, isProbe := m.cfg.Probes[by]; isProbe {
 			if s := psites[by]; s != "" {
@@ -142,12 +145,12 @@ func (m *Monitor) groupEvents(current, past []Incident) map[string]EventInfo {
 			it := &item{in: in, touch: map[string]bool{}}
 			if in.Kind == EvGroup {
 				for _, mb := range in.Members {
-					for k := range touchOf(mb.Check, mb.By) {
+					for k := range touchOf(mb.Check, mb.By, nil) {
 						it.touch[k] = true
 					}
 				}
 			} else {
-				it.touch = touchOf(in.Check, in.By)
+				it.touch = touchOf(in.Check, in.By, in.Group)
 			}
 			it.endTime = in.End
 			if in.Open || in.End.IsZero() {
@@ -283,9 +286,20 @@ func runnerLabel(by string) string {
 // eventTitle: "<site> unreachable" when the site's own public address, a routing peer of it or its probe went
 // down; otherwise "<site>: <worst kind>" (several sites joined with " + ").
 func (m *Monitor) eventTitle(first *Incident, ev EventInfo, members func(func(*Incident) bool), psites map[string]string) string {
-	main := "several places"
+	main := ""
 	if len(ev.Sites) > 0 {
 		main = ev.Sites[0]
+	} else { // no known place: name it after its first real incident
+		members(func(in *Incident) bool {
+			if in.Kind != EvRoute {
+				main = in.Name
+				return false
+			}
+			return true
+		})
+		if main == "" {
+			main = first.Name
+		}
 	}
 	unreachable := false
 	members(func(in *Incident) bool {
