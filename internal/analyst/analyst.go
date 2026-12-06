@@ -52,30 +52,33 @@ var DefaultKinds = map[string]bool{monitor.EvDown: true, monitor.EvLoss: true, m
 
 // Job is one analysis of one or more incidents that happened together.
 type Job struct {
-	ID        string    `json:"id"`
-	Incidents []string  `json:"incidents"` // incident IDs
-	Names     []string  `json:"names"`
-	Created   time.Time `json:"created"`
-	Interim   bool      `json:"interim,omitempty"` // an incident was still open: a final analysis follows when all ended
-	FinalOf   string    `json:"final_of,omitempty"`
-	Status    string    `json:"status"`            // queued | running | done | failed | expired
-	Waiting   string    `json:"waiting,omitempty"` // why it is still queued
-	Force     string    `json:"force,omitempty"`   // only this backend (asked for by hand)
-	Manual    bool      `json:"manual,omitempty"`
-	Backend   string    `json:"backend,omitempty"`
-	Pseudo    bool      `json:"pseudo,omitempty"`
-	Started   time.Time `json:"started,omitzero"`
-	Finished  time.Time `json:"finished,omitzero"`
-	Lease     time.Time `json:"lease,omitzero"` // a worker has it until then
-	Attempts  int       `json:"attempts,omitempty"`
-	Runtime   float64   `json:"runtime_s,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Tokens    [2]int    `json:"tokens,omitempty"` // prompt, output
-	Chars     int       `json:"prompt_chars,omitempty"`
-	Raw       string    `json:"raw,omitempty"` // the model's answer as it came (pseudonymised)
-	Result    *Result   `json:"result,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	Warn      string    `json:"warn,omitempty"`
+	ID        string   `json:"id"`
+	Incidents []string `json:"incidents"` // incident IDs (for an event: its analysable members when the job was made)
+	// Unit: what is analysed – "ev:<event id>" (the whole event) or "in:<incident id>" (an incident outside any event)
+	Unit     string    `json:"unit,omitempty"`
+	Event    string    `json:"event,omitempty"`
+	Names    []string  `json:"names"`
+	Created  time.Time `json:"created"`
+	Interim  bool      `json:"interim,omitempty"` // an incident was still open: a final analysis follows when all ended
+	FinalOf  string    `json:"final_of,omitempty"`
+	Status   string    `json:"status"`            // queued | running | done | failed | expired
+	Waiting  string    `json:"waiting,omitempty"` // why it is still queued
+	Force    string    `json:"force,omitempty"`   // only this backend (asked for by hand)
+	Manual   bool      `json:"manual,omitempty"`
+	Backend  string    `json:"backend,omitempty"`
+	Pseudo   bool      `json:"pseudo,omitempty"`
+	Started  time.Time `json:"started,omitzero"`
+	Finished time.Time `json:"finished,omitzero"`
+	Lease    time.Time `json:"lease,omitzero"` // a worker has it until then
+	Attempts int       `json:"attempts,omitempty"`
+	Runtime  float64   `json:"runtime_s,omitempty"`
+	Model    string    `json:"model,omitempty"`
+	Tokens   [2]int    `json:"tokens,omitempty"` // prompt, output
+	Chars    int       `json:"prompt_chars,omitempty"`
+	Raw      string    `json:"raw,omitempty"` // the model's answer as it came (pseudonymised)
+	Result   *Result   `json:"result,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Warn     string    `json:"warn,omitempty"`
 }
 
 type state struct {
@@ -213,136 +216,134 @@ func (a *Analyst) poke() {
 	}
 }
 
-func incEnd(in monitor.Incident, now time.Time) time.Time {
-	if in.Open || in.End.IsZero() {
-		return now
-	}
-	return in.End
-}
-
-// scan queues incidents that ended (and settled) or are open long enough, clustered by time.
+// scan queues analyses: the unit is a whole event (incidents at the same time and place) or an incident outside
+// any event. A unit is analysed once it has been over for SettleAfter; one still going after OpenAfter gets an
+// interim analysis and a final one when it is over; an event that grew after its analysis is analysed again.
 func (a *Analyst) scan(now time.Time) {
 	incs := a.cfg.Monitor.Incidents("", 1000, time.Time{})
-	all := append(append([]monitor.Incident{}, incs.Current...), incs.Past...)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	covered := map[string]*Job{}
-	for _, j := range a.st.Jobs {
-		for _, id := range j.Incidents {
-			if c := covered[id]; c == nil || j.Created.After(c.Created) {
-				covered[id] = j
-			}
-		}
+	add := planUnits(incs, a.st.Jobs, a.st.Since, now, a.cfg)
+	for _, j := range add {
+		j.ID = newID()
+		a.st.Jobs = append(a.st.Jobs, j)
+		a.cfg.Log.Info("analysis queued", "job", j.ID, "unit", j.Unit, "incidents", len(j.Incidents), "interim", j.Interim)
 	}
-	byID := map[string]monitor.Incident{}
-	var cands []monitor.Incident
-	for _, in := range all {
-		byID[in.ID()] = in
-		if !a.cfg.Kinds[in.Kind] || in.Start.Before(a.st.Since) || covered[in.ID()] != nil {
-			continue
-		}
-		if in.By == "netbird" { // NetBird's own peer status: no measurements to explain
-			continue
-		}
-		cands = append(cands, in)
-	}
-	// interim analyses get their final version once every incident of them has ended
-	for _, j := range a.st.Jobs {
-		if !j.Interim || j.Status != "done" || a.hasFinal(j.ID) {
-			continue
-		}
-		allEnded := true
-		var ends time.Time
-		for _, id := range j.Incidents {
-			in, ok := byID[id]
-			if ok && in.Open {
-				allEnded = false
-				break
-			}
-			if ok && in.End.After(ends) {
-				ends = in.End
-			}
-		}
-		if allEnded && now.Sub(ends) >= a.cfg.SettleAfter {
-			fj := &Job{ID: newID(), Incidents: j.Incidents, Names: j.Names, Created: now.UTC(), FinalOf: j.ID, Status: "queued"}
-			a.st.Jobs = append(a.st.Jobs, fj)
-		}
-	}
-	if len(cands) == 0 {
+	if len(add) > 0 {
 		a.save()
-		return
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].Start.Before(cands[j].Start) })
-	// clusters: the incidents of one event (netmap's grouping: same time, same place) are analysed together;
-	// incidents outside any event are clustered by overlapping time (10 min slack)
-	const slack = 10 * time.Minute
-	var clusters [][]monitor.Incident
-	byEvent := map[string]int{}
-	var loose []monitor.Incident
-	for _, in := range cands {
-		if in.Event == "" {
-			loose = append(loose, in)
+}
+
+// unit is one thing to analyse.
+type unit struct {
+	key, event string
+	incs       []monitor.Incident // analysable members
+	start, end time.Time          // end = last activity (an event's end includes its route changes)
+	open       bool
+}
+
+// analysable: kinds worth an explanation, not NetBird's own peer status, not from before the analyst existed.
+func analysable(in monitor.Incident, cfg Config, since time.Time) bool {
+	return cfg.Kinds[in.Kind] && in.By != "netbird" && !in.Start.Before(since)
+}
+
+// unitsOf groups the analysable incidents into units.
+func unitsOf(incs monitor.Incidents, cfg Config, since, now time.Time) []*unit {
+	byKey := map[string]*unit{}
+	var order []*unit
+	for _, in := range append(append([]monitor.Incident{}, incs.Current...), incs.Past...) {
+		if !analysable(in, cfg, since) {
 			continue
 		}
-		if i, ok := byEvent[in.Event]; ok {
-			clusters[i] = append(clusters[i], in)
-			continue
+		key := "in:" + in.ID()
+		ev, isEv := incs.Events[in.Event]
+		if in.Event != "" && isEv {
+			key = "ev:" + in.Event
 		}
-		byEvent[in.Event] = len(clusters)
-		clusters = append(clusters, []monitor.Incident{in})
-	}
-	var curEnd time.Time
-	first := len(clusters)
-	for _, in := range loose {
-		if len(clusters) > first && !in.Start.After(curEnd.Add(slack)) {
-			clusters[len(clusters)-1] = append(clusters[len(clusters)-1], in)
-		} else {
-			clusters = append(clusters, []monitor.Incident{in})
-			curEnd = time.Time{}
-		}
-		if e := incEnd(in, now); e.After(curEnd) {
-			curEnd = e
-		}
-	}
-	for _, cl := range clusters {
-		ready, open := false, false
-		var lastEnd time.Time
-		for _, in := range cl {
-			if in.Open {
-				open = true
-				if now.Sub(in.Start) >= a.cfg.OpenAfter {
-					ready = true
-				}
-				continue
+		u := byKey[key]
+		if u == nil {
+			u = &unit{key: key}
+			if isEv && in.Event != "" {
+				u.event, u.start, u.end, u.open = in.Event, ev.Start, ev.End, ev.Open
+			} else {
+				u.start, u.end, u.open = in.Start, in.End, in.Open
 			}
-			if in.End.After(lastEnd) {
-				lastEnd = in.End
+			if u.open || u.end.IsZero() {
+				u.end = now
 			}
+			byKey[key] = u
+			order = append(order, u)
 		}
-		if !open && now.Sub(lastEnd) >= a.cfg.SettleAfter {
-			ready = true
-		}
-		if !ready {
+		u.incs = append(u.incs, in)
+	}
+	return order
+}
+
+const maxJobsPerUnit = 3
+
+// planUnits decides which units get a new job now (pure: no state changes, no IDs).
+func planUnits(incs monitor.Incidents, jobs []*Job, since, now time.Time, cfg Config) []*Job {
+	byUnit := map[string][]*Job{}
+	legacy := map[string]bool{} // incidents covered by jobs from before units existed
+	for _, j := range jobs {
+		if j.Unit != "" {
+			byUnit[j.Unit] = append(byUnit[j.Unit], j)
 			continue
 		}
-		j := &Job{ID: newID(), Created: now.UTC(), Status: "queued", Interim: open}
-		for _, in := range cl {
+		for _, id := range j.Incidents {
+			legacy[id] = true
+		}
+	}
+	var out []*Job
+	for _, u := range unitsOf(incs, cfg, since, now) {
+		js := byUnit[u.key]
+		if len(js) >= maxJobsPerUnit {
+			continue
+		}
+		var last *Job
+		known := map[string]bool{}
+		for _, j := range js {
+			if last == nil || j.Created.After(last.Created) {
+				last = j
+			}
+			for _, id := range j.Incidents {
+				known[id] = true
+			}
+		}
+		var fresh []monitor.Incident // not covered by an analysis of this unit yet
+		for _, in := range u.incs {
+			if !known[in.ID()] && !legacy[in.ID()] {
+				fresh = append(fresh, in)
+			}
+		}
+		settled := !u.open && now.Sub(u.end) >= cfg.SettleAfter
+		longOpen := u.open && now.Sub(u.start) >= cfg.OpenAfter
+		var j *Job
+		switch {
+		case last != nil && (last.Status == "queued" || last.Status == "running"):
+			// one at a time per unit; the job reads the event's current members when it runs
+		case last != nil && last.Status != "done":
+			// failed or expired: no automatic retry
+		case last == nil && len(fresh) == 0:
+			// everything already covered (legacy jobs)
+		case last == nil && (settled || longOpen):
+			j = &Job{Interim: u.open}
+		case last != nil && last.Interim && settled:
+			j = &Job{FinalOf: last.ID}
+		case last != nil && !last.Interim && len(fresh) > 0 && (settled || u.open && now.Sub(fresh[0].Start) >= cfg.OpenAfter):
+			j = &Job{Interim: u.open} // the event grew after its analysis
+		}
+		if j == nil {
+			continue
+		}
+		j.Unit, j.Event, j.Created, j.Status = u.key, u.event, now.UTC(), "queued"
+		for _, in := range u.incs {
 			j.Incidents = append(j.Incidents, in.ID())
 			j.Names = append(j.Names, in.Name)
 		}
-		a.st.Jobs = append(a.st.Jobs, j)
-		a.cfg.Log.Info("analysis queued", "job", j.ID, "incidents", len(cl), "interim", open)
+		out = append(out, j)
 	}
-	a.save()
-}
-
-func (a *Analyst) hasFinal(id string) bool {
-	for _, j := range a.st.Jobs {
-		if j.FinalOf == id {
-			return true
-		}
-	}
-	return false
+	return out
 }
 
 func (a *Analyst) startedLastHour(now time.Time) int {
@@ -486,9 +487,19 @@ func (a *Analyst) backend(name string) Backend {
 // prepare builds the prompt for a job and a backend (a.mu not held).
 func (a *Analyst) prepare(ctx context.Context, j *Job, b Backend) (Request, *Pseudonymizer, error) {
 	var incs []monitor.Incident
-	for _, id := range j.Incidents {
-		if in, ok := a.cfg.Monitor.FindIncident(id); ok {
-			incs = append(incs, in)
+	if j.Event != "" { // the whole event as it is now (it may have grown since the job was queued)
+		all := a.cfg.Monitor.Incidents("", 1000, time.Time{})
+		for _, in := range append(all.Current, all.Past...) {
+			if in.Event == j.Event && in.Kind != monitor.EvRoute && in.Kind != monitor.EvPattern && in.Kind != monitor.EvLearned {
+				incs = append(incs, in)
+			}
+		}
+	}
+	if len(incs) == 0 {
+		for _, id := range j.Incidents {
+			if in, ok := a.cfg.Monitor.FindIncident(id); ok {
+				incs = append(incs, in)
+			}
 		}
 	}
 	if len(incs) == 0 {
@@ -506,7 +517,7 @@ func (a *Analyst) prepare(ctx context.Context, j *Job, b Backend) (Request, *Pse
 		}
 	}
 	bundle := Render(ev, src, md, a.cfg.Location)
-	for level := 1; b.MaxPromptChars() > 0 && len(bundle) > b.MaxPromptChars() && level <= 4; level++ {
+	for level := 1; b.MaxPromptChars() > 0 && len(bundle) > b.MaxPromptChars() && level <= 6; level++ {
 		ev = Trim(ev, level)
 		bundle = Render(ev, src, md, a.cfg.Location)
 		j.Warn = fmt.Sprintf("evidence shortened (level %d) to fit the model's context", level)
@@ -628,9 +639,22 @@ func (a *Analyst) Annotate(incs *monitor.Incidents) {
 			}
 		}
 	}
+	better := func(j, cur *Job) bool {
+		return cur == nil || (j.Status == "done") == (cur.Status == "done") && j.Created.After(cur.Created) || j.Status == "done" && cur.Status != "done"
+	}
+	byEvent := map[string]*Job{}
+	for _, j := range a.st.Jobs {
+		if j.Event != "" && better(j, byEvent[j.Event]) {
+			byEvent[j.Event] = j
+		}
+	}
 	set := func(list []monitor.Incident) {
 		for i := range list {
-			if j := latest[list[i].ID()]; j != nil {
+			j := latest[list[i].ID()]
+			if e := byEvent[list[i].Event]; list[i].Event != "" && e != nil {
+				j = e // the event's analysis covers all of it
+			}
+			if j != nil {
 				list[i].Analysis = a.note(j)
 			}
 		}
@@ -704,7 +728,19 @@ func (a *Analyst) Request(incidentID, backend string) (string, error) {
 		}
 	}
 	j := &Job{ID: newID(), Incidents: []string{in.ID()}, Names: []string{in.Name}, Created: time.Now().UTC(), Status: "queued",
-		Interim: in.Open, Force: backend, Manual: true}
+		Interim: in.Open, Force: backend, Manual: true, Unit: "in:" + in.ID()}
+	if in.Event != "" { // an incident of an event: analyse the whole event
+		all := a.cfg.Monitor.Incidents("", 1000, time.Time{})
+		if ev, ok := all.Events[in.Event]; ok {
+			j.Unit, j.Event, j.Interim, j.Incidents, j.Names = "ev:"+in.Event, in.Event, ev.Open, nil, nil
+			for _, x := range append(all.Current, all.Past...) {
+				if x.Event == in.Event && x.Kind != monitor.EvRoute {
+					j.Incidents = append(j.Incidents, x.ID())
+					j.Names = append(j.Names, x.Name)
+				}
+			}
+		}
+	}
 	a.mu.Lock()
 	a.st.Jobs = append(a.st.Jobs, j)
 	a.save()

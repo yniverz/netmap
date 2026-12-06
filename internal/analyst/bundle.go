@@ -491,20 +491,30 @@ func fmtDur(d time.Duration) string {
 	return fmt.Sprintf("%d days", int(d.Hours()/24))
 }
 
-// Trim shortens evidence step by step so it fits a small context window.
+// Trim shortens evidence step by step so it fits a small context window (levels 1–6).
 func Trim(ev monitor.Evidence, level int) monitor.Evidence {
 	var cs []monitor.CheckEvidence
+	related := 0
 	for _, c := range ev.Checks {
 		c := c
 		switch {
 		case c.Why == "incident":
-			if level >= 4 && len(c.Points) > 30 {
-				c.Points = c.Points[len(c.Points)-30:]
+			switch {
+			case level >= 6 && c.By != monitor.Server:
+				c.Points = nil // a probe's copy: its numbers stay, the series goes
+			case level >= 5:
+				c.Points = thin(c.Points, 16)
+			case level >= 4:
+				c.Points = thin(c.Points, 30)
 			}
 		case c.Why == "also unusual":
+			related++
+			if level >= 6 && related > 8 {
+				continue
+			}
 			if level >= 3 {
 				c.Points = nil
-			} else if level >= 2 && len(c.Points) > 16 {
+			} else if level >= 2 {
 				c.Points = thin(c.Points, 16)
 			}
 		default: // references
@@ -519,8 +529,17 @@ func Trim(ev monitor.Evidence, level int) monitor.Evidence {
 	if level >= 2 && len(ev.Routes) > 12 {
 		ev.Routes = ev.Routes[:12]
 	}
+	if level >= 5 && len(ev.Routes) > 6 {
+		ev.Routes = ev.Routes[:6]
+	}
 	if level >= 3 && len(ev.Events) > 50 {
 		ev.Events = ev.Events[len(ev.Events)-50:]
+	}
+	if level >= 5 && len(ev.Events) > 25 {
+		ev.Events = ev.Events[len(ev.Events)-25:]
+	}
+	if level >= 5 && len(ev.Earlier) > 8 {
+		ev.Earlier = ev.Earlier[:8]
 	}
 	return ev
 }

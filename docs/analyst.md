@@ -6,12 +6,14 @@ anything.
 
 ## What happens
 
-1. **When**: an incident that has ended (and 5 minutes passed, so incidents nearby can join), or one still open after
-   `NETMAP_ANALYST_OPEN_AFTER` (default 15 min; a final analysis follows once it has ended). The incidents of one event (netmap's
-   grouping: same time, same place – see README "Incidents") are analysed together, once; incidents outside any event
-   that overlap in time (10 min slack) too. Kinds: down, loss, latency, unusual latency/jitter, "many checks at
-   once", certificates. Route changes, peers going offline and patterns are not analysed. Incidents from before the
-   analyst was switched on are left alone. Any incident can also be analysed by hand ("explain" in the incidents tab).
+1. **When**: the unit is a whole **event** (incidents at the same time and place, see README "Incidents") or an
+   incident outside any event. It is analysed once it has been over for 5 minutes (incidents nearby can still join);
+   one still going after `NETMAP_ANALYST_OPEN_AFTER` (default 15 min) gets an interim analysis of everything so far
+   and a final one when it is over; an event that grew after its analysis is analysed again (at most 3 analyses per
+   event). Each analysis reads the event's members as they are when it runs. Kinds: down, loss, latency, unusual
+   latency/jitter, "many checks at once", certificates (route changes, peers going offline and patterns don't start an
+   analysis, but route changes are part of the evidence). Incidents from before the analyst was switched on are left
+   alone. "explain" in the incidents tab analyses the incident's whole event.
 2. **Evidence**: the incidents, the measurements of their checks (all runners) from 30 min before to 15 min after,
    other checks that were unusual then, reference checks (the site's routing peers and public address, the proxy
    front doors), confirmed route changes (incl. the internet path under NetBird tunnels), other monitoring events,

@@ -190,7 +190,9 @@ function linkNames(text, links) {
   });
   return h;
 }
+let ANA_IN_EVENT = false; // rows inside an event: its analysis is shown once, under the event
 function anaBlock(i) {
+  if (ANA_IN_EVENT) return '';
   if (!ANALYST?.enabled || st.tab === 'overview' || INSTANT.has(i.kind) || i.kind === 'offline' || i.by === 'netbird') return '';
   const a = i.analysis;
   if (!a) return `<div class="ana"><button class="anabtn" data-analyse="${esc(incId(i))}" title="ask the analysis backend what most likely caused this">explain</button></div>`;
@@ -247,7 +249,11 @@ function eventRow(e, ms, now) {
   return `<details class="incg evt"><summary class="inc ${now ? '' : 'past'}" data-gstart="${esc(e.start)}"><span class="ic">${INC_ICON[e.worst] || ''}</span>
     <div class="ib"><div class="it"><b>${esc(e.title)}</b> <span class="badge ${sev}">${Math.max(e.count || 0, ms.length)} incidents${now ? '' : ' · resolved'}</span><span class="muted fold1">▸ show</span></div>
     <div class="im">${esc(kinds)} · seen by ${esc((e.runners || []).join(', '))}${(e.sites || []).length > 1 ? ' · ' + esc(e.sites.join(', ')) : ''}</div></div>
-    <div class="iw">${right}</div></summary><div class="incg-body">${clusters(ms).map(c => clusterRow(c, now)).join('')}</div></details>${outAna(ana)}`;
+    <div class="iw">${right}</div></summary><div class="incg-body">${eventBody(ms, now)}</div></details>${outAna(ana)}`;
+}
+function eventBody(ms, now) {
+  ANA_IN_EVENT = true;
+  try { return clusters(ms).map(c => clusterRow(c, now)).join(''); } finally { ANA_IN_EVENT = false; }
 }
 // a "many checks at once" incident: one row, unfolds to its checks (each opens its chart at that time)
 const memberKey = mb => mb.check + '|' + (mb.by === 'netbird' ? 'server' : mb.by);
