@@ -206,7 +206,7 @@ func TestPatternShorter(t *testing.T) {
 func TestNoAnomalyPerCheck(t *testing.T) {
 	m, s, day0 := anomSetup(t)
 	m.mu.Lock()
-	m.settings.Checks["ping:a"] = &CheckSettings{NoAnomaly: true}
+	m.settings.Checks["ping:a"] = &CheckSettings{Rules: Rules{NoAnomaly: ptr(true)}}
 	m.mu.Unlock()
 	fill(t, s, day0.AddDate(0, 0, -8), day0.Add(14*time.Hour), between(at(day0, "12:00"), at(day0, "12:30")))
 	ticks(m, at(day0, "11:00"), at(day0, "13:30"))

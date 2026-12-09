@@ -200,8 +200,12 @@ against each check's own normal level (median of the last 24 h, once a check has
 2× normal and +20 ms – +100 ms for HTTPS checks – for 3 minutes),
 packet loss (≥ 20 % over 5 measurements), confirmed route changes, certificates expiring within 14 days, NetBird
 peers going offline (an offline peer is not reported as down). Every alert is kept in an event log; each kind can be sent to **Telegram**, several events are
-bundled into one message. All thresholds, the kinds to send and per-check overrides (mute for a while, never/always
-notify, own latency threshold) are set in the monitoring view.
+bundled into one message. All thresholds, the kinds to send and overrides (mute for a while, never/normal notify,
+own latency margin, latency or route alerts off) are set in the monitoring view – for one check or a whole folder
+(a site or a host: every check in it), and for all checkers or only what one checker sees ("seen from": a device in a
+probe's own LAN answers that probe far faster than netmap, so it can get its own margin there, or no latency alerts
+from netmap at all). The most specific setting wins: site folder, host folder, the check – each first for all
+checkers, then for one. The normal level itself is always learned per check and checker.
 
 **States** – *up*: the last check answered (a single lost echo is noise, not a state change). *degraded*: reachable,
 but the last check failed completely (not yet down), latency or loss is alerting, or a certificate expires soon.

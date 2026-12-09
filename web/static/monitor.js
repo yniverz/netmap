@@ -347,7 +347,7 @@ function renderChecks() {
   let h = '';
   [...tree].map(([g1, sub]) => [g1, [...sub.values()].flat().sort(sorts[st.sort]), sub]).sort(order).forEach(([g1, all, sub]) => {
     const k1 = g1, o1 = isOpen(k1, all);
-    h += `<div class="ghead l1 ${o1 ? 'open' : ''} ${st.folder === k1 ? 'fsel' : ''}" data-g="${esc(k1)}"><span class="caret">▸</span><span class="gn">${esc(g1)}</span><span class="gc" data-gsel="${esc(k1)}" title="charts of all checks in this folder">${summary(all)}</span></div>`;
+    h += `<div class="ghead l1 ${o1 ? 'open' : ''} ${st.folder === k1 ? 'fsel' : ''}" data-g="${esc(k1)}"><span class="caret">▸</span><span class="gn">${esc(g1)}${folderMark(k1)}</span><span class="gc" data-gsel="${esc(k1)}" title="charts of all checks in this folder">${summary(all)}</span></div>`;
     if (!o1) return;
     // single checks and sub-folders are sorted together (a sub-folder ranks like its first check)
     const subs = [...sub], flatten = subs.length === 1 && subs[0][1].length < 4;
@@ -357,7 +357,7 @@ function renderChecks() {
     entries.forEach(e => {
       if (!e.g2) { h += crow(e.c); return; }
       const k2 = g1 + '›' + e.g2, o2 = isOpen(k2, e.list);
-      h += `<div class="ghead l2 ${o2 ? 'open' : ''} ${st.folder === k2 ? 'fsel' : ''}" data-g="${esc(k2)}"><span class="caret">▸</span><span class="gn">${esc(e.g2)}</span><span class="gc" data-gsel="${esc(k2)}" title="charts of all checks in this folder">${summary(e.list)}</span></div>`;
+      h += `<div class="ghead l2 ${o2 ? 'open' : ''} ${st.folder === k2 ? 'fsel' : ''}" data-g="${esc(k2)}"><span class="caret">▸</span><span class="gn">${esc(e.g2)}${folderMark(k2)}</span><span class="gc" data-gsel="${esc(k2)}" title="charts of all checks in this folder">${summary(e.list)}</span></div>`;
       if (o2) h += `<div class="gbody">${e.list.map(crow).join('')}</div>`;
     });
   });
@@ -379,6 +379,128 @@ function sparkSVG(sp, W, H) {
   return s + '</svg>';
 }
 
+// ---------- alert rules for a check or a folder, for all checkers or one ("seen from") ----------
+// Layers, least specific first: site folder, host folder, the check – each for all checkers, then for one.
+// The most specific value set wins (the server resolves the same way, settings.go effective()).
+const SEP = '›';
+const folderKeysOf = g => (g || []).slice(0, 2).map((_, i) => g.slice(0, i + 1).join(SEP));
+const folderLabel = k => k.split(SEP).join(' › ');
+function ruleLayers(id, group, by) {
+  const out = [], F = SET?.folders || {}, C = SET?.checks || {};
+  const add = (e, what) => { if (!e) return; out.push({ what, r: e }); if (by && e.by?.[by]) out.push({ what: what + ' – seen from ' + runnerName(by), r: e.by[by] }); };
+  folderKeysOf(group).forEach(k => add(F[k], 'folder ' + folderLabel(k)));
+  if (id) add(C[id], 'this check');
+  return out;
+}
+// what applies before (without) the level being edited: value + where it comes from
+function inheritedRules(layers) {
+  const v = { notify: [null, 'default'], latency_min_ms: [0, 'default'], no_anomaly: [false, 'default'], no_route: [false, 'default'] };
+  layers.forEach(({ what, r }) => {
+    if (r.notify != null) v.notify = [r.notify, what];
+    if (r.latency_min_ms > 0) v.latency_min_ms = [r.latency_min_ms, what];
+    if (r.no_anomaly != null) v.no_anomaly = [r.no_anomaly, what];
+    if (r.no_route != null) v.no_route = [r.no_route, what];
+  });
+  return v;
+}
+// target: {kind: 'check'|'folder', key, group, http, ping, runners}; scope: '' = all checkers, else a runner
+function rulesCard(t, scope) {
+  const map = t.kind === 'check' ? SET?.checks || {} : SET?.folders || {};
+  const entry = map[t.key] || {}, cur = (scope ? entry.by?.[scope] : entry) || {};
+  // the layers above the one edited: for a folder its parent folder (+ the parent's rule for this checker),
+  // for a check its folders; on the same level the "all checkers" rule sits above the per-checker one
+  const above = ruleLayers(null, t.kind === 'check' ? t.group : t.key.includes(SEP) ? [t.key.split(SEP)[0]] : [], scope);
+  if (scope) above.push({ what: t.kind === 'check' ? 'this check' : 'this folder', r: entry });
+  const inh = inheritedRules(above);
+  const from = w => w === 'default' ? 'default' : w;
+  const onoff = b => b ? 'off' : 'on'; // no_* flags: true = alerts off
+  const tri = (id, val, [iv, iw], label, tip) => `<label title="${esc(tip)}">${label} <select id="${id}">
+      <option value="">inherit (${onoff(iv)} – ${esc(from(iw))})</option>
+      <option value="on" ${val === false ? 'selected' : ''}>on</option><option value="off" ${val === true ? 'selected' : ''}>off</option></select></label>`;
+  const marginDef = inh.latency_min_ms[0] || (t.http ? SET?.latency_min_ms_http : SET?.latency_min_ms);
+  const rs = t.runners || [];
+  let h = '';
+  if (rs.length > 1) h += `<div class="runbar small"><span class="muted">For</span><button data-rscope="" class="${scope ? '' : 'on'}" title="the rules for every checker">all checkers</button>${rs.map(r => {
+    const own = !!(entry.by?.[r]);
+    return `<button data-rscope="${esc(r)}" class="${scope === r ? 'on' : ''}" title="only what ${esc(runnerName(r))} sees – beats the rule for all checkers">seen from ${esc(runnerName(r))}${own ? ' •' : ''}</button>`;
+  }).join('')}</div>`;
+  if (!scope) {
+    const muted = entry.mute_until && Date.parse(entry.mute_until) > Date.now();
+    h += `<div class="toggles2"><span>Mute notifications${t.kind === 'folder' ? ' of every check here' : ''}:</span>${[[60, '1 h'], [480, '8 h'], [1440, '1 day'], [10080, '7 days'], [0, 'unmute']].map(([m, l]) => `<button class="btn" data-mute="${m}">${l}</button>`).join('')}${muted ? `<span class="muted">muted until ${when(entry.mute_until)}</span>` : ''}</div>`;
+  }
+  const nv = cur.notify, ni = inh.notify;
+  h += `<div class="toggles2"><label>Notifications <select id="cs-notify"><option value="">inherit (${ni[0] === false ? 'never' : 'normal'} – ${esc(from(ni[1]))})</option><option value="true" ${nv === true ? 'selected' : ''}>normal</option><option value="false" ${nv === false ? 'selected' : ''}>never</option></select></label>
+    <label title="a latency alert needs the median above normal × ${SET?.latency_factor ?? 2} and at least this far above normal. The normal level is learned per checker.">Latency alert at least <input id="cs-lat" type="number" min="0" step="1" style="width:70px" value="${cur.latency_min_ms || ''}" placeholder="${esc(marginDef ?? '')}"> ms above normal${inh.latency_min_ms[0] ? ` <span class="muted">(inherited from ${esc(inh.latency_min_ms[1])})</span>` : ''}</label>
+    ${tri('cs-noanom', cur.no_anomaly, inh.no_anomaly, 'Latency alerts', 'off = no latency incidents – neither "latency high" nor unusual latency / jitter (down and packet-loss alerts stay). For laptops and phones, whose latency depends on where they are.')}
+    ${t.ping ? tri('cs-noroute', cur.no_route, inh.no_route, 'Route alerts', 'off = no "route changed" incidents – the route and its history are still recorded and shown') : ''}
+    <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div>`;
+  const notes = [];
+  if (!scope) rs.forEach(r => { if (entry.by?.[r]) notes.push(`${runnerName(r)} has its own rule here`); });
+  if (t.kind === 'folder') notes.push('applies to every check in this folder' + (t.key.includes(SEP) ? '' : ' and its sub-folders') + '; a check\'s or sub-folder\'s own setting wins');
+  if (notes.length) h += `<div class="muted" style="font-size:12px">${esc(notes.join(' · '))}</div>`;
+  return h;
+}
+function rulesTarget() {
+  if (st.folder) {
+    const cs = folderChecks(st.folder);
+    return { kind: 'folder', key: st.folder, runners: [...new Set(cs.map(c => c.by))], http: false, ping: cs.some(c => c.kind === 'ping') };
+  }
+  const c = st.sel && findCheck(st.sel); if (!c) return null;
+  return { kind: 'check', key: c.id, group: c.group, http: c.kind === 'http', ping: c.kind === 'ping', runners: [...new Set((OV?.checks || []).filter(x => x.id === c.id).map(x => x.by))] };
+}
+function rulesHtml() {
+  const t = rulesTarget(); if (!t) return '';
+  if (st.rscope && !t.runners.includes(st.rscope)) st.rscope = '';
+  return rulesCard(t, st.rscope || '');
+}
+function renderRules() { const el = $('#rules'); if (el) el.innerHTML = rulesHtml(); }
+// a marker on a folder's row: muted / own alert rules
+function folderMark(k) {
+  const f = SET?.folders?.[k]; if (!f) return '';
+  const muted = f.mute_until && Date.parse(f.mute_until) > Date.now();
+  const rules = f.notify != null || f.latency_min_ms || f.no_anomaly != null || f.no_route != null || Object.keys(f.by || {}).length;
+  return (muted ? ' <span title="notifications muted">🔕</span>' : '') + (rules ? ' <span class="muted" title="this folder has its own alert rules">⚙</span>' : '');
+}
+async function saveRules() {
+  const t = rulesTarget(); if (!t) return;
+  SET = SET || await api('monitor/settings');
+  const mk = t.kind === 'check' ? 'checks' : 'folders';
+  SET[mk] = SET[mk] || {};
+  const entry = SET[mk][t.key] || {}, scope = st.rscope || '';
+  let r = entry;
+  if (scope) { entry.by = entry.by || {}; r = entry.by[scope] = entry.by[scope] || {}; }
+  const v = $('#cs-notify').value, lat = parseFloat($('#cs-lat').value), tri = id => { const x = $(id)?.value; return x === 'off' ? true : x === 'on' ? false : undefined; };
+  r.notify = v === '' ? undefined : v === 'true';
+  r.latency_min_ms = isNaN(lat) || lat <= 0 ? undefined : lat;
+  r.no_anomaly = tri('#cs-noanom');
+  r.no_route = tri('#cs-noroute');
+  SET[mk][t.key] = entry;
+  try { SET = await send('PUT', 'monitor/settings', SET); $('#cs-msg').textContent = 'saved'; renderRules(); load(); } catch (err) { $('#cs-msg').textContent = err.message; }
+}
+
+// the settings tab's list of every folder and check with its own rules or a mute
+function ruleText(r) {
+  const p = [];
+  if (r.notify === false) p.push('no notifications'); else if (r.notify === true) p.push('notifications on');
+  if (r.latency_min_ms) p.push(`latency alert from +${r.latency_min_ms} ms`);
+  if (r.no_anomaly === true) p.push('latency alerts off'); else if (r.no_anomaly === false) p.push('latency alerts on');
+  if (r.no_route === true) p.push('route alerts off'); else if (r.no_route === false) p.push('route alerts on');
+  return p;
+}
+function ownRulesList() {
+  const row = (label, href, e) => {
+    const p = ruleText(e);
+    if (e.mute_until && Date.parse(e.mute_until) > Date.now()) p.unshift('muted until ' + when(e.mute_until));
+    Object.entries(e.by || {}).forEach(([r, x]) => { const t = ruleText(x); if (t.length) p.push(`seen from ${runnerName(r)}: ${t.join(', ')}`); });
+    return p.length ? `<div><a href="${href}">${esc(label)}</a> <span class="muted">– ${esc(p.join('; '))}</span></div>` : '';
+  };
+  const f = Object.entries(SET.folders || {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, e]) => row('📁 ' + folderLabel(k), '#checks/' + encodeURIComponent('~' + k), e));
+  const c = Object.entries(SET.checks || {}).sort(([a], [b]) => a.localeCompare(b)).map(([id, e]) => {
+    const x = (OV?.checks || []).find(o => o.id === id);
+    return row(x ? x.name : id, x ? '#checks/' + encodeURIComponent(keyOf(x)) : '#checks', e);
+  });
+  return f.concat(c).join('') || '<span class="muted">none</span>';
+}
 // ---------- detail ----------
 const seriesCache = {};
 async function series(k, range) {
@@ -396,7 +518,6 @@ async function renderDetail(refresh) {
   if (runners().length > 1) { const r = c.mirror ? c.by : 'server'; if (r !== st.runner) { setRunner(r); renderChecks(); } }
   if (refresh && box.dataset.shown === st.sel && box.dataset.shownRange === st.range) { updateDetailHead(c); return drawCheck(c, box, true); }
   box.dataset.shown = st.sel; box.dataset.shownRange = st.range;
-  const cs = SET?.checks?.[c.id] || {};
   let h = `<div id="dhead"></div>`;
   h += `<div class="ranges">${RANGES.map(r => `<button data-range="${r}" class="${r === st.range ? 'on' : ''}">${r}</button>`).join('')}</div>`;
   h += `<h3>Latency</h3><div class="chart" id="ch-lat"><div class="muted" style="padding:10px">loading…</div></div>`;
@@ -406,13 +527,7 @@ async function renderDetail(refresh) {
   h += `<h3>Compare</h3><div id="cmp"></div>`;
   if (c.kind === 'ping') h += `<h3>Route</h3><div id="route" class="card"><span class="muted">loading…</span></div>`;
   h += `<h3>Incidents</h3><div id="devents" class="card"><span class="muted">loading…</span></div>`;
-  h += `<h3>Settings for this check</h3><div class="card"><div class="toggles2">
-    <span>Mute notifications:</span>${[[60, '1 h'], [480, '8 h'], [1440, '1 day'], [10080, '7 days'], [0, 'unmute']].map(([m, l]) => `<button class="btn" data-mute="${m}">${l}</button>`).join('')}</div>
-    <div class="toggles2"><label>Notifications <select id="cs-notify"><option value="">default</option><option value="true" ${cs.notify === true ? 'selected' : ''}>always</option><option value="false" ${cs.notify === false ? 'selected' : ''}>never</option></select></label>
-    <label>Latency alert at least <input id="cs-lat" type="number" min="0" step="1" style="width:70px" value="${cs.latency_min_ms || ''}" placeholder="${(c.kind === 'http' ? SET?.latency_min_ms_http : SET?.latency_min_ms) ?? ''}"> ms above normal</label>
-    <label title="no latency incidents for this check – neither &quot;latency high&quot; nor unusual latency / jitter (down and packet-loss alerts stay). For laptops and phones, whose latency depends on where they are."><input type="checkbox" id="cs-noanom" ${cs.no_anomaly ? 'checked' : ''}> no latency alerts</label>
-    ${c.kind === 'ping' ? `<label title="no &quot;route changed&quot; incidents for this check – the route and its history are still recorded and shown"><input type="checkbox" id="cs-noroute" ${cs.no_route ? 'checked' : ''}> no route alerts</label>` : ''}
-    <button class="btn primary" id="cs-save">Save</button><span id="cs-msg" class="muted"></span></div></div>`;
+  h += `<h3>Alert settings for this check</h3><div class="card" id="rules">${rulesHtml()}</div>`;
   box.innerHTML = h;
   updateDetailHead(c);
   return drawCheck(c, box, false);
@@ -452,6 +567,7 @@ async function renderFolder(box, refresh) {
   h += `<h3>Each check</h3><div class="fgrid">` + cs.map((c, i) => `<div class="fcard" data-k="${esc(keyOf(c))}" title="open this check">
       <div class="ft"><span class="dot ${c.state}"></span><b>${esc(c.name)}</b><span class="muted">${esc(c.kind)}${c.port ? ' :' + c.port : ''} · ${c.last?.received ? fmtMs(c.last.med) : esc((c.last?.error || '–').slice(0, 30))}</span></div>
       <div class="chart" id="fc-${i}"><div class="muted" style="padding:8px">loading…</div></div></div>`).join('') + '</div>';
+  h += `<h3>Alert settings for this folder</h3><div class="card" id="rules">${rulesHtml()}</div>`;
   box.innerHTML = h;
   return fillFolder(box, cs, fk);
 }
@@ -733,7 +849,7 @@ async function renderSettings() {
       <div>🟣 <b>many checks at once</b> – ${SET.group_min || 'several'} or more checks unusual in the same 5-minute window: one incident at once, even for a short event, naming the sites and the route hop they share (a full uplink, a failing line). Their own notifications are held back while it is open.</div>
       <div>🔁 <b>patterns</b> – known recurring deviations (a nightly backup): marked with "this is expected…" on an incident, or learned after 3 days. They don't alert any more; a missing occurrence, a much longer or shorter one, or a late start is an incident instead.</div>
       <div><span class="dot unknown"></span><b>unknown</b> – no result for 3 intervals (just started, or the target needs a probe nobody runs).</div></div>
-    <h3>Muted checks</h3><div class="card">${Object.entries(SET.checks || {}).filter(([, c]) => c.mute_until && new Date(c.mute_until) > new Date()).map(([id, c]) => `<div>${esc(id)} until ${when(c.mute_until)}</div>`).join('') || '<span class="muted">none</span>'}</div>`;
+    <h3>Own rules and mutes <span class="cnt">folders and checks – change them there</span></h3><div class="card">${ownRulesList()}</div>`;
   renderPatterns();
 }
 
@@ -827,18 +943,14 @@ document.addEventListener('click', async e => {
   const rg = e.target.closest('[data-range]');
   if (rg) { st.range = rg.dataset.range; renderDetail(); return; }
   const mu = e.target.closest('[data-mute]');
-  if (mu) { const c = findCheck(st.sel); if (!c) return; SET = await send('POST', 'monitor/mute', { check: c.id, minutes: +mu.dataset.mute }); await load(); return; }
-  if (e.target.id === 'cs-save') {
-    const c = findCheck(st.sel); if (!c) return;
-    SET = SET || await api('monitor/settings');
-    const cs = SET.checks[c.id] || {}, v = $('#cs-notify').value, lat = parseFloat($('#cs-lat').value);
-    cs.notify = v === '' ? undefined : v === 'true';
-    cs.latency_min_ms = isNaN(lat) ? undefined : lat;
-    cs.no_anomaly = $('#cs-noanom').checked || undefined;
-    cs.no_route = $('#cs-noroute')?.checked || undefined;
-    SET.checks[c.id] = cs;
-    SET = await send('PUT', 'monitor/settings', SET); $('#cs-msg').textContent = 'saved'; return;
+  if (mu) {
+    const c = !st.folder && findCheck(st.sel); if (!st.folder && !c) return;
+    SET = await send('POST', 'monitor/mute', st.folder ? { folder: st.folder, minutes: +mu.dataset.mute } : { check: c.id, minutes: +mu.dataset.mute });
+    renderRules(); await load(); return;
   }
+  const rsc = e.target.closest('[data-rscope]');
+  if (rsc) { st.rscope = rsc.dataset.rscope; renderRules(); return; }
+  if (e.target.id === 'cs-save') { saveRules(); return; }
   if (e.target.id === 's-save') {
     ['down_after', 'up_after', 'latency_factor', 'latency_min_ms', 'latency_min_ms_http', 'latency_minutes', 'loss_percent', 'route_confirm', 'trace_interval', 'group_min', 'cert_days'].forEach(k => SET[k] = parseFloat($('#s-' + k).value));
     document.querySelectorAll('[data-notify]').forEach(cb => SET.notify[cb.dataset.notify] = cb.checked);

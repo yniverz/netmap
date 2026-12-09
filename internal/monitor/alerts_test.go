@@ -126,7 +126,7 @@ func TestNoLatencyAlerts(t *testing.T) {
 		t.Fatalf("expected a latency event, got %q", kinds(m))
 	}
 	m.mu.Lock()
-	m.settings.Checks = map[string]*CheckSettings{"ping:a": {NoAnomaly: true}}
+	m.settings.Checks = map[string]*CheckSettings{"ping:a": {Rules: Rules{NoAnomaly: ptr(true)}}}
 	m.mu.Unlock()
 	for i := 0; i < 6; i++ {
 		m.record(slow)
@@ -167,7 +167,7 @@ func TestRouteChangeConfirmed(t *testing.T) {
 // "no route alerts": the new route is recorded, but no incident
 func TestNoRouteAlerts(t *testing.T) {
 	m, _ := newTest(t)
-	m.settings.Checks = map[string]*CheckSettings{"ping:a": {NoRoute: true}}
+	m.settings.Checks = map[string]*CheckSettings{"ping:a": {Rules: Rules{NoRoute: ptr(true)}}}
 	c := m.checks["trace:ping:a"]
 	r := func(hop string) checks.Route {
 		return checks.Route{Check: c.ID, Runner: Server, Time: time.Now(), Reached: true,

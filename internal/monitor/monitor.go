@@ -523,7 +523,7 @@ func state(c *Check, r *checks.Result, a *alertState, now time.Time) string {
 }
 
 // reason explains the state in words (shown next to it in the monitoring view).
-func reason(c *Check, r *checks.Result, a *alertState, s *Settings, now time.Time) string {
+func reason(c *Check, by string, r *checks.Result, a *alertState, s *Settings, now time.Time) string {
 	if c.peer && !c.online {
 		return "NetBird reports this peer offline – not checked as an outage"
 	}
@@ -558,7 +558,7 @@ func reason(c *Check, r *checks.Result, a *alertState, s *Settings, now time.Tim
 		why = append(why, fmt.Sprintf("last check failed (%s) – %d of %d failures before down", e, fails, downAfter(c, s)))
 	}
 	if a != nil && a.LatHigh {
-		why = append(why, fmt.Sprintf("latency %s, normal %s (alert above ×%.1f and +%s)", fmtMs(median(a.recent[max(0, len(a.recent)-3):])), fmtMs(a.baseline), s.LatencyFactor, fmtMs(latMargin(c, s))))
+		why = append(why, fmt.Sprintf("latency %s, normal %s (alert above ×%.1f and +%s)", fmtMs(median(a.recent[max(0, len(a.recent)-3):])), fmtMs(a.baseline), s.LatencyFactor, fmtMs(latMargin(c, s, by))))
 	}
 	if a != nil && a.LossHigh {
 		var sum float64
@@ -580,9 +580,9 @@ func reason(c *Check, r *checks.Result, a *alertState, s *Settings, now time.Tim
 	return strings.Join(why, "; ")
 }
 
-func latMargin(c *Check, s *Settings) float64 {
-	if cs := s.Checks[c.ID]; cs != nil && cs.LatencyMinMs > 0 {
-		return cs.LatencyMinMs
+func latMargin(c *Check, s *Settings, by string) float64 {
+	if v := s.effective(c.ID, c.Group, by).LatencyMinMs; v > 0 {
+		return v
 	}
 	if c.Kind == checks.HTTP {
 		return s.LatencyMinMsHTTP
@@ -640,7 +640,7 @@ func (m *Monitor) Status() Status {
 			}
 			a := m.alerts[key{c.ID, by}]
 			cs.State = state(c, cs.Last, a, now)
-			cs.Reason = reason(c, cs.Last, a, m.settings, now)
+			cs.Reason = reason(c, by, cs.Last, a, m.settings, now)
 			cs.Alerts = alertList(c, a, now)
 			if st := m.anom[key{c.ID, by}]; st != nil && !(c.peer && !c.online) {
 				for _, sig := range []string{SigShift, SigJitter} {
@@ -666,8 +666,8 @@ func (m *Monitor) Status() Status {
 					cs.Link = &l
 				}
 			}
-			if s := m.settings.Checks[c.ID]; s != nil && now.Before(s.MuteUntil) {
-				cs.Muted = s.MuteUntil
+			if mu := m.settings.effective(c.ID, c.Group, by).MuteUntil; now.Before(mu) {
+				cs.Muted = mu
 			}
 			st.Checks = append(st.Checks, cs)
 			if !cs.Mirror { // the map shows the check's own runner (netmap); mirrors are in the monitoring view

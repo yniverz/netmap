@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -29,16 +30,94 @@ type Settings struct {
 	// Notify says which event kinds are sent to Telegram.
 	Notify map[string]bool           `json:"notify"`
 	Checks map[string]*CheckSettings `json:"checks"`
+	// Folders: the same settings for every check in a monitoring folder – key "site" or "site›host" (the
+	// check's Group joined with FolderSep). A check's own setting beats its folders', a host folder its site.
+	Folders map[string]*CheckSettings `json:"folders,omitempty"`
 }
 
-// CheckSettings override the defaults for one check (key: check id).
+// FolderSep joins a check's Group into a folder key.
+const FolderSep = "›"
+
+// Rules are the alert rules a check or a folder can override – for every checker, or (in By) for one.
+type Rules struct {
+	Notify       *bool   `json:"notify,omitempty"` // false = never notify, true = notify (the event kinds switched on)
+	LatencyMinMs float64 `json:"latency_min_ms,omitempty"`
+	// NoAnomaly: true = no latency alerts – neither "latency high" nor unusual latency/jitter (down + loss
+	// stay); false switches them on again below a folder that has them off
+	NoAnomaly *bool `json:"no_anomaly,omitempty"`
+	NoRoute   *bool `json:"no_route,omitempty"` // no route-change alerts (the route history is still kept)
+}
+
+func (r *Rules) empty() bool {
+	return r == nil || r.Notify == nil && r.LatencyMinMs == 0 && r.NoAnomaly == nil && r.NoRoute == nil
+}
+
+// CheckSettings override the defaults for one check (key: check id) or one folder.
 type CheckSettings struct {
-	MuteUntil    time.Time `json:"mute_until,omitzero"` // no notifications until then (events are still logged)
-	Notify       *bool     `json:"notify,omitempty"`    // false = never notify for this check, true = always
-	LatencyMinMs float64   `json:"latency_min_ms,omitempty"`
-	NoAnomaly    bool      `json:"no_anomaly,omitempty"` // no latency alerts for this check: neither "latency high" nor unusual latency/jitter (down + loss stay)
-	NoRoute      bool      `json:"no_route,omitempty"`   // no route-change alerts for this check (its route history is still kept)
-	Note         string    `json:"note,omitempty"`
+	MuteUntil time.Time `json:"mute_until,omitzero"` // no notifications until then (events are still logged)
+	Rules
+	Note string `json:"note,omitempty"`
+	// By: rules for what one checker sees ("server" = netmap itself, or a probe's name) – a device in a
+	// probe's own LAN answers that probe far faster than netmap, so its limits differ. They beat the rules
+	// for all checkers on the same level.
+	By map[string]*Rules `json:"by,omitempty"`
+}
+
+// Effective is what applies to one check as one runner sees it.
+type Effective struct {
+	Notify       *bool
+	LatencyMinMs float64 // 0 = the global margin
+	NoAnomaly    bool
+	NoRoute      bool
+	MuteUntil    time.Time
+}
+
+// FolderKeys: the folders a check of this group sits in, outermost first ("site", "site›host").
+func FolderKeys(group []string) []string {
+	var out []string
+	for i := 0; i < len(group) && i < 2; i++ {
+		out = append(out, strings.Join(group[:i+1], FolderSep))
+	}
+	return out
+}
+
+// effective resolves the rules for check id in group, seen by runner by: site folder, host folder, the
+// check itself – each first for all checkers, then for this one; the most specific value set wins. A mute
+// anywhere on the way counts (the latest end).
+func (s *Settings) effective(id string, group []string, by string) Effective {
+	var e Effective
+	apply := func(r *Rules) {
+		if r == nil {
+			return
+		}
+		if r.Notify != nil {
+			e.Notify = r.Notify
+		}
+		if r.LatencyMinMs > 0 {
+			e.LatencyMinMs = r.LatencyMinMs
+		}
+		if r.NoAnomaly != nil {
+			e.NoAnomaly = *r.NoAnomaly
+		}
+		if r.NoRoute != nil {
+			e.NoRoute = *r.NoRoute
+		}
+	}
+	level := func(cs *CheckSettings) {
+		if cs == nil {
+			return
+		}
+		if cs.MuteUntil.After(e.MuteUntil) {
+			e.MuteUntil = cs.MuteUntil
+		}
+		apply(&cs.Rules)
+		apply(cs.By[by])
+	}
+	for _, f := range FolderKeys(group) {
+		level(s.Folders[f])
+	}
+	level(s.Checks[id])
+	return e
 }
 
 // Event kinds.
@@ -123,9 +202,36 @@ func (s *Settings) sanitize() {
 	if s.Checks == nil {
 		s.Checks = map[string]*CheckSettings{}
 	}
-	for k, c := range s.Checks {
-		if c == nil {
-			delete(s.Checks, k)
+	if s.Folders == nil {
+		s.Folders = map[string]*CheckSettings{}
+	}
+	for _, mp := range []map[string]*CheckSettings{s.Checks, s.Folders} {
+		for k, c := range mp {
+			if c == nil {
+				delete(mp, k)
+				continue
+			}
+			c.sanitize()
+			if c.Rules.empty() && c.MuteUntil.IsZero() && c.Note == "" && len(c.By) == 0 {
+				delete(mp, k) // nothing set (any more)
+			}
+		}
+	}
+}
+
+func (c *CheckSettings) sanitize() {
+	fix := func(r *Rules) {
+		if r.LatencyMinMs < 0 || r.LatencyMinMs > 10000 {
+			r.LatencyMinMs = 0
+		}
+	}
+	fix(&c.Rules)
+	for by, r := range c.By {
+		if r != nil {
+			fix(r)
+		}
+		if by == "" || r.empty() {
+			delete(c.By, by)
 		}
 	}
 }
@@ -181,12 +287,21 @@ func (m *Monitor) saveSettings() error {
 }
 
 // Mute silences notifications of one check for d (0 = unmute).
-func (m *Monitor) Mute(check string, d time.Duration) error {
+func (m *Monitor) Mute(check string, d time.Duration) error { return m.mute(false, check, d) }
+
+// MuteFolder silences notifications of every check in a folder ("site" or "site›host") for d (0 = unmute).
+func (m *Monitor) MuteFolder(folder string, d time.Duration) error { return m.mute(true, folder, d) }
+
+func (m *Monitor) mute(folder bool, k string, d time.Duration) error {
 	m.mu.Lock()
-	cs := m.settings.Checks[check]
+	mp := m.settings.Checks
+	if folder {
+		mp = m.settings.Folders
+	}
+	cs := mp[k]
 	if cs == nil {
 		cs = &CheckSettings{}
-		m.settings.Checks[check] = cs
+		mp[k] = cs
 	}
 	if d <= 0 {
 		cs.MuteUntil = time.Time{}

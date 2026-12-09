@@ -181,13 +181,14 @@ func (m *Monitor) shouldNotify(e Event) bool {
 			}
 		}
 	}
-	if cs := s.Checks[e.Check]; cs != nil {
-		if time.Now().Before(cs.MuteUntil) {
-			return false
-		}
-		if cs.Notify != nil {
-			return *cs.Notify && s.Notify[e.Kind]
-		}
+	group := e.Group
+	if c := m.checks[trimTrace(e.Check)]; c != nil {
+		group = c.Group
+	}
+	if eff := s.effective(trimTrace(e.Check), group, e.By); time.Now().Before(eff.MuteUntil) {
+		return false
+	} else if eff.Notify != nil {
+		return *eff.Notify && s.Notify[e.Kind]
 	}
 	return s.Notify[e.Kind]
 }
@@ -432,7 +433,7 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 	// a laptop or phone whose latency depends on where it is)
 	a.recent = push(a.recent, r.Med, 5)
 	base := m.baselineFor(k, a)
-	if cs := s.Checks[c.ID]; cs != nil && cs.NoAnomaly {
+	if s.effective(c.ID, c.Group, r.Runner).NoAnomaly {
 		if a.LatHigh {
 			ev(r.Time, EvLatencyOK, false, fmt.Sprintf("%s: latency alerts switched off for this check", c.Name))
 		}
@@ -445,7 +446,7 @@ func (m *Monitor) evaluate(c *Check, r checks.Result) {
 		a.LatHigh, a.latCount = false, 0 // no normal level (yet): nothing to compare against
 	}
 	if base > 0 {
-		minMs := latMargin(c, s) // HTTPS checks get a wider margin: a web request swings far more than a ping
+		minMs := latMargin(c, s, r.Runner) // HTTPS checks get a wider margin: a web request swings far more than a ping
 		limit := max(base*s.LatencyFactor, base+minMs)
 		cur := median(a.recent[max(0, len(a.recent)-3):])
 		if cur > limit {

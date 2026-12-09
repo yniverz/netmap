@@ -525,13 +525,18 @@ func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Check   string `json:"check"`
+		Folder  string `json:"folder"` // instead of check: every check in this folder ("site" or "site›host")
 		Minutes int    `json:"minutes"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Check == "" || req.Minutes < 0 || req.Minutes > 525600 {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || (req.Check == "") == (req.Folder == "") || req.Minutes < 0 || req.Minutes > 525600 {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if err := s.cfg.Monitor.Mute(req.Check, time.Duration(req.Minutes)*time.Minute); err != nil {
+	mute := s.cfg.Monitor.Mute
+	if req.Folder != "" {
+		mute, req.Check = s.cfg.Monitor.MuteFolder, req.Folder
+	}
+	if err := mute(req.Check, time.Duration(req.Minutes)*time.Minute); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

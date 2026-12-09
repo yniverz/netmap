@@ -159,8 +159,7 @@ func (m *Monitor) anomalyTick(now time.Time) {
 		if a := m.alerts[kk]; a != nil && a.Down {
 			continue
 		}
-		cs := m.settings.Checks[c.ID]
-		ins = append(ins, anomInput{k: kk, c: c, s: s, noAnm: cs != nil && cs.NoAnomaly})
+		ins = append(ins, anomInput{k: kk, c: c, s: s, noAnm: m.settings.effective(c.ID, c.Group, kk.runner).NoAnomaly})
 	}
 	m.mu.Unlock()
 
