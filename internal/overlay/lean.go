@@ -24,6 +24,11 @@ type Lean struct {
 	Flows        []LeanFlow
 	Checks       []Check
 	CheckAt      []string // per check: the box reference after "at" (resolved when expanded)
+	CheckFrom    []string // per check: where it runs from ("" = the brain's site, "all", or a site name)
+	// Anchors: internet reference hosts every probe pings (default 1.1.1.1, 9.9.9.9, 8.8.8.8)
+	Anchors []string
+	// Roles: host name -> infra | intermittent | client | ignore (overrides the derived role)
+	Roles map[string]string
 }
 
 // LeanSite: a site is a NetBird network; its subnet resources give the address range.
@@ -32,6 +37,8 @@ type LeanSite struct {
 	Network    string `yaml:"netbird_network"`
 	Note       string `yaml:"note"`
 	PublicName string `yaml:"public_name"` // DNS name the site is reached by from outside (see Box.PublicName)
+	// PublicCheck: how probes test the site's public address – "ping" (default) or "tcp <port>"
+	PublicCheck string `yaml:"public_check"`
 }
 
 // LeanHost is something neither NetBird nor Proxmox knows. With an address inside a site's range it lands
@@ -117,7 +124,8 @@ func pairs(n *yaml.Node, where string, f func(key string, val *yaml.Node) error)
 
 var (
 	hopRe   = regexp.MustCompile(`^\s*(.+?)\s*(?:→|->)\s*(.+?)\s*(?:\((\w+)\))?\s*$`)
-	checkRe = regexp.MustCompile(`^(ping|tcp|http)\s+(\S+)\s+as\s+"([^"]+)"(?:\s+at\s+(.+?))?\s*$`)
+	checkRe = regexp.MustCompile(`^(ping|tcp|http)\s+(\S+)\s+as\s+"([^"]+)"(?:\s+at\s+(.+?))?(?:\s+from\s+(\S+))?\s*$`)
+	pubRe   = regexp.MustCompile(`^(ping|tcp \d{1,5})$`)
 )
 
 func refList(s string) []string {
@@ -141,17 +149,17 @@ func parseLean(b []byte) (*Lean, error) {
 	}
 	root := doc.Content[0]
 	if err := strict(root, "overlay", "title", "sites", "hosts_outside_netbird", "add_to_known_boxes", "peers_without_ping",
-		"public_entry", "service_hints", "traffic_outside_netbird", "extra_checks"); err != nil {
+		"public_entry", "service_hints", "traffic_outside_netbird", "extra_checks", "anchors", "roles"); err != nil {
 		return nil, err
 	}
-	l := &Lean{ServiceHints: map[string]ServiceHint{}}
+	l := &Lean{ServiceHints: map[string]ServiceHint{}, Roles: map[string]string{}}
 	err := pairs(root, "overlay", func(key string, v *yaml.Node) error {
 		switch key {
 		case "title":
 			l.Title = v.Value
 		case "sites":
 			return pairs(v, "sites", func(name string, sv *yaml.Node) error {
-				if err := strict(sv, "site "+name, "netbird_network", "note", "public_name"); err != nil {
+				if err := strict(sv, "site "+name, "netbird_network", "note", "public_name", "public_check"); err != nil {
 					return err
 				}
 				s := LeanSite{Name: name}
@@ -159,6 +167,9 @@ func parseLean(b []byte) (*Lean, error) {
 					return err
 				}
 				s.Name = name
+				if s.PublicCheck != "" && !pubRe.MatchString(s.PublicCheck) {
+					return fmt.Errorf("overlay: site %q: public_check is \"ping\" or \"tcp <port>\"", name)
+				}
 				if s.Network == "" {
 					return fmt.Errorf("overlay: site %q needs netbird_network (the NetBird network that is this site)", name)
 				}
@@ -193,6 +204,21 @@ func parseLean(b []byte) (*Lean, error) {
 			})
 		case "peers_without_ping":
 			return v.Decode(&l.NoPing)
+		case "anchors":
+			if err := v.Decode(&l.Anchors); err != nil {
+				return fmt.Errorf("overlay: anchors: a list of addresses")
+			}
+		case "roles":
+			if err := v.Decode(&l.Roles); err != nil {
+				return fmt.Errorf("overlay: roles: name: infra|intermittent|client|ignore")
+			}
+			for n, r := range l.Roles {
+				switch r {
+				case "infra", "intermittent", "client", "ignore":
+				default:
+					return fmt.Errorf("overlay: roles: %s: %q is not infra, intermittent, client or ignore", n, r)
+				}
+			}
 		case "public_entry":
 			if err := strict(v, "public_entry", "path", "mesh_direct_to"); err != nil {
 				return err
@@ -255,7 +281,7 @@ func parseLean(b []byte) (*Lean, error) {
 			for _, line := range lines {
 				m := checkRe.FindStringSubmatch(strings.TrimSpace(line))
 				if m == nil {
-					return fmt.Errorf("overlay: check %q is not `ping|tcp|http <target> as \"<name>\" [at <box>]`", line)
+					return fmt.Errorf("overlay: check %q is not `ping|tcp|http <target> as \"<name>\" [at <box>] [from all|<site>]`", line)
 				}
 				c := Check{Kind: m[1], Target: m[2], Name: m[3]}
 				if c.Kind == "tcp" {
@@ -268,6 +294,7 @@ func parseLean(b []byte) (*Lean, error) {
 				}
 				l.Checks = append(l.Checks, c)
 				l.CheckAt = append(l.CheckAt, m[4])
+				l.CheckFrom = append(l.CheckFrom, m[5])
 			}
 		}
 		return nil

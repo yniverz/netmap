@@ -1,0 +1,467 @@
+package paths
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/yniverz/netmap/internal/checks"
+)
+
+// ---- probe protocol (on the main port and the peer port) ----
+
+func (b *Brain) probeAuth(w http.ResponseWriter, r *http.Request) string {
+	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	name := b.ProbeName(strings.TrimSpace(tok))
+	if name == "" {
+		http.Error(w, "unknown probe token", http.StatusUnauthorized)
+	}
+	return name
+}
+
+// ProbeRoutes registers the probe protocol on a mux.
+func (b *Brain) ProbeRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/probe/tasks", func(w http.ResponseWriter, r *http.Request) {
+		name := b.probeAuth(w, r)
+		if name == "" {
+			return
+		}
+		var h Hello
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&h); err != nil {
+			http.Error(w, "bad hello", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, b.Tasks(name, h))
+	})
+	mux.HandleFunc("POST /api/probe/results", func(w http.ResponseWriter, r *http.Request) {
+		name := b.probeAuth(w, r)
+		if name == "" {
+			return
+		}
+		var rs []checks.Result
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&rs); err != nil {
+			http.Error(w, "bad results", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]int{"accepted": b.Results(name, rs)})
+	})
+	mux.HandleFunc("POST /api/probe/routes", func(w http.ResponseWriter, r *http.Request) {
+		name := b.probeAuth(w, r)
+		if name == "" {
+			return
+		}
+		var rs []checks.Route
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&rs); err != nil {
+			http.Error(w, "bad routes", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]int{"accepted": b.Routes(name, rs)})
+	})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+// ---- UI ----
+
+// UIRoutes registers the read API and the settings writes (write checks the CSRF header).
+func (b *Brain) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *http.Request) bool) {
+	mux.HandleFunc("GET /api/v1/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.State(time.Now())) })
+	mux.HandleFunc("GET /api/v1/checks", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.Checks()) })
+	mux.HandleFunc("GET /api/v1/check", func(w http.ResponseWriter, r *http.Request) {
+		c, ok := b.Check(r.URL.Query().Get("key"))
+		if !ok {
+			http.Error(w, "no such check", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, c)
+	})
+	mux.HandleFunc("GET /api/v1/series", func(w http.ResponseWriter, r *http.Request) {
+		d, ok := ranges[r.URL.Query().Get("range")]
+		if !ok {
+			d = 24 * time.Hour
+		}
+		now := time.Now()
+		pts, step, err := b.Series(r.URL.Query().Get("key"), now.Add(-d), now)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, map[string]any{"step": int(step.Seconds()), "points": pts})
+	})
+	mux.HandleFunc("GET /api/v1/problems", func(w http.ResponseWriter, r *http.Request) {
+		days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+		writeJSON(w, b.History(max(days, 1)))
+	})
+	mux.HandleFunc("GET /api/v1/topology", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		writeJSON(w, b.topo)
+	})
+	mux.HandleFunc("GET /api/v1/rules", func(w http.ResponseWriter, r *http.Request) {
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		writeJSON(w, b.rules)
+	})
+	mux.HandleFunc("PUT /api/v1/rules/{target}", func(w http.ResponseWriter, r *http.Request) {
+		if !write(w, r) {
+			return
+		}
+		var rule Rule
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&rule); err != nil {
+			http.Error(w, "bad rule", http.StatusBadRequest)
+			return
+		}
+		b.SetRule(r.PathValue("target"), rule)
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("POST /api/v1/test-notify", func(w http.ResponseWriter, r *http.Request) {
+		if !write(w, r) {
+			return
+		}
+		if err := b.TestNotify(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+}
+
+var ranges = map[string]time.Duration{"1h": time.Hour, "3h": 3 * time.Hour, "1d": 24 * time.Hour, "7d": 7 * 24 * time.Hour,
+	"30d": 30 * 24 * time.Hour, "180d": 180 * 24 * time.Hour, "1y": 365 * 24 * time.Hour}
+
+// SetRule sets (or, when empty, removes) the rule of a component or check.
+func (b *Brain) SetRule(target string, r Rule) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r == (Rule{}) {
+		delete(b.rules, target)
+	} else {
+		b.rules[target] = r
+	}
+	b.dirty = true
+}
+
+// Cell is one site-to-site entry of the matrix.
+type Cell struct {
+	State  string           `json:"state"`
+	Layers map[string]Layer `json:"layers"`
+}
+
+// Layer summarises the paths of one kind between two sites.
+type Layer struct {
+	State string  `json:"state"`
+	Med   float64 `json:"med,omitempty"`
+	Loss  float64 `json:"loss,omitempty"`
+	N     int     `json:"n"`
+}
+
+// SiteView is a site with its probes and host counts.
+type SiteView struct {
+	*Site
+	Probes   []string `json:"probes"`
+	HostsUp  int      `json:"hosts_up"`
+	HostsAll int      `json:"hosts_all"`
+	Off      int      `json:"off"`
+	Services int      `json:"services"`
+}
+
+// ProbeView is a probe's status.
+type ProbeView struct {
+	Probe
+	LastSeen time.Time `json:"last_seen,omitzero"`
+	Silent   bool      `json:"silent"`
+	Tasks    int       `json:"tasks"`
+}
+
+// StateView is the start page.
+type StateView struct {
+	Now        time.Time                  `json:"now"`
+	Version    string                     `json:"version"`
+	Sites      []SiteView                 `json:"sites"`
+	Probes     []ProbeView                `json:"probes"`
+	Matrix     map[string]map[string]Cell `json:"matrix"`
+	Internet   map[string]Layer           `json:"internet"` // per site: its anchors
+	Problems   []*Problem                 `json:"problems"`
+	Components map[string]string          `json:"components"` // component -> worst problem kind ("" = fine)
+	Hosts      map[string]string          `json:"hosts"`      // host id -> state seen from inside its site
+	Services   map[string]string          `json:"services"`   // domain -> state end to end (worst over probes)
+	Entry      []string                   `json:"entry"`
+	Health     []string                   `json:"health,omitempty"`
+}
+
+var stateRank = map[string]int{OK: 0, Unproven: 1, Unknown: 2, Degraded: 3, Down: 4}
+
+func worse(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if stateRank[b] > stateRank[a] {
+		return b
+	}
+	return a
+}
+
+// State builds the start page.
+func (b *Brain) State(now time.Time) StateView {
+	health := b.Health(now)
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	v := StateView{Now: now, Version: b.cfg.Version, Matrix: map[string]map[string]Cell{}, Internet: map[string]Layer{},
+		Components: map[string]string{}, Hosts: map[string]string{}, Services: map[string]string{}, Health: health}
+	if b.topo == nil {
+		return v
+	}
+	v.Entry = b.topo.Entry
+	// probes
+	for _, p := range b.probes {
+		if p.LastSeen.IsZero() && !p.Brain {
+			v.Probes = append(v.Probes, ProbeView{Probe: p.Probe, Silent: true})
+			continue
+		}
+		pv := ProbeView{Probe: p.Probe, LastSeen: p.LastSeen, Tasks: len(b.byProbe[p.Name])}
+		pv.Silent = !p.Brain && now.Sub(p.LastSeen) > 3*time.Minute
+		if p.Brain {
+			pv.LastSeen = now
+		}
+		v.Probes = append(v.Probes, pv)
+	}
+	sort.Slice(v.Probes, func(i, j int) bool { return v.Probes[i].Name < v.Probes[j].Name })
+	// matrix + internet + host and service states
+	type acc struct {
+		state     string
+		meds      []float64
+		loss      float64
+		n         int
+		hasAnswer bool
+	}
+	cells := map[[3]string]*acc{}
+	hostAcc := map[string]string{}
+	for key, tk := range b.tasks {
+		vd, ok := b.verdicts[key]
+		if !ok || tk.Trace {
+			continue
+		}
+		layer := ""
+		switch tk.Kind {
+		case KPublic:
+			layer = "public"
+		case KMesh:
+			layer = "mesh"
+		case KGateway:
+			layer = "gateway"
+		case KRouted:
+			layer = "routed"
+		case KAnchor:
+			layer = "internet"
+		case KLocal:
+			if vd.State != Unknown {
+				hostAcc[tk.Subject] = mergeInside(hostAcc[tk.Subject], vd.State)
+			}
+		case KService:
+			if vd.State != Unknown {
+				v.Services[tk.Subject] = worse(v.Services[tk.Subject], vd.State)
+			}
+		}
+		if layer == "" {
+			continue
+		}
+		to := tk.To
+		if layer == "internet" {
+			to = "internet"
+		}
+		k := [3]string{tk.From, to, layer}
+		a := cells[k]
+		if a == nil {
+			a = &acc{}
+			cells[k] = a
+		}
+		a.state = worse(a.state, vd.State)
+		a.n++
+		if vd.Med > 0 {
+			a.meds = append(a.meds, vd.Med)
+		}
+		a.loss = max(a.loss, vd.LossPct)
+	}
+	for k, a := range cells {
+		sort.Float64s(a.meds)
+		l := Layer{State: a.state, Loss: a.loss, N: a.n}
+		if len(a.meds) > 0 {
+			l.Med = a.meds[len(a.meds)/2]
+		}
+		if k[1] == "internet" {
+			v.Internet[k[0]] = l
+			continue
+		}
+		if v.Matrix[k[0]] == nil {
+			v.Matrix[k[0]] = map[string]Cell{}
+		}
+		c := v.Matrix[k[0]][k[1]]
+		if c.Layers == nil {
+			c.Layers = map[string]Layer{}
+		}
+		c.Layers[k[2]] = l
+		c.State = worse(c.State, l.State)
+		v.Matrix[k[0]][k[1]] = c
+	}
+	v.Hosts = hostAcc
+	// problems and the components they blame
+	v.Problems = append(v.Problems, b.problems...)
+	for _, p := range b.recent {
+		if now.Sub(p.Closed) < 24*time.Hour {
+			v.Problems = append(v.Problems, p)
+		}
+	}
+	sort.Slice(v.Problems, func(i, j int) bool { return v.Problems[i].FirstSeen.After(v.Problems[j].FirstSeen) })
+	for _, p := range b.problems {
+		for _, c := range p.Components {
+			if p.Kind == PDown || v.Components[c] == "" {
+				v.Components[c] = p.Kind
+			}
+		}
+	}
+	// sites
+	for _, s := range b.topo.Sites {
+		sv := SiteView{Site: s}
+		for _, p := range b.probes {
+			if p.Site == s.ID {
+				sv.Probes = append(sv.Probes, p.Name)
+			}
+		}
+		sort.Strings(sv.Probes)
+		for _, h := range b.topo.Hosts {
+			if h.Site != s.ID || h.Role == RoleClient || h.Role == RoleIgnore {
+				continue
+			}
+			if h.Off {
+				sv.Off++
+				continue
+			}
+			if st, ok := hostAcc[h.ID]; ok {
+				sv.HostsAll++
+				if st == OK || st == Degraded {
+					sv.HostsUp++
+				}
+			}
+		}
+		for _, svc := range b.topo.Services {
+			if svc.Backend != nil && b.topo.Hosts[svc.Backend.Host] != nil && b.topo.Hosts[svc.Backend.Host].Site == s.ID {
+				sv.Services++
+			}
+		}
+		v.Sites = append(v.Sites, sv)
+	}
+	return v
+}
+
+// mergeInside: a host is up when any probe of its site gets an answer.
+func mergeInside(cur, st string) string {
+	if cur == OK || st == OK {
+		return OK
+	}
+	return worse(cur, st)
+}
+
+// CheckView is one task with its verdict.
+type CheckView struct {
+	*Task
+	Key     string  `json:"key"`
+	Verdict Verdict `json:"verdict"`
+}
+
+// Checks lists every task with its verdict.
+func (b *Brain) Checks() []CheckView {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := make([]CheckView, 0, len(b.tasks))
+	for k, tk := range b.tasks {
+		if tk.Trace {
+			continue
+		}
+		out = append(out, CheckView{Task: tk, Key: k, Verdict: b.verdicts[k]})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+// CheckDetail is one path in full.
+type CheckDetail struct {
+	CheckView
+	Labels map[string]string `json:"labels"`
+	States map[string]string `json:"states"` // component -> problem kind blaming it
+	Recent []obs             `json:"recent"`
+	Routes []RouteEntry      `json:"routes,omitempty"`
+	Cert   time.Time         `json:"cert,omitzero"`
+}
+
+// Check returns one path in detail.
+func (b *Brain) Check(key string) (CheckDetail, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	tk := b.tasks[key]
+	if tk == nil {
+		return CheckDetail{}, false
+	}
+	l := Labeler{T: b.topo}
+	d := CheckDetail{CheckView: CheckView{Task: tk, Key: key, Verdict: b.verdicts[key]}, Labels: map[string]string{}, States: map[string]string{}}
+	for _, c := range tk.Path {
+		d.Labels[c] = l.Label(c)
+	}
+	for _, p := range b.problems {
+		for _, c := range p.Components {
+			if _, on := d.Labels[c]; on {
+				d.States[c] = p.Kind
+			}
+		}
+	}
+	if h := b.hist[key]; h != nil {
+		d.Recent, d.Cert = append([]obs(nil), h.Ring...), h.Cert
+	}
+	tr := strings.Replace(key, tk.ID, "tr:"+tk.ID, 1)
+	d.Routes = append([]RouteEntry(nil), b.routes[tr]...)
+	return d, true
+}
+
+// Series reads a path's stored history.
+func (b *Brain) Series(key string, from, to time.Time) (any, time.Duration, error) {
+	b.mu.Lock()
+	if b.tasks[key] == nil && b.hist[key] == nil {
+		b.mu.Unlock()
+		return nil, 0, errNoCheck
+	}
+	s := b.seriesFor(key)
+	b.mu.Unlock()
+	if s == nil {
+		return nil, 0, errNoCheck
+	}
+	return s.Read(from, to)
+}
+
+type apiErr string
+
+func (e apiErr) Error() string { return string(e) }
+
+const errNoCheck = apiErr("no such check")
+
+// History: problems of the last days (open, pending and closed).
+func (b *Brain) History(days int) []*Problem {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	cut := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
+	var out []*Problem
+	out = append(out, b.problems...)
+	for _, p := range b.recent {
+		if p.Closed.After(cut) {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].FirstSeen.After(out[j].FirstSeen) })
+	return out
+}

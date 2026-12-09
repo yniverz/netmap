@@ -1,0 +1,893 @@
+package paths
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/model"
+	"github.com/yniverz/netmap/internal/notify"
+	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/tsdb"
+)
+
+// ProbeConfig is one configured probe.
+type ProbeConfig struct {
+	Site  string // site id or label ("" = where its address places it)
+	Token string
+}
+
+// NotifyShare is what probes get to send the "brain unreachable" message themselves.
+type NotifyShare struct {
+	TelegramToken string `json:"telegram_token,omitempty"`
+	TelegramChat  string `json:"telegram_chat,omitempty"`
+}
+
+// Config of the brain.
+type Config struct {
+	DataDir   string
+	Probes    map[string]ProbeConfig
+	SelfName  string // the brain's built-in probe
+	SelfSite  string
+	PeerPort  int // probes' peer listener port (for the URLs handed out)
+	Notifier  notify.Notifier
+	Share     *NotifyShare
+	PublicURL string
+	Version   string
+	Log       *slog.Logger
+}
+
+// Hello is what a probe tells the brain about itself.
+type Hello struct {
+	Version string   `json:"version"`
+	MeshIP  string   `json:"mesh_ip"`
+	LANIPs  []string `json:"lan_ips"`
+}
+
+// Peer is another probe a probe can ask about the brain.
+type Peer struct {
+	Name string `json:"name"`
+	Site string `json:"site"`
+	URL  string `json:"url"`
+}
+
+// TaskResponse is a probe's work.
+type TaskResponse struct {
+	Probe     string        `json:"probe"`
+	Site      string        `json:"site"`
+	SiteLabel string        `json:"site_label"`
+	Checks    []checks.Spec `json:"checks"`
+	Peers     []Peer        `json:"peers"`
+	PeerKey   string        `json:"peer_key"`
+	Brain     string        `json:"brain"`
+	BrainSite string        `json:"brain_site"`
+	Notify    *NotifyShare  `json:"notify,omitempty"`
+	PublicURL string        `json:"public_url,omitempty"`
+}
+
+type probeState struct {
+	Probe
+	LastSeen  time.Time `json:"last_seen,omitzero"`
+	FirstSeen time.Time `json:"first_seen,omitzero"`
+	Token     string    `json:"-"`
+	CfgSite   string    `json:"-"`
+}
+
+// RouteEntry is one route seen for a path (first and last time).
+type RouteEntry struct {
+	First time.Time    `json:"first"`
+	Last  time.Time    `json:"last"`
+	Hops  []checks.Hop `json:"hops"`
+	Reach bool         `json:"reached"`
+}
+
+// Rule changes how a component or check is handled.
+type Rule struct {
+	MuteUntil time.Time `json:"mute_until,omitzero"`
+	Never     bool      `json:"never,omitempty"`      // never notify
+	OpenAfter int       `json:"open_after,omitempty"` // minutes
+	Note      string    `json:"note,omitempty"`
+}
+
+// Brain plans, collects, judges and diagnoses.
+type Brain struct {
+	cfg Config
+
+	mu       sync.RWMutex
+	topo     *Topology
+	tasks    map[string]*Task // by key
+	byProbe  map[string][]*Task
+	probes   map[string]*probeState
+	hist     map[string]*history
+	series   map[string]*tsdb.Series
+	routes   map[string][]RouteEntry
+	verdicts map[string]Verdict
+	suspects []Suspect
+	problems []*Problem // pending + open
+	recent   []*Problem // closed in the last days (also in problems.jsonl)
+	rules    map[string]Rule
+	peerKey  string
+	lastID   int64
+	evalAt   time.Time
+	notifyOK time.Time
+	notifyEr string
+	dirty    bool
+	modelAt  time.Time
+}
+
+// New loads the brain's state.
+func New(cfg Config) (*Brain, error) {
+	if cfg.Log == nil {
+		cfg.Log = slog.Default()
+	}
+	if cfg.PeerPort == 0 {
+		cfg.PeerPort = 8471
+	}
+	b := &Brain{cfg: cfg, tasks: map[string]*Task{}, byProbe: map[string][]*Task{}, probes: map[string]*probeState{},
+		hist: map[string]*history{}, series: map[string]*tsdb.Series{}, routes: map[string][]RouteEntry{},
+		verdicts: map[string]Verdict{}, rules: map[string]Rule{}}
+	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "series"), 0o700); err != nil {
+		return nil, err
+	}
+	for name, pc := range cfg.Probes {
+		b.probes[name] = &probeState{Probe: Probe{Name: name}, Token: pc.Token, CfgSite: pc.Site}
+	}
+	if cfg.SelfName != "" {
+		b.probes[cfg.SelfName] = &probeState{Probe: Probe{Name: cfg.SelfName, Brain: true}, CfgSite: cfg.SelfSite}
+	}
+	b.load()
+	if b.peerKey == "" {
+		k := make([]byte, 24)
+		rand.Read(k)
+		b.peerKey = hex.EncodeToString(k)
+		b.dirty = true
+	}
+	return b, nil
+}
+
+// ProbeName returns the probe a token belongs to ("" = none).
+func (b *Brain) ProbeName(tok string) string {
+	if len(tok) < 24 {
+		return ""
+	}
+	for name, p := range b.probes {
+		if p.Token != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(p.Token)) == 1 {
+			return name
+		}
+	}
+	return ""
+}
+
+// PeerKey: the shared key probes use between themselves (and with the brain's peer listener).
+func (b *Brain) PeerKey() string { b.mu.RLock(); defer b.mu.RUnlock(); return b.peerKey }
+
+// SetModel rebuilds topology and plan from a fresh map model.
+func (b *Brain) SetModel(m *model.Model, ov *overlay.Overlay) {
+	t := BuildTopology(m, ov)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.topo = t
+	b.modelAt = time.Now()
+	b.replan()
+}
+
+func (b *Brain) resolveSite(p *probeState) string {
+	t := b.topo
+	if p.CfgSite != "" {
+		for _, s := range t.Sites {
+			if strings.EqualFold(s.ID, p.CfgSite) || strings.EqualFold(s.Label, p.CfgSite) {
+				return s.ID
+			}
+		}
+	}
+	if h := t.HostByAddr(p.MeshIP); h != nil && h.Site != "" {
+		return h.Site
+	}
+	for _, a := range p.LANIPs {
+		if s := t.SiteOfAddr(a); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// replan (lock held).
+func (b *Brain) replan() {
+	if b.topo == nil {
+		return
+	}
+	var probes []Probe
+	brainSite := ""
+	for _, p := range b.probes {
+		p.Site = b.resolveSite(p)
+		p.Host = ""
+		if h := b.topo.HostByAddr(p.MeshIP); h != nil {
+			p.Host = h.ID
+		} else {
+			for _, a := range p.LANIPs {
+				if h := b.topo.HostByAddr(a); h != nil {
+					p.Host = h.ID
+				}
+			}
+		}
+		if p.Brain {
+			brainSite = p.Site
+		}
+		if !p.LastSeen.IsZero() || p.Brain {
+			probes = append(probes, p.Probe)
+		}
+	}
+	sort.Slice(probes, func(i, j int) bool { return probes[i].Name < probes[j].Name })
+	tasks := Plan(b.topo, probes, brainSite)
+	b.tasks, b.byProbe = map[string]*Task{}, map[string][]*Task{}
+	for _, tk := range tasks {
+		b.tasks[tk.Key()] = tk
+		b.byProbe[tk.Probe] = append(b.byProbe[tk.Probe], tk)
+	}
+}
+
+// Tasks answers a probe asking for work.
+func (b *Brain) Tasks(name string, h Hello) TaskResponse {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p := b.probes[name]
+	now := time.Now()
+	changed := p.MeshIP != h.MeshIP || !slices.Equal(p.LANIPs, h.LANIPs) || p.LastSeen.IsZero()
+	p.MeshIP, p.LANIPs, p.Version = h.MeshIP, h.LANIPs, h.Version
+	if p.FirstSeen.IsZero() {
+		p.FirstSeen = now
+	}
+	p.LastSeen = now
+	if changed {
+		b.replan()
+		b.dirty = true
+	}
+	resp := TaskResponse{Probe: name, Site: p.Site, PeerKey: b.peerKey, PublicURL: b.cfg.PublicURL}
+	if b.topo != nil {
+		if s := b.topo.Site(p.Site); s != nil {
+			resp.SiteLabel = s.Label
+		}
+	}
+	for _, tk := range b.byProbe[name] {
+		if tk.Kind != KReport {
+			resp.Checks = append(resp.Checks, tk.Spec)
+		}
+	}
+	for _, q := range b.probes {
+		if q.Brain {
+			resp.Brain, resp.BrainSite = q.Name, q.Site
+		}
+		if q.Name != name && q.MeshIP != "" {
+			resp.Peers = append(resp.Peers, Peer{Name: q.Name, Site: q.Site, URL: fmt.Sprintf("http://%s:%d", q.MeshIP, b.cfg.PeerPort)})
+		}
+	}
+	sort.Slice(resp.Peers, func(i, j int) bool { return resp.Peers[i].Name < resp.Peers[j].Name })
+	if !p.Brain {
+		resp.Notify = b.cfg.Share
+	}
+	return resp
+}
+
+func fileKey(k string) string {
+	h := sha256.Sum256([]byte(k))
+	safe := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
+			return r
+		}
+		return '_'
+	}, strings.ToLower(k))
+	if len(safe) > 80 {
+		safe = safe[:80]
+	}
+	return safe + "-" + hex.EncodeToString(h[:4])
+}
+
+func (b *Brain) seriesFor(key string) *tsdb.Series {
+	if s := b.series[key]; s != nil {
+		return s
+	}
+	s, err := tsdb.Open(filepath.Join(b.cfg.DataDir, "series", fileKey(key)+".nmts"))
+	if err != nil {
+		b.cfg.Log.Warn("series", "key", key, "err", err)
+		return nil
+	}
+	b.series[key] = s
+	return s
+}
+
+// Results takes a probe's measurements.
+func (b *Brain) Results(name string, rs []checks.Result) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if p := b.probes[name]; p != nil {
+		p.LastSeen = time.Now()
+	}
+	n := 0
+	for _, r := range rs {
+		key := r.Check + "|" + name
+		if b.tasks[key] == nil {
+			continue
+		}
+		r.Runner = name
+		h := b.hist[key]
+		if h == nil {
+			h = &history{}
+			b.hist[key] = h
+		}
+		h.add(r)
+		if s := b.seriesFor(key); s != nil {
+			_ = s.Add(tsdb.Sample{Time: r.Time, OK: r.Received > 0 && r.Error == "", Min: r.Min, Med: r.Med, Max: r.Max, Loss: r.Loss})
+		}
+		n++
+	}
+	b.dirty = b.dirty || n > 0
+	return n
+}
+
+// Routes takes a probe's traceroutes.
+func (b *Brain) Routes(name string, rs []checks.Route) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, r := range rs {
+		key := r.Check + "|" + name
+		if b.tasks[key] == nil {
+			continue
+		}
+		r.Normalize()
+		list := b.routes[key]
+		if len(list) > 0 && checks.SameRoute(checks.Route{Hops: list[len(list)-1].Hops, Reached: list[len(list)-1].Reach}, r) {
+			list[len(list)-1].Last = r.Time
+		} else {
+			list = append(list, RouteEntry{First: r.Time, Last: r.Time, Hops: r.Hops, Reach: r.Reached})
+			if len(list) > 30 {
+				list = list[len(list)-30:]
+			}
+		}
+		b.routes[key] = list
+		n++
+	}
+	b.dirty = b.dirty || n > 0
+	return n
+}
+
+// Run evaluates every 30 s, refreshes normal levels every 15 min and saves state.
+func (b *Brain) Run(ctx context.Context) {
+	eval := time.NewTicker(30 * time.Second)
+	base := time.NewTicker(15 * time.Minute)
+	save := time.NewTicker(2 * time.Minute)
+	defer eval.Stop()
+	defer base.Stop()
+	defer save.Stop()
+	b.baselines()
+	for {
+		select {
+		case <-ctx.Done():
+			b.save()
+			return
+		case <-eval.C:
+			b.Evaluate(ctx, time.Now())
+		case <-base.C:
+			b.baselines()
+		case <-save.C:
+			b.save()
+		}
+	}
+}
+
+// baselines recomputes the normal level of every path from its last 24 h.
+func (b *Brain) baselines() {
+	b.mu.RLock()
+	keys := make([]string, 0, len(b.hist))
+	for k, h := range b.hist {
+		if time.Since(h.BaseAt) > time.Hour {
+			keys = append(keys, k)
+		}
+	}
+	b.mu.RUnlock()
+	now := time.Now()
+	for _, k := range keys {
+		b.mu.Lock()
+		s := b.seriesFor(k)
+		b.mu.Unlock()
+		if s == nil {
+			continue
+		}
+		pts, _, err := s.Read(now.Add(-24*time.Hour), now)
+		if err != nil {
+			continue
+		}
+		var meds, losses []float64
+		for _, p := range pts {
+			if p.NOK > 0 {
+				meds = append(meds, p.Med)
+				losses = append(losses, p.Loss)
+			}
+		}
+		base, loss, ok := baseline(meds, losses)
+		b.mu.Lock()
+		if h := b.hist[k]; h != nil {
+			h.BaseAt = now
+			if ok {
+				h.Base, h.BaseLoss = base, loss
+			}
+		}
+		b.mu.Unlock()
+	}
+}
+
+// Evaluate judges every path, diagnoses and moves problems along.
+func (b *Brain) Evaluate(ctx context.Context, now time.Time) {
+	b.mu.Lock()
+	if b.topo == nil {
+		b.mu.Unlock()
+		return
+	}
+	ev := make([]Evidence, 0, len(b.tasks))
+	verdicts := map[string]Verdict{}
+	var certs []Suspect
+	for key, tk := range b.tasks {
+		if tk.Trace {
+			continue
+		}
+		var v Verdict
+		if tk.Kind == KReport {
+			v = b.reportVerdict(tk.Probe, now)
+		} else if b.silent(tk.Probe, now) {
+			v = Verdict{State: Unknown, Err: "probe silent"} // its last results say nothing about now
+		} else if h := b.hist[key]; h != nil {
+			v = h.judge(tk.Spec.Kind, tk.Interval, now)
+			if !h.Cert.IsZero() && h.Cert.Sub(now) < 14*24*time.Hour && v.State != Unknown {
+				certs = append(certs, Suspect{Kind: "cert", Components: []string{"svc:" + tk.Subject}, Explains: []string{key}})
+			}
+		} else {
+			v = Verdict{State: Unknown}
+		}
+		verdicts[key] = v
+		ev = append(ev, Evidence{Key: key, Path: tk.Path, Verdict: v})
+	}
+	sort.Slice(ev, func(i, j int) bool { return ev[i].Key < ev[j].Key })
+	sus := append(Diagnose(ev), dedupeCerts(certs)...)
+	b.verdicts, b.suspects, b.evalAt = verdicts, sus, now
+	msgs := b.advance(sus, now)
+	b.mu.Unlock()
+	for _, m := range msgs {
+		b.send(ctx, m)
+	}
+}
+
+func dedupeCerts(in []Suspect) []Suspect {
+	by := map[string]*Suspect{}
+	var out []Suspect
+	for _, s := range in {
+		if p := by[s.Components[0]]; p != nil {
+			p.Explains = append(p.Explains, s.Explains...)
+			continue
+		}
+		out = append(out, s)
+		by[s.Components[0]] = &out[len(out)-1]
+	}
+	return out
+}
+
+// SilentAfter: a probe without reports for this long is silent – its paths are unknown, its report path down.
+const SilentAfter = 2 * time.Minute
+
+func (b *Brain) silent(probe string, now time.Time) bool {
+	p := b.probes[probe]
+	return p != nil && !p.Brain && !p.LastSeen.IsZero() && now.Sub(p.LastSeen) > SilentAfter
+}
+
+func (b *Brain) reportVerdict(probe string, now time.Time) Verdict {
+	p := b.probes[probe]
+	if p == nil || p.LastSeen.IsZero() {
+		return Verdict{State: Unknown}
+	}
+	v := Verdict{State: OK, Last: p.LastSeen, Loss: -1, Latency: -1}
+	if now.Sub(p.LastSeen) > SilentAfter {
+		v = Verdict{State: Down, Last: p.LastSeen, Err: "no report since " + p.LastSeen.Format("15:04")}
+	}
+	return v
+}
+
+// advance updates problems from this round's suspects (lock held) and returns messages to send.
+func (b *Brain) advance(sus []Suspect, now time.Time) []string {
+	l := Labeler{T: b.topo}
+	var msgs []string
+	seen := map[*Problem]bool{}
+	merged := map[*Problem]*Problem{}
+	// big suspects first: they absorb the fragments an outage shows while it is still being detected
+	sort.SliceStable(sus, func(i, j int) bool { return len(sus[i].Explains) > len(sus[j].Explains) })
+	for _, s := range sus {
+		var p *Problem
+		for _, q := range b.problems {
+			if seen[q] || merged[q] != nil || !q.matches(s) {
+				continue
+			}
+			if p == nil || q.FirstSeen.Before(p.FirstSeen) || q.State == Open && p.State != Open {
+				if p != nil {
+					merged[p] = q
+				}
+				p = q
+			} else {
+				merged[q] = p
+			}
+		}
+		if p == nil {
+			b.lastID++
+			p = &Problem{ID: b.lastID, Kind: s.Kind, State: Pending, FirstSeen: now, StableSince: now}
+			b.problems = append(b.problems, p)
+		}
+		seen[p] = true
+		if !slices.Equal(p.Components, s.Components) {
+			p.StableSince = now
+		}
+		p.Components, p.Explains, p.LastSeen = s.Components, s.Explains, now
+		p.From = sitesOf(s.Explains, b.tasks, l)
+		p.Detail = b.detail(s)
+		p.Title = l.Title(s.Kind, s.Components, p.Detail)
+		p.Evidence = b.evidence(s, l)
+		p.openAfter = openAfter(s.Kind, s.Components, b.tasks, s.Explains)
+		p.Silent = silentFor(s.Components, b.topo, b.tasks, s.Explains)
+		r := b.ruleFor(s.Components, s.Explains)
+		if r.OpenAfter > 0 {
+			p.openAfter = time.Duration(r.OpenAfter) * time.Minute
+		}
+		if r.Never || now.Before(r.MuteUntil) {
+			p.Silent = true
+		}
+		if p.State == Pending && now.Sub(p.FirstSeen) >= p.openAfter && now.Sub(p.StableSince) >= time.Minute {
+			p.State, p.Opened = Open, now
+			b.dirty = true
+			if !p.Silent {
+				msgs = append(msgs, b.message(p, "open", now))
+				p.Notified, p.NotifiedAt, p.sentTitle = true, now, p.Title
+			}
+		} else if p.State == Open && p.Notified && p.Title != p.sentTitle && now.Sub(p.NotifiedAt) >= 10*time.Minute && !p.Silent {
+			msgs = append(msgs, b.message(p, "update", now))
+			p.NotifiedAt, p.sentTitle = now, p.Title
+		}
+		if p.Kind == PLoss || p.Kind == PLatency {
+			p.Peak = max(p.Peak, b.peakOf(s))
+		}
+	}
+	keep := b.problems[:0]
+	for _, p := range b.problems {
+		if into := merged[p]; into != nil && !seen[p] {
+			// part of a bigger cause now: no message of its own (the bigger one says what is going on)
+			if p.State == Open {
+				p.State, p.Closed, p.Detail = Closed, now, fmt.Sprintf(" (merged into #%d)", into.ID)
+				b.recent = append(b.recent, p)
+				b.logProblem(p)
+				if p.Notified && !into.Notified && into.State == Open {
+					into.Notified, into.NotifiedAt = true, now
+				}
+			}
+			continue
+		}
+		switch {
+		case seen[p]:
+			keep = append(keep, p)
+		case p.State == Pending && now.Sub(p.LastSeen) > 2*time.Minute:
+			// never became a problem
+		case p.State == Open && now.Sub(p.LastSeen) >= 5*time.Minute:
+			p.State, p.Closed = Closed, p.LastSeen
+			if p.Notified {
+				msgs = append(msgs, b.message(p, "closed", now))
+			}
+			b.recent = append(b.recent, p)
+			b.logProblem(p)
+			b.dirty = true
+		default:
+			keep = append(keep, p)
+		}
+	}
+	b.problems = keep
+	cut := now.Add(-7 * 24 * time.Hour)
+	for len(b.recent) > 0 && b.recent[0].Closed.Before(cut) {
+		b.recent = b.recent[1:]
+	}
+	return msgs
+}
+
+func (b *Brain) ruleFor(comps, explains []string) Rule {
+	var r Rule
+	merge := func(x Rule) {
+		if x.MuteUntil.After(r.MuteUntil) {
+			r.MuteUntil = x.MuteUntil
+		}
+		r.Never = r.Never || x.Never
+		if x.OpenAfter > r.OpenAfter {
+			r.OpenAfter = x.OpenAfter
+		}
+	}
+	allRuled := len(comps) > 0
+	for _, c := range comps {
+		x, ok := b.rules[c]
+		if !ok {
+			id := strings.TrimPrefix(c, "check:")
+			x, ok = b.rules["check:"+id]
+		}
+		allRuled = allRuled && ok
+		merge(x)
+	}
+	if !allRuled {
+		// a rule silences only when every alternative is covered by one
+		r.Never, r.MuteUntil = false, time.Time{}
+		for _, c := range comps {
+			if x, ok := b.rules[c]; ok && x.OpenAfter > r.OpenAfter {
+				r.OpenAfter = x.OpenAfter
+			}
+		}
+	}
+	for _, k := range explains {
+		id, _, _ := strings.Cut(k, "|")
+		if x, ok := b.rules["check:"+id]; ok && len(comps) == 1 && strings.HasPrefix(comps[0], "check:") {
+			merge(x)
+		}
+	}
+	return r
+}
+
+func (b *Brain) peakOf(s Suspect) float64 {
+	var vals []float64
+	for _, k := range s.Explains {
+		v := b.verdicts[k]
+		if s.Kind == PLoss {
+			vals = append(vals, v.LossPct)
+		} else if v.Base > 0 {
+			vals = append(vals, v.Med-v.Base)
+		}
+	}
+	if len(vals) == 0 {
+		return 0
+	}
+	sort.Float64s(vals)
+	return vals[len(vals)/2]
+}
+
+func (b *Brain) detail(s Suspect) string {
+	switch s.Kind {
+	case PLoss:
+		return fmt.Sprintf(" (%.1f %% loss)", b.peakOf(s))
+	case PLatency:
+		return fmt.Sprintf(" (+%.0f ms)", b.peakOf(s))
+	case "cert":
+		for _, k := range s.Explains {
+			if h := b.hist[k]; h != nil && !h.Cert.IsZero() {
+				return " (" + h.Cert.Format("2006-01-02") + ")"
+			}
+		}
+	}
+	return ""
+}
+
+// evidence: the failing paths in short, and what NetBird shows offline around the suspect.
+func (b *Brain) evidence(s Suspect, l Labeler) []string {
+	var out []string
+	byName := map[string][]string{}
+	var names []string
+	for _, k := range s.Explains {
+		tk := b.tasks[k]
+		if tk == nil {
+			continue
+		}
+		if _, ok := byName[tk.Name]; !ok {
+			names = append(names, tk.Name)
+		}
+		byName[tk.Name] = append(byName[tk.Name], tk.Probe)
+	}
+	sort.Strings(names)
+	for i, n := range names {
+		if i == 12 {
+			out = append(out, fmt.Sprintf("… and %d more", len(names)-12))
+			break
+		}
+		out = append(out, n+" (from "+strings.Join(byName[n], ", ")+")")
+	}
+	sites := map[string]bool{}
+	for _, c := range s.Components {
+		if k, rest, ok := strings.Cut(c, ":"); ok && (k == "uplink" || k == "lan" || k == "gw") {
+			sites[rest] = true
+		}
+	}
+	for _, h := range sortedHosts(b.topo) {
+		if sites[h.Site] && h.Kind == "peer" && h.Role == RoleInfra && !h.Online {
+			out = append(out, "NetBird shows "+h.Label+" offline")
+		}
+	}
+	return out
+}
+
+func (b *Brain) message(p *Problem, what string, now time.Time) string {
+	icon := map[string]string{PDown: "🔴", PLoss: "🟠", PLatency: "🟠", "cert": "🟡"}[p.Kind]
+	var sb strings.Builder
+	switch what {
+	case "closed":
+		fmt.Fprintf(&sb, "🟢 Resolved: %s\nafter %s", p.Title, dur(p.Closed.Sub(p.FirstSeen)))
+	case "update":
+		fmt.Fprintf(&sb, "%s Now: %s\nsince %s", icon, p.Title, p.FirstSeen.Local().Format("15:04"))
+	default:
+		fmt.Fprintf(&sb, "%s %s\nsince %s · %d checks", icon, p.Title, p.FirstSeen.Local().Format("15:04"), len(p.Explains))
+		if len(p.From) > 0 {
+			sb.WriteString(" · seen from " + strings.Join(p.From, ", "))
+		}
+		for i, e := range p.Evidence {
+			if i == 5 {
+				break
+			}
+			sb.WriteString("\n· " + e)
+		}
+	}
+	if b.cfg.PublicURL != "" {
+		fmt.Fprintf(&sb, "\n%s/#problem=%d", strings.TrimRight(b.cfg.PublicURL, "/"), p.ID)
+	}
+	return sb.String()
+}
+
+func dur(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%d min", int(d.Minutes()+0.5))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%.1f h", d.Hours())
+	}
+	return fmt.Sprintf("%.0f days", d.Hours()/24)
+}
+
+func (b *Brain) send(ctx context.Context, msg string) {
+	if b.cfg.Notifier == nil {
+		b.cfg.Log.Info("problem (no notifier)", "msg", msg)
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	err := b.cfg.Notifier.Send(cctx, msg)
+	b.mu.Lock()
+	if err != nil {
+		b.notifyEr = err.Error()
+		b.cfg.Log.Warn("notification failed", "err", err)
+	} else {
+		b.notifyOK, b.notifyEr = time.Now(), ""
+	}
+	b.mu.Unlock()
+}
+
+// TestNotify sends a test message.
+func (b *Brain) TestNotify(ctx context.Context) error {
+	if b.cfg.Notifier == nil {
+		return fmt.Errorf("no notifier configured")
+	}
+	return b.cfg.Notifier.Send(ctx, "netmap: test message")
+}
+
+// Health: reasons the monitoring isn't working (empty = fine).
+func (b *Brain) Health(now time.Time) []string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var why []string
+	if b.evalAt.IsZero() || now.Sub(b.evalAt) > 2*time.Minute {
+		why = append(why, "diagnosis not running")
+	}
+	if p := b.probes[b.cfg.SelfName]; p != nil && b.cfg.SelfName != "" {
+		fresh := false
+		for _, tk := range b.byProbe[p.Name] {
+			if h := b.hist[tk.Key()]; h != nil && len(h.Ring) > 0 && now.Sub(h.Ring[len(h.Ring)-1].T) < 3*time.Minute {
+				fresh = true
+				break
+			}
+		}
+		if !fresh && now.Sub(b.modelAt) > 3*time.Minute {
+			why = append(why, "built-in probe not measuring")
+		}
+	}
+	if b.notifyEr != "" {
+		why = append(why, "notifications failing")
+	}
+	return why
+}
+
+// ---- persistence ----
+
+type stateFile struct {
+	Hist     map[string]*history     `json:"hist"`
+	Routes   map[string][]RouteEntry `json:"routes"`
+	Probes   map[string]*probeState  `json:"probes"`
+	Problems []*Problem              `json:"problems"`
+	Recent   []*Problem              `json:"recent"`
+	Rules    map[string]Rule         `json:"rules"`
+	PeerKey  string                  `json:"peer_key"`
+	LastID   int64                   `json:"last_id"`
+}
+
+func (b *Brain) statePath() string { return filepath.Join(b.cfg.DataDir, "paths-state.json") }
+
+func (b *Brain) load() {
+	raw, err := os.ReadFile(b.statePath())
+	if err != nil {
+		return
+	}
+	var st stateFile
+	if err := json.Unmarshal(raw, &st); err != nil {
+		b.cfg.Log.Warn("state file unreadable, starting fresh", "err", err)
+		return
+	}
+	if st.Hist != nil {
+		b.hist = st.Hist
+	}
+	if st.Routes != nil {
+		b.routes = st.Routes
+	}
+	for name, p := range st.Probes {
+		if cur := b.probes[name]; cur != nil {
+			cur.MeshIP, cur.LANIPs, cur.LastSeen, cur.FirstSeen, cur.Version = p.MeshIP, p.LANIPs, p.LastSeen, p.FirstSeen, p.Version
+		}
+	}
+	b.problems, b.recent = st.Problems, st.Recent
+	for _, p := range b.problems {
+		p.sentTitle = p.Title
+	}
+	if st.Rules != nil {
+		b.rules = st.Rules
+	}
+	b.peerKey, b.lastID = st.PeerKey, st.LastID
+}
+
+func (b *Brain) save() {
+	b.mu.Lock()
+	if !b.dirty {
+		b.mu.Unlock()
+		return
+	}
+	raw, err := json.Marshal(stateFile{Hist: b.hist, Routes: b.routes, Probes: b.probes, Problems: b.problems, Recent: b.recent,
+		Rules: b.rules, PeerKey: b.peerKey, LastID: b.lastID})
+	b.dirty = false
+	b.mu.Unlock()
+	if err != nil {
+		b.cfg.Log.Error("encode state", "err", err)
+		return
+	}
+	tmp := b.statePath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
+		err = os.Rename(tmp, b.statePath())
+	}
+	if err != nil {
+		b.cfg.Log.Error("save state", "err", err)
+	}
+}
+
+// Close saves and closes the series files.
+func (b *Brain) Close() {
+	b.mu.Lock()
+	b.dirty = true
+	b.mu.Unlock()
+	b.save()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range b.series {
+		s.Close()
+	}
+}
+
+func (b *Brain) logProblem(p *Problem) {
+	f, err := os.OpenFile(filepath.Join(b.cfg.DataDir, "problems.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	raw, _ := json.Marshal(p)
+	f.Write(append(raw, '\n'))
+}

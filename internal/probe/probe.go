@@ -1,5 +1,6 @@
-// Package probe is `netmap probe`: it fetches its checks from a netmap server, runs them and
-// sends the results back. It only makes outbound HTTPS requests.
+// Package probe is `netmap probe`: it fetches its checks from the netmap brain, runs them and sends the
+// results back (buffered while the brain is away). Probes also answer each other on a small peer port and
+// raise the alarm together when the brain is gone (see watchdog.go).
 package probe
 
 import (
@@ -10,21 +11,125 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
-	"net/url"
+	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/paths"
 )
 
-type Probe struct {
-	Server string // base URL of the netmap server
+// Transport is how a probe reaches the brain.
+type Transport interface {
+	Tasks(ctx context.Context, h paths.Hello) (paths.TaskResponse, error)
+	Results(ctx context.Context, rs []checks.Result) error
+	Routes(ctx context.Context, rs []checks.Route) error
+}
+
+// HTTP talks to the brain over HTTP(S): each base URL in turn (the mesh address first, the public URL as a
+// fallback), sticking to the last one that worked.
+type HTTP struct {
+	Bases  []string
 	Token  string
-	Local  string // the private networks it sits in (comma-separated), told to the server
-	Log    *slog.Logger
-	HTTP   *http.Client
+	Client *http.Client
+	mu     sync.Mutex
+	good   int
+}
+
+func (t *HTTP) do(ctx context.Context, path string, body, out any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	start := t.good
+	t.mu.Unlock()
+	var errs []string
+	for i := range t.Bases {
+		idx := (start + i) % len(t.Bases)
+		err := t.try(ctx, strings.TrimRight(t.Bases[idx], "/")+path, b, out)
+		if err == nil {
+			t.mu.Lock()
+			t.good = idx
+			t.mu.Unlock()
+			return nil
+		}
+		errs = append(errs, err.Error())
+	}
+	return fmt.Errorf("%s", strings.Join(errs, "; "))
+}
+
+func (t *HTTP) try(ctx context.Context, url string, body []byte, out any) error {
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+t.Token)
+	req.Header.Set("Content-Type", "application/json")
+	c := t.Client
+	if c == nil {
+		c = http.DefaultClient
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: HTTP %d %s", url, resp.StatusCode, strings.TrimSpace(string(raw[:min(len(raw), 120)])))
+	}
+	if out != nil {
+		return json.Unmarshal(raw, out)
+	}
+	return nil
+}
+
+func (t *HTTP) Tasks(ctx context.Context, h paths.Hello) (paths.TaskResponse, error) {
+	var r paths.TaskResponse
+	err := t.do(ctx, "/api/probe/tasks", h, &r)
+	return r, err
+}
+func (t *HTTP) Results(ctx context.Context, rs []checks.Result) error {
+	return t.do(ctx, "/api/probe/results", rs, nil)
+}
+func (t *HTTP) Routes(ctx context.Context, rs []checks.Route) error {
+	return t.do(ctx, "/api/probe/routes", rs, nil)
+}
+
+// Local is the brain's built-in probe: no network in between.
+type Local struct {
+	Brain *paths.Brain
+	Name  string
+}
+
+func (l Local) Tasks(_ context.Context, h paths.Hello) (paths.TaskResponse, error) {
+	return l.Brain.Tasks(l.Name, h), nil
+}
+func (l Local) Results(_ context.Context, rs []checks.Result) error {
+	l.Brain.Results(l.Name, rs)
+	return nil
+}
+func (l Local) Routes(_ context.Context, rs []checks.Route) error {
+	l.Brain.Routes(l.Name, rs)
+	return nil
+}
+
+// Probe runs checks.
+type Probe struct {
+	Transport Transport
+	Version   string
+	Log       *slog.Logger
+	// OnTasks is called with every task answer (the watchdog keeps the peers and notifier settings)
+	OnTasks func(paths.TaskResponse)
+	// OnContact is called after every exchange with the brain (ok = it answered)
+	OnContact func(ok bool)
 
 	mu      sync.Mutex
 	tasks   map[string]checks.Spec
@@ -34,43 +139,40 @@ type Probe struct {
 	routes  []checks.Route
 }
 
-func (p *Probe) do(ctx context.Context, method, path string, body any, out any) error {
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return err
+// LocalAddrs: the machine's mesh address (100.64.0.0/10) and private LAN addresses.
+func LocalAddrs() (mesh string, lan []string) {
+	addrs, _ := net.InterfaceAddrs()
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
+	for _, a := range addrs {
+		pfx, err := netip.ParsePrefix(a.String())
+		if err != nil || !pfx.Addr().Is4() {
+			continue
 		}
-		rd = bytes.NewReader(b)
+		ip := pfx.Addr()
+		switch {
+		case cgnat.Contains(ip):
+			if mesh == "" {
+				mesh = ip.String()
+			}
+		case ip.IsPrivate() && !netip.MustParsePrefix("172.16.0.0/12").Contains(ip):
+			lan = append(lan, ip.String())
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(p.Server, "/")+path, rd)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+p.Token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s %s: HTTP %d %s", method, path, resp.StatusCode, strings.TrimSpace(string(b[:min(len(b), 200)])))
-	}
-	if out != nil {
-		return json.Unmarshal(b, out)
-	}
-	return nil
+	sort.Strings(lan)
+	return
 }
 
 func (p *Probe) refresh(ctx context.Context) error {
-	var resp struct {
-		Probe  string        `json:"probe"`
-		Checks []checks.Spec `json:"checks"`
+	mesh, lan := LocalAddrs()
+	resp, err := p.Transport.Tasks(ctx, paths.Hello{Version: p.Version, MeshIP: mesh, LANIPs: lan})
+	if p.OnContact != nil {
+		p.OnContact(err == nil)
 	}
-	if err := p.do(ctx, http.MethodGet, "/api/probe/tasks?local="+url.QueryEscape(p.Local), nil, &resp); err != nil {
+	if err != nil {
 		return err
+	}
+	if p.OnTasks != nil {
+		p.OnTasks(resp)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -83,7 +185,7 @@ func (p *Probe) refresh(ctx context.Context) error {
 		next, ok := p.next[c.ID]
 		switch {
 		case c.Slot > 0 && (!ok || !onSlot(next, c)):
-			p.next[c.ID] = slotAfter(time.Now(), c) // the server's slot (it follows the server's own schedule)
+			p.next[c.ID] = slotAfter(time.Now(), c)
 		case !ok:
 			p.next[c.ID] = time.Now().Add(time.Duration(rand.IntN(c.Interval)) * time.Second)
 		}
@@ -97,42 +199,57 @@ func (p *Probe) flush(ctx context.Context) error {
 	routes := p.routes
 	p.mu.Unlock()
 	if len(routes) > 0 {
-		if err := p.do(ctx, http.MethodPost, "/api/probe/routes", routes, nil); err != nil {
+		err := p.Transport.Routes(ctx, routes)
+		if p.OnContact != nil {
+			p.OnContact(err == nil)
+		}
+		if err != nil {
 			return err
 		}
 		p.mu.Lock()
 		p.routes = p.routes[len(routes):]
 		p.mu.Unlock()
 	}
+	for {
+		p.mu.Lock()
+		batch := p.buf
+		if len(batch) > 2000 {
+			batch = batch[:2000]
+		}
+		p.mu.Unlock()
+		if len(batch) == 0 {
+			return nil
+		}
+		err := p.Transport.Results(ctx, batch)
+		if p.OnContact != nil {
+			p.OnContact(err == nil)
+		}
+		if err != nil {
+			return err
+		}
+		p.mu.Lock()
+		p.buf = p.buf[len(batch):]
+		p.mu.Unlock()
+	}
+}
+
+// Buffered: results waiting for the brain.
+func (p *Probe) Buffered() int {
 	p.mu.Lock()
-	batch := p.buf
-	if len(batch) > 1000 {
-		batch = batch[:1000]
-	}
-	p.mu.Unlock()
-	if len(batch) == 0 {
-		return nil
-	}
-	if err := p.do(ctx, http.MethodPost, "/api/probe/results", batch, nil); err != nil {
-		return err
-	}
-	p.mu.Lock()
-	p.buf = p.buf[len(batch):]
-	p.mu.Unlock()
-	return nil
+	defer p.mu.Unlock()
+	return len(p.buf)
 }
 
 // Run works until ctx ends.
 func (p *Probe) Run(ctx context.Context) {
-	if p.HTTP == nil {
-		p.HTTP = &http.Client{Timeout: 30 * time.Second}
-	}
 	if p.Log == nil {
 		p.Log = slog.Default()
 	}
+	p.mu.Lock()
 	p.tasks, p.next, p.running = map[string]checks.Spec{}, map[string]time.Time{}, map[string]bool{}
-	sem := make(chan struct{}, 16)
-	tick := time.NewTicker(2 * time.Second)
+	p.mu.Unlock()
+	sem := make(chan struct{}, 24)
+	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var lastRefresh, lastFlush time.Time
 	for {
@@ -140,16 +257,12 @@ func (p *Probe) Run(ctx context.Context) {
 		if now.Sub(lastRefresh) >= 60*time.Second {
 			if err := p.refresh(ctx); err != nil {
 				p.Log.Warn("fetching tasks failed", "err", err)
-			} else {
-				p.mu.Lock()
-				p.Log.Info("tasks", "checks", len(p.tasks))
-				p.mu.Unlock()
 			}
 			lastRefresh = now
 		}
 		if now.Sub(lastFlush) >= 15*time.Second {
 			if err := p.flush(ctx); err != nil {
-				p.Log.Warn("sending results failed (kept for the next try)", "err", err)
+				p.Log.Warn("sending results failed (kept for the next try)", "err", err, "buffered", p.Buffered())
 			}
 			lastFlush = now
 		}
@@ -171,7 +284,7 @@ func (p *Probe) Run(ctx context.Context) {
 			sem <- struct{}{}
 			go func(c checks.Spec) {
 				defer func() { <-sem }()
-				cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 				var r checks.Result
 				var rt checks.Route
 				if c.Kind == checks.Trace {
@@ -186,7 +299,7 @@ func (p *Probe) Run(ctx context.Context) {
 					if len(p.routes) < 2000 {
 						p.routes = append(p.routes, rt)
 					}
-				case len(p.buf) < 20000: // server away for long: drop the newest rather than grow forever
+				case len(p.buf) < 50000: // brain away for long: drop the newest rather than grow forever
 					p.buf = append(p.buf, r)
 				}
 				delete(p.running, c.ID)
@@ -212,7 +325,7 @@ func slotAfter(t time.Time, c checks.Spec) time.Time {
 	return time.Unix(at, 0)
 }
 
-// onSlot: a planned run is within 3 s of the slot (the server's schedule moves a little now and then).
+// onSlot: a planned run is within 3 s of the slot.
 func onSlot(next time.Time, c checks.Spec) bool {
 	iv := int64(c.Interval)
 	d := ((next.Unix()-int64(c.Slot-1))%iv + iv) % iv

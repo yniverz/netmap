@@ -6,32 +6,26 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/yniverz/netmap/internal/analyst"
-	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/model"
-	"github.com/yniverz/netmap/internal/monitor"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
+	"github.com/yniverz/netmap/internal/paths"
 	"github.com/yniverz/netmap/internal/proxmox"
 )
 
 type Config struct {
 	NetBird     *netbird.Client
-	Proxmox     *proxmox.Client  // optional
-	Monitor     *monitor.Monitor // optional
-	Analyst     *analyst.Analyst // optional (set later with SetAnalyst)
+	Proxmox     *proxmox.Client // optional
+	Brain       *paths.Brain    // optional: monitoring
 	OverlayPath string
 	// OverlayInline, when set, is the overlay itself (from NETMAP_OVERLAY_YAML) and wins over OverlayPath.
 	OverlayInline string
@@ -78,9 +72,6 @@ func (s *Server) Model() *model.Model {
 	defer s.mu.RUnlock()
 	return s.model
 }
-
-// SetAnalyst enables incident analyses (call before Handler).
-func (s *Server) SetAnalyst(a *analyst.Analyst) { s.cfg.Analyst = a }
 
 func New(cfg Config) *Server {
 	if cfg.Log == nil {
@@ -188,8 +179,8 @@ func (s *Server) rebuild() {
 	}
 	ov := model.Expand(s.ov, s.snap, s.pve) // the lean format: expanded with the live data, for map and checks
 	m := model.Build(s.snap, ov, s.pve)
-	if s.cfg.Monitor != nil {
-		s.cfg.Monitor.Derive(m, ov)
+	if s.cfg.Brain != nil {
+		s.cfg.Brain.SetModel(m, ov)
 	}
 	if s.status.OverlayError != "" {
 		m.Findings = append([]model.Finding{{Level: "warn", Text: "Overlay file has an error, showing the last good version: " + s.status.OverlayError}}, m.Findings...)
@@ -296,8 +287,8 @@ func (s *Server) Handler() http.Handler {
 		if st.SyncedAt.IsZero() && time.Since(s.started) > limit || !st.SyncedAt.IsZero() && time.Since(st.SyncedAt) > limit {
 			why = append(why, "NetBird sync failing")
 		}
-		if s.cfg.Monitor != nil {
-			why = append(why, s.cfg.Monitor.Health(time.Now())...)
+		if s.cfg.Brain != nil {
+			why = append(why, s.cfg.Brain.Health(time.Now())...)
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -310,45 +301,12 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/model", s.handleModel)
 	mux.HandleFunc("POST /api/sync", s.handleSync)
-	mux.HandleFunc("GET /api/status", s.handleStatus)
-	mux.HandleFunc("GET /api/series", s.handleSeries)
-	mux.HandleFunc("GET /api/probe/tasks", s.handleProbeTasks)
-	mux.HandleFunc("POST /api/probe/results", s.handleProbeResults)
-	mux.HandleFunc("POST /api/probe/routes", s.handleProbeRoutes)
-	mux.HandleFunc("GET /api/monitor/overview", s.monitorGet(func(r *http.Request) any { return s.cfg.Monitor.Overview() }))
-	mux.HandleFunc("GET /api/monitor/events", s.monitorGet(func(r *http.Request) any {
-		q := r.URL.Query()
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-		return s.cfg.Monitor.Events(q.Get("check"), limit, before)
-	}))
-	mux.HandleFunc("GET /api/monitor/incidents", s.monitorGet(func(r *http.Request) any {
-		q := r.URL.Query()
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		before, _ := time.Parse(time.RFC3339Nano, q.Get("before"))
-		incs := s.cfg.Monitor.Incidents(q.Get("check"), limit, before)
-		if s.cfg.Analyst != nil {
-			s.cfg.Analyst.Annotate(&incs)
-		}
-		return incs
-	}))
-	mux.HandleFunc("GET /api/monitor/analyst", s.handleAnalystInfo)
-	mux.HandleFunc("POST /api/monitor/analyse", s.handleAnalyse)
-	mux.HandleFunc("GET /api/monitor/analyses/{id}/prompt", s.handleAnalysisPrompt)
-	mux.HandleFunc("GET /api/analyst/next", s.handleAnalystNext)
-	mux.HandleFunc("POST /api/analyst/result", s.handleAnalystResult)
-	mux.HandleFunc("GET /api/monitor/route", s.monitorGet(func(r *http.Request) any {
-		return s.cfg.Monitor.Route(r.URL.Query().Get("check"), r.URL.Query().Get("by"))
-	}))
-	mux.HandleFunc("GET /api/monitor/settings", s.monitorGet(func(r *http.Request) any { return s.cfg.Monitor.Settings() }))
-	mux.HandleFunc("PUT /api/monitor/settings", s.handleSettings)
-	mux.HandleFunc("POST /api/monitor/mute", s.handleMute)
-	mux.HandleFunc("POST /api/monitor/test", s.handleTestNotify)
-	mux.HandleFunc("GET /api/monitor/patterns", s.monitorGet(func(r *http.Request) any { return s.cfg.Monitor.Patterns() }))
-	mux.HandleFunc("POST /api/monitor/patterns", s.handleMarkExpected)
-	mux.HandleFunc("DELETE /api/monitor/patterns/{id}", s.handleDeletePattern)
-	mux.HandleFunc("GET /monitor", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, s.cfg.Web, "monitor.html") // the monitoring view under a clean path
+	if s.cfg.Brain != nil {
+		s.cfg.Brain.ProbeRoutes(mux)
+		s.cfg.Brain.UIRoutes(mux, writeOK)
+	}
+	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, s.cfg.Web, "config.html") // the NetBird configuration map
 	})
 	mux.Handle("GET /", http.FileServerFS(s.cfg.Web))
 	return s.auth(securityHeaders(mux))
@@ -357,8 +315,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// probes authenticate with their own bearer token (checked in the handlers)
-		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && r.URL.Path != "/healthz/monitor" && !strings.HasPrefix(r.URL.Path, "/api/probe/") &&
-			!strings.HasPrefix(r.URL.Path, "/api/analyst/") { // the analysis worker has its own token too
+		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && r.URL.Path != "/healthz/monitor" && !strings.HasPrefix(r.URL.Path, "/api/probe/") {
 			got := r.Header.Get("X-Netmap-Key")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.ProxyKey)) != 1 {
 				http.Error(w, "forbidden", http.StatusForbidden)
@@ -423,79 +380,8 @@ func writeJSONResp(w http.ResponseWriter, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Monitor == nil {
-		writeJSONResp(w, map[string]any{"checks": []any{}, "nodes": map[string]string{}, "services": map[string]string{}})
-		return
-	}
-	writeJSONResp(w, s.cfg.Monitor.Status())
-}
-
-var ranges = map[string]time.Duration{"1h": time.Hour, "3h": 3 * time.Hour, "1d": 24 * time.Hour, "7d": 7 * 24 * time.Hour,
-	"30d": 30 * 24 * time.Hour, "180d": 180 * 24 * time.Hour, "1y": 365 * 24 * time.Hour, "5y": 5 * 365 * 24 * time.Hour}
-
-func (s *Server) handleSeries(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Monitor == nil {
-		http.Error(w, "monitoring is off", http.StatusNotFound)
-		return
-	}
-	d, ok := ranges[r.URL.Query().Get("range")]
-	if !ok {
-		d = 24 * time.Hour
-	}
-	now := time.Now()
-	pts, step, err := s.cfg.Monitor.Series(r.URL.Query().Get("check"), r.URL.Query().Get("by"), now.Add(-d), now)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-	writeJSONResp(w, map[string]any{"step": int(step.Seconds()), "points": pts})
-}
-
-func (s *Server) probeAuth(w http.ResponseWriter, r *http.Request) string {
-	if s.cfg.Monitor == nil {
-		http.Error(w, "monitoring is off", http.StatusNotFound)
-		return ""
-	}
-	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	name := s.cfg.Monitor.ProbeName(tok)
-	if name == "" {
-		http.Error(w, "unknown probe", http.StatusUnauthorized)
-	}
-	return name
-}
-
-func (s *Server) handleProbeTasks(w http.ResponseWriter, r *http.Request) {
-	name := s.probeAuth(w, r)
-	if name == "" {
-		return
-	}
-	// the private networks the probe sits in (?local=10.1.0.0/16,…): a mirror probe repeats everything there
-	var local []netip.Prefix
-	for _, v := range strings.Split(r.URL.Query().Get("local"), ",") {
-		if p, err := netip.ParsePrefix(strings.TrimSpace(v)); err == nil && p.Addr().IsPrivate() && len(local) < 16 {
-			local = append(local, p.Masked())
-		}
-	}
-	writeJSONResp(w, map[string]any{"probe": name, "checks": s.cfg.Monitor.ProbeTasks(name, local)})
-}
-
-func (s *Server) monitorGet(f func(*http.Request) any) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.Monitor == nil {
-			http.Error(w, "monitoring is off", http.StatusNotFound)
-			return
-		}
-		writeJSONResp(w, f(r))
-	}
-}
-
-// monitorWrite guards changing requests: monitoring on + the X-Netmap header (CSRF).
-func (s *Server) monitorWrite(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.Monitor == nil {
-		http.Error(w, "monitoring is off", http.StatusNotFound)
-		return false
-	}
+// writeOK guards changing requests with the X-Netmap header (CSRF).
+func writeOK(w http.ResponseWriter, r *http.Request) bool {
 	if r.Header.Get("X-Netmap") != "1" {
 		http.Error(w, "missing X-Netmap header", http.StatusBadRequest)
 		return false
@@ -503,218 +389,5 @@ func (s *Server) monitorWrite(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	if !s.monitorWrite(w, r) {
-		return
-	}
-	var st monitor.Settings
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&st); err != nil {
-		http.Error(w, "bad settings", http.StatusBadRequest)
-		return
-	}
-	if err := s.cfg.Monitor.SetSettings(st); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSONResp(w, s.cfg.Monitor.Settings())
-}
-
-func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
-	if !s.monitorWrite(w, r) {
-		return
-	}
-	var req struct {
-		Check   string `json:"check"`
-		Folder  string `json:"folder"` // instead of check: every check in this folder ("site" or "site›host")
-		Minutes int    `json:"minutes"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || (req.Check == "") == (req.Folder == "") || req.Minutes < 0 || req.Minutes > 525600 {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	mute := s.cfg.Monitor.Mute
-	if req.Folder != "" {
-		mute, req.Check = s.cfg.Monitor.MuteFolder, req.Folder
-	}
-	if err := mute(req.Check, time.Duration(req.Minutes)*time.Minute); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSONResp(w, s.cfg.Monitor.Settings())
-}
-
-// handleMarkExpected turns anomaly incidents into a known pattern ("this is expected").
-func (s *Server) handleMarkExpected(w http.ResponseWriter, r *http.Request) {
-	if !s.monitorWrite(w, r) {
-		return
-	}
-	var req struct {
-		Incidents []monitor.IncidentRef `json:"incidents"`
-		Repeat    string                `json:"repeat"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil || len(req.Incidents) == 0 || len(req.Incidents) > 200 {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	p, err := s.cfg.Monitor.MarkExpected(req.Incidents, req.Repeat)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	writeJSONResp(w, p)
-}
-
-func (s *Server) handleDeletePattern(w http.ResponseWriter, r *http.Request) {
-	if !s.monitorWrite(w, r) {
-		return
-	}
-	if !s.cfg.Monitor.DeletePattern(r.PathValue("id")) {
-		http.Error(w, "no such pattern", http.StatusNotFound)
-		return
-	}
-	writeJSONResp(w, s.cfg.Monitor.Patterns())
-}
-
-func (s *Server) handleTestNotify(w http.ResponseWriter, r *http.Request) {
-	if !s.monitorWrite(w, r) {
-		return
-	}
-	if err := s.cfg.Monitor.TestNotify(r.Context()); err != nil {
-		writeJSONResp(w, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSONResp(w, map[string]bool{"ok": true})
-}
-
-func (s *Server) handleProbeRoutes(w http.ResponseWriter, r *http.Request) {
-	name := s.probeAuth(w, r)
-	if name == "" {
-		return
-	}
-	var rs []checks.Route
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&rs); err != nil {
-		http.Error(w, "bad routes", http.StatusBadRequest)
-		return
-	}
-	writeJSONResp(w, map[string]int{"accepted": s.cfg.Monitor.ProbeRoutes(name, rs)})
-}
-
-func (s *Server) handleProbeResults(w http.ResponseWriter, r *http.Request) {
-	name := s.probeAuth(w, r)
-	if name == "" {
-		return
-	}
-	var rs []checks.Result
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&rs); err != nil {
-		http.Error(w, "bad results", http.StatusBadRequest)
-		return
-	}
-	writeJSONResp(w, map[string]int{"accepted": s.cfg.Monitor.ProbeResults(name, rs)})
-}
-
 // ErrNoToken is returned by config loading when no NetBird token is configured.
 var ErrNoToken = errors.New("no NetBird token: set NETMAP_NETBIRD_TOKEN or NETMAP_NETBIRD_TOKEN_FILE")
-
-// ---------------------------------------------------------------- incident analyses
-
-func (s *Server) analystOn(w http.ResponseWriter) bool {
-	if s.cfg.Analyst == nil {
-		http.Error(w, "incident analysis is off", http.StatusNotFound)
-		return false
-	}
-	return true
-}
-
-func (s *Server) handleAnalystInfo(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Analyst == nil {
-		writeJSONResp(w, map[string]any{"enabled": false})
-		return
-	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 || limit > 500 {
-		limit = 50
-	}
-	jobs := s.cfg.Analyst.Jobs(limit)
-	for i := range jobs {
-		jobs[i].Raw = "" // the answer as the model wrote it stays on disk; the UI shows the restored one
-	}
-	writeJSONResp(w, map[string]any{"enabled": true, "backends": s.cfg.Analyst.Backends(r.Context()), "jobs": jobs})
-}
-
-func (s *Server) handleAnalyse(w http.ResponseWriter, r *http.Request) {
-	if !s.monitorWrite(w, r) || !s.analystOn(w) {
-		return
-	}
-	var req struct {
-		Incident string `json:"incident"`
-		Backend  string `json:"backend"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || req.Incident == "" {
-		http.Error(w, "need {incident, backend?}", http.StatusBadRequest)
-		return
-	}
-	id, err := s.cfg.Analyst.Request(req.Incident, req.Backend)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	writeJSONResp(w, map[string]string{"job": id})
-}
-
-func (s *Server) handleAnalysisPrompt(w http.ResponseWriter, r *http.Request) {
-	if !s.analystOn(w) {
-		return
-	}
-	txt, err := s.cfg.Analyst.Prompt(r.PathValue("id"))
-	if err != nil {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	io.WriteString(w, txt)
-}
-
-func (s *Server) workerAuth(w http.ResponseWriter, r *http.Request) bool {
-	if !s.analystOn(w) {
-		return false
-	}
-	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !s.cfg.Analyst.WorkerAuth(tok) {
-		http.Error(w, "unknown worker", http.StatusUnauthorized)
-		return false
-	}
-	return true
-}
-
-func (s *Server) handleAnalystNext(w http.ResponseWriter, r *http.Request) {
-	if !s.workerAuth(w, r) {
-		return
-	}
-	job, err := s.cfg.Analyst.NextRemote(r.Context())
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if job == nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	writeJSONResp(w, job)
-}
-
-func (s *Server) handleAnalystResult(w http.ResponseWriter, r *http.Request) {
-	if !s.workerAuth(w, r) {
-		return
-	}
-	var res analyst.WorkerResult
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&res); err != nil || res.ID == "" {
-		http.Error(w, "bad result", http.StatusBadRequest)
-		return
-	}
-	if err := s.cfg.Analyst.RemoteResult(res); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}

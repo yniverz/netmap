@@ -1,0 +1,232 @@
+package paths
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// scenario: evaluate every planned (non-trace) task with fail(task) → state, then diagnose.
+func scenario(t *testing.T, fail func(tk *Task) (state string, loss, lat int)) []Suspect {
+	t.Helper()
+	topo, probes := fixture()
+	tasks := Plan(topo, probes, "a")
+	var ev []Evidence
+	for _, tk := range tasks {
+		if tk.Trace {
+			continue
+		}
+		st, loss, lat := fail(tk)
+		if st == "" {
+			st, loss, lat = OK, -1, -1
+		}
+		ev = append(ev, Evidence{Key: tk.Key(), Path: tk.Path, Verdict: Verdict{State: st, Loss: loss, Latency: lat}})
+	}
+	return Diagnose(ev)
+}
+
+func through(tk *Task, c string) bool { return slices.Contains(tk.Path, c) }
+
+func only(t *testing.T, got []Suspect, kind string, want ...string) {
+	t.Helper()
+	var ks []Suspect
+	for _, s := range got {
+		if s.Kind == kind {
+			ks = append(ks, s)
+		}
+	}
+	if len(ks) != 1 {
+		t.Fatalf("%s: want one suspect %v, got %+v", kind, want, ks)
+	}
+	for _, w := range want {
+		if !slices.Contains(ks[0].Components, w) {
+			t.Fatalf("%s: want %v among %v (explains %d)", kind, w, ks[0].Components, len(ks[0].Explains))
+		}
+	}
+}
+
+// a site's uplink dies: its probes go silent (unknown), everything into it fails
+func TestUplinkDown(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if tk.From == "b" {
+			return Unknown, 0, 0
+		}
+		if tk.Kind == KReport && tk.From == "b" || through(tk, "uplink:b") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "uplink:b")
+}
+
+// only the path between two sites breaks (both still reach everything else)
+func TestRouteBetweenTwoSites(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "route:b~c") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "route:b~c")
+}
+
+// NetBird tunnel between two sites broken, internet path fine
+func TestMeshBetweenTwoSites(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "mesh:a~c") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "mesh:a~c")
+}
+
+func TestProxyDown(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "proxy:main.proxy.example") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "proxy:main.proxy.example")
+}
+
+func TestBackendDown(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "backend:10.10.4.20:3000") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "backend:10.10.4.20:3000")
+}
+
+func TestServiceConfigBroken(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "svc:files.example.com") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "svc:files.example.com")
+}
+
+func TestHostDown(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "box:apps") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "box:apps")
+}
+
+func TestGatewaysOfSiteBroken(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "gw:b") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "gw:b")
+}
+
+func TestProbeHostDown(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if tk.Probe == "c2" {
+			return Unknown, 0, 0
+		}
+		if through(tk, "probe:c2") {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, "probe:c2")
+}
+
+// one anchor unreachable from one site only
+func TestAnchorRoute(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, pair("route", "c", "192.0.2.2")) {
+			return Down, 0, 0
+		}
+		return "", 0, 0
+	})
+	only(t, got, PDown, pair("route", "c", "192.0.2.2"))
+}
+
+// packet loss on a site's uplink: only some of its paths show it at a time, the rest have no vote
+func TestLossOnUplink(t *testing.T) {
+	n := 0
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "uplink:c") {
+			n++
+			if n%3 == 0 {
+				return OK, 0, -1 // between thresholds: no vote
+			}
+			return Degraded, 1, -1
+		}
+		return "", 0, 0
+	})
+	only(t, got, PLoss, "uplink:c")
+	for _, s := range got {
+		if s.Kind == PDown {
+			t.Fatalf("no down suspect expected: %+v", s)
+		}
+	}
+}
+
+func TestLatencyOnRoute(t *testing.T) {
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "route:a~v") {
+			return Degraded, -1, 1
+		}
+		return "", 0, 0
+	})
+	only(t, got, PLatency, "route:a~v")
+}
+
+func TestNothingWrong(t *testing.T) {
+	if got := scenario(t, func(tk *Task) (string, int, int) { return "", 0, 0 }); len(got) != 0 {
+		t.Fatalf("want nothing, got %+v", got)
+	}
+}
+
+func TestPlanShape(t *testing.T) {
+	topo, probes := fixture()
+	tasks := Plan(topo, probes, "a")
+	find := func(key string) *Task {
+		for _, tk := range tasks {
+			if tk.Key() == key {
+				return tk
+			}
+		}
+		t.Fatalf("no task %s", key)
+		return nil
+	}
+	e2e := find("svc:pbx.example.com|c1")
+	want := "probe:c1 lan:c uplink:c route:c~v uplink:v box:edge route:a~v mesh:a~v uplink:a lan:a box:proxyhost proxy:main.proxy.example route:a~b mesh:a~b uplink:b gw:b lan:b box:pbx backend:10.20.1.50:80 svc:pbx.example.com"
+	if got := strings.Join(e2e.Path, " "); got != want {
+		t.Fatalf("e2e path\n got %s\nwant %s", got, want)
+	}
+	sso := find("svc:admin.example.com|b1")
+	if through(sso, "box:apps") {
+		t.Fatalf("SSO service must stop at the proxy: %v", sso.Path)
+	}
+	find("partner:a2|a1")
+	find("routed:b-router|c1")
+	find("host:nas|a2")
+	find("be:10.20.1.50:80|b1")
+	for _, tk := range tasks {
+		if strings.HasSuffix(tk.ID, "laptop") {
+			t.Fatalf("clients are never checked: %s", tk.Key())
+		}
+		if tk.Kind == KLocal && tk.Subject == "game" && tk.Probe == "b1" {
+			t.Fatal("local checks stay in their site")
+		}
+	}
+	// two probes of a site run half an interval apart
+	if a, b := find("host:nas|a1"), find("host:nas|a2"); a.Slot == b.Slot {
+		t.Fatalf("partner probes on the same slot %d", a.Slot)
+	}
+}

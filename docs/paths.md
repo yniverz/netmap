@@ -1,0 +1,129 @@
+# netmap 1.0 – path-oriented monitoring
+
+netmap 0.x pinged everything it could reach and judged every check on its own. 1.0 measures **paths between
+places** from probes placed in every site and works out **which part of the network explains what fails** – one
+problem per cause instead of one alert per check.
+
+## Roles
+
+- **Brain** (`netmap`): reads NetBird + Proxmox, builds the topology, plans every probe's checks, stores results,
+  runs the diagnosis, sends notifications and serves the UI. It also runs a built-in probe for its own site.
+- **Probe** (`netmap probe`): runs the checks the brain assigns and reports back. Probes of one site form a
+  **probe group**: they run the same checks (staggered) and are independent witnesses of that site.
+- Probes listen on one TCP port (`NETMAP_PEER_LISTEN`, default `:8471`) on their mesh address: the brain hands
+  out tasks and takes results there, and probes ask each other about the brain there (watchdog). The brain also
+  listens on that port; the public URL stays as a fallback for reports.
+
+## Topology
+
+Built from the map model (NetBird networks → sites, Proxmox, overlay):
+
+| Thing | Comes from |
+|---|---|
+| Site | a site container of the map (NetBird network or overlay `in_box` site such as a VPS provider) |
+| Probe group | probes configured with that site (`NETMAP_PROBES=name@Site=token,…`) |
+| Hosts | boxes with an address in the site; role `infra` (default), `intermittent` (may be off), `client` (never judged) |
+| Gateways | routing peers of the site's NetBird network |
+| Public address | the address NetBird sees the site's peers connect from, else the site's `public_name` |
+| Proxy clusters | reverse-proxy services' `cluster` + boxes marked `netbird_proxy` / `proxy_cluster` |
+| Services | reverse-proxy services; targets → backend host + port → its site |
+| Public entry | overlay `public_entry.path` (e.g. internet → edge Traefik → proxy host Traefik) |
+
+Roles: NetBird peers with a desktop/mobile OS or placed as roaming are `client`; Proxmox guests that are stopped
+are `off` (not down); overlay `roles:` overrides (`name: intermittent`).
+
+## Components and paths
+
+Every check is a **path**: the ordered list of components a packet passes. Components:
+
+| Component | Meaning |
+|---|---|
+| `probe:<name>` | the probe host itself |
+| `lan:<site>` | the site's LAN (switching, local routing) |
+| `uplink:<site>` | the site's internet connection (router + ISP access) |
+| `route:<a>~<b>` | the internet path between two places (peering, transit) – `b` may be an anchor |
+| `mesh:<a>~<b>` | the NetBird tunnel between two sites (P2P or relayed) |
+| `gw:<site>` | routing into the site's LAN through its NetBird gateways |
+| `box:<id>` | a host (also gateways, routers, proxy hosts, the edge) |
+| `proxy:<cluster>` | a NetBird reverse-proxy cluster |
+| `backend:<host>:<port>` | a service's backend port |
+| `svc:<domain>` | the service's own configuration (routing, certificate) |
+| `anchor:<ip>` | an internet reference host (1.1.1.1 …) |
+
+Paths per probe `p` in site `s` (`t` = another site with probes):
+
+| Check | Path |
+|---|---|
+| anchor ping | probe:p → lan:s → uplink:s → route:s~a → anchor:a |
+| public address of `t` | probe:p → lan:s → uplink:s → route:s~t → uplink:t → box:router-t |
+| mesh ping to probe `q` in `t` | probe:p → lan:s → uplink:s → route:s~t → mesh:s~t → uplink:t → lan:t → probe:q |
+| same-site partner probe `q` | probe:p → lan:s → probe:q |
+| routed ping into `t` (router, gateways' LAN side) | probe:p → lan:s → uplink:s → route:s~t → mesh:s~t → uplink:t → gw:t → lan:t → box |
+| local host `h` | probe:p → lan:s → box:h |
+| local backend of a service | probe:p → lan:s → box:h → backend:h:port |
+| service end to end (public DNS) | probe → … → uplink:s → route:s~e → uplink:e → box:edge → (mesh:e~x → uplink:x → box:entry) → proxy:c → (gw:y → lan:y) → box:h → backend:h:port → svc:domain |
+| L4 proxy port (local) | probe:p → lan:s → box:proxy-instance → proxy:c → … → backend → svc |
+| extra check at a box | the generic path from `p` to that box (local, routed or public) |
+
+The brain's own reports from probes (or their silence) are a path too: probe:p → lan:s → uplink:s → route:s~b →
+mesh:s~b → uplink:b → lan:b → box:brain.
+
+## Judging one path
+
+Per (check, probe) netmap keeps the recent results and a **normal level** learned from 24 h (median of medians).
+
+- **down**: the last 2 results failed (1 for checks slower than every 2 min).
+- **loss**: windowed loss over the last 15 results ≥ 2 % above normal → degraded; < 0.5 % → normal; between = no
+  vote (loss is too random to exonerate or blame on few samples).
+- **latency**: median of the last 5 results > normal × 1.3 + 3 ms (TCP + 5 ms, HTTP + 50 ms) → degraded;
+  < normal × 1.1 + 1 ms → normal; between = no vote.
+- **unproven**: a check that has never succeeded (a site whose public address never answers ping) carries no
+  evidence until it has.
+- **silent**: a probe that hasn't reported for 3 minutes makes its checks unknown and adds a failed "probe → brain"
+  path. Results it buffered arrive later and are judged then.
+
+## Diagnosis
+
+Separately for **down**, **loss** and **latency**:
+
+1. `F` = paths in that state, `G` = paths that are clearly fine for it (for *down*: every path that got answers).
+2. Candidates = components on some `F` path that are on no `G` path.
+3. Greedy minimal cover: pick the candidate covering most uncovered `F` paths; candidates covering exactly the same
+   paths are one **suspect** with alternatives (e.g. "uplink or LAN of site X" when nothing in X can tell them apart).
+4. `F` paths no candidate explains become "unexplained" problems of their own (the check itself).
+
+Problems carry their evidence: the failing paths, the paths that cleared other components, peers NetBird shows
+offline in the suspect's site, route changes seen on the paths around the time.
+
+A **problem** = suspect + kind. It opens when the same suspect is diagnosed for 2 minutes (down) or 10 minutes
+(loss/latency), notifies once, sends an update when its suspect is narrowed or widened, and closes after 5 minutes
+clear. Problems on `client` and `intermittent` hosts are shown, never notified (unless the host's rule says so);
+`off` guests are not checked.
+
+## Brain watchdog
+
+Probes ask the brain for tasks every minute. A probe that can't reach the brain (mesh and public URL) for
+3 minutes asks the other probes (`GET /peer`). When probes from **at least two sites** (itself included) have
+lost the brain, the alphabetically first of them sends **one** notification with what they see (which probes and
+sites they still reach), and "brain back" when it returns. The brain hands probes the notifier settings while it is
+alive; probes keep them on disk (mode 600). A single probe losing the brain is that probe's problem – the brain
+reports it as silent.
+
+## UI
+
+- **Sites** (start page): sites around the internet with their uplinks, the site × site path matrix (cell = worst
+  of underlay / mesh / routed), open problems with evidence, probes and their last contact. The suspect of a
+  problem is highlighted on the map, affected paths outlined.
+- **Site**: uplink → router → gateways / proxy instances / probes → hosts grouped by role, services hosted there.
+- **Path**: a check's component chain coloured by state, latency/loss chart, traceroute history.
+- **Services**: every service × probe site (end to end), its backend check, and the verdict (service / proxy / path).
+- **Problems**: history. **Config**: the 0.x NetBird map (peers, groups, policies, …) unchanged.
+
+## Settings
+
+Per component or check (`monitor-rules.json`): mute until, notify (normal / never), open delay. Edited in the UI.
+
+## Not in 1.0
+
+The model-based incident analyst, learned daily patterns, the "many checks at once" grouping and per-peer mesh
+pings of 0.x are gone – the diagnosis replaces them.

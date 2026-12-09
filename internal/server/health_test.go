@@ -25,7 +25,7 @@ func TestHealthMonitor(t *testing.T) {
 		t.Fatalf("stale map: %d %q", code, body)
 	}
 	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/status", nil))
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/state", nil))
 	if rec.Code == 200 {
 		t.Fatal("other paths still need the proxy key")
 	}
