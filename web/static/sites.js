@@ -65,8 +65,9 @@ function siteState(sid) {
   }
   return st || 'ok';
 }
-const RANK = { '': 0, ok: 0, unknown: 1, unproven: 1, degraded: 2, down: 3 };
-const worst = (a, b) => (RANK[b] || 0) > (RANK[a] || 0) ? b : a;
+// combining states: down beats degraded beats ok; "no data" only when nothing was measured
+const RANK = { '': 0, unknown: 0, unproven: 0, ok: 1, degraded: 2, down: 3 };
+const worst = (a, b) => !a || (RANK[b] || 0) > (RANK[a] || 0) ? b : a;
 function uplinkState(sid) {
   const c = S.components['uplink:' + sid];
   if (c) return kindState(c);

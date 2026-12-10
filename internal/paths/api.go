@@ -197,7 +197,8 @@ type StateView struct {
 	Health     []string                   `json:"health,omitempty"`
 }
 
-var stateRank = map[string]int{OK: 0, Unproven: 1, Unknown: 2, Degraded: 3, Down: 4}
+// stateRank for combining several paths: down beats degraded beats ok; unknown/unproven only when nothing else
+var stateRank = map[string]int{Unknown: 0, Unproven: 0, OK: 1, Degraded: 2, Down: 3}
 
 func worse(a, b string) string {
 	if a == "" {
