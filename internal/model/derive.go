@@ -210,10 +210,35 @@ func Derive(o *overlay.Overlay, s *netbird.Snapshot, pve []proxmox.Cluster, k fa
 	}
 	id := func(s string) string { return strings.Trim(slugRe.ReplaceAllString(strings.ToLower(s), "-"), "-") }
 
-	// ---- site routers: the default gateway the site's probes share
+	// ---- site routers: the default gateway the site's probes share – unless the overlay lists a router there
 	siteNames := map[string]string{}
+	hasRouter := map[string]bool{}
 	for _, ls := range l.Sites {
 		siteNames[strings.ToLower(ls.Name)] = ls.Name
+		var ranges []netip.Prefix
+		if s != nil {
+			for _, n := range s.Networks {
+				if !strings.EqualFold(n.Name, ls.Network) {
+					continue
+				}
+				for _, r := range n.ResourceList {
+					if p, err := netip.ParsePrefix(r.Address); err == nil && r.Type == "subnet" {
+						ranges = append(ranges, p.Masked())
+					}
+				}
+			}
+		}
+		for _, h := range l.Hosts {
+			a, err := netip.ParseAddr(h.Address)
+			if h.Kind != "router" || err != nil {
+				continue
+			}
+			for _, p := range ranges {
+				if p.Contains(a) || strings.EqualFold(h.Site, ls.Name) {
+					hasRouter[strings.ToLower(ls.Name)] = true
+				}
+			}
+		}
 	}
 	labels := make([]string, 0, len(k.Gateways))
 	for lb := range k.Gateways {
@@ -223,7 +248,7 @@ func Derive(o *overlay.Overlay, s *netbird.Snapshot, pve []proxmox.Cluster, k fa
 	for _, lb := range labels {
 		gw := k.Gateways[lb]
 		name, ok := siteNames[strings.ToLower(lb)]
-		if !ok || gw == "" || taken[gw] {
+		if !ok || gw == "" || taken[gw] || hasRouter[strings.ToLower(lb)] {
 			continue
 		}
 		taken[gw] = true

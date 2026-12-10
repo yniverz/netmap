@@ -13,14 +13,15 @@ import (
 func TestDerive(t *testing.T) {
 	yes, no := true, false
 	ov := &overlay.Overlay{Lean: &overlay.Lean{
-		Sites:  []overlay.LeanSite{{Name: "Alpha", Network: "Alpha0"}, {Name: "Beta", Network: "Beta0"}},
-		Hosts:  []overlay.LeanHost{{ID: "beta-box", Label: "Beta box", Address: "10.20.0.1", Kind: "router"}},
+		Sites:  []overlay.LeanSite{{Name: "Alpha", Network: "Alpha0"}, {Name: "Beta", Network: "Beta0"}, {Name: "Gamma", Network: "Gamma0"}},
+		Hosts:  []overlay.LeanHost{{ID: "beta-box", Label: "Beta box", Address: "10.20.0.1", Kind: "router"}, {ID: "gamma-r", Address: "10.30.1.1", Kind: "router"}},
 		Extend: []overlay.LeanExtend{{Name: "ctrl", Parts: []string{"proxy"}, Proxy: "proxy"}},
 		Checks: []overlay.Check{{Name: "Mail SMTP mx.example.com", Kind: "tcp", Target: "old.example.com", Port: 25}},
 		Roles:  map[string]string{"Lab": "infra"},
 	}}
 	snap := &netbird.Snapshot{
-		Peers: []netbird.Peer{{Name: "edge", ConnectionIP: "198.51.100.5"}, {Name: "gw-a", ConnectionIP: "203.0.113.10"}},
+		Networks: []netbird.Network{{Name: "Gamma0", ResourceList: []netbird.NetworkResource{{Type: "subnet", Address: "10.30.0.0/16", Enabled: true}}}},
+		Peers:    []netbird.Peer{{Name: "edge", ConnectionIP: "198.51.100.5"}, {Name: "gw-a", ConnectionIP: "203.0.113.10"}},
 		Services: []netbird.Service{{Domain: "app.example.com", Enabled: true, Mode: "http"},
 			{Domain: "files.example.com", Enabled: true}},
 	}
@@ -32,7 +33,7 @@ func TestDerive(t *testing.T) {
 		{Name: "unknown", Status: "running"},
 	}}}
 	k := facts.Learned{
-		Gateways:  map[string]string{"Alpha": "10.10.0.1", "Beta": "10.20.0.1"},
+		Gateways:  map[string]string{"Alpha": "10.10.0.1", "Beta": "10.20.0.1", "Gamma": "10.30.4.1"}, // Gamma: the overlay's router has another address
 		PublicIPs: map[string]string{"Alpha": "203.0.113.10"},
 		MACs:      map[string]string{"bc:24:11:00:00:01": "10.10.4.23"},
 		NetBird:   facts.NetBird{Management: "https://control.example.com:443", Signal: "https://signal.example.com:443", Relays: []string{"stun:relay.example.com:3478", "rels://relay.example.com:443"}},
@@ -47,7 +48,7 @@ func TestDerive(t *testing.T) {
 	l := out.Lean
 	joined := strings.Join(notes, "\n")
 
-	if len(l.Hosts) != 2 || l.Hosts[1].ID != "alpha-router" || l.Hosts[1].Address != "10.10.0.1" || l.Hosts[1].Kind != "router" {
+	if len(l.Hosts) != 3 || l.Hosts[2].ID != "alpha-router" || l.Hosts[2].Address != "10.10.0.1" || l.Hosts[2].Kind != "router" {
 		t.Errorf("router: %+v", l.Hosts)
 	}
 	if g := guests[0].Guests; len(g[0].IPs) != 1 || g[0].IPs[0] != "10.10.4.23" || len(g[1].IPs) != 0 {
@@ -77,7 +78,7 @@ func TestDerive(t *testing.T) {
 	if len(l.Checks) != 5 { // the overlay's SMTP check stays, nothing doubles it
 		t.Errorf("checks: %v\n%s", got, joined)
 	}
-	if len(ov.Lean.Hosts) != 1 || len(ov.Lean.Checks) != 1 || ov.Lean.Roles["gpu"] != "" {
+	if len(ov.Lean.Hosts) != 2 || len(ov.Lean.Checks) != 1 || ov.Lean.Roles["gpu"] != "" {
 		t.Error("the overlay itself was changed")
 	}
 }

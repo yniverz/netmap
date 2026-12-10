@@ -142,8 +142,8 @@ func (b *Brain) enrich(t *Topology) {
 			if err != nil {
 				continue
 			}
-			if private(h.IP) || a.IsLoopback() {
-				continue
+			if private(h.IP) || a.IsLoopback() || b.noEcho[h.IP] {
+				continue // routers that answer traceroutes but not pings: the next one
 			}
 			hops[b.siteOfProbe(t, p)] = append(hops[b.siteOfProbe(t, p)], h.IP)
 			break
@@ -310,6 +310,23 @@ func (b *Brain) publicModes() bool {
 	return changed
 }
 
+// silentRouters: a provider router that never answered a ping (30 tries) is replaced by the next public hop of
+// the traceroutes (lock held).
+func (b *Brain) silentRouters() bool {
+	changed := false
+	for key, tk := range b.tasks {
+		if tk.Kind != KISP || b.noEcho[tk.Spec.Target] {
+			continue
+		}
+		if h := b.hist[key]; h != nil && !h.EverOK && len(h.Ring) >= ringSize {
+			b.cfg.Log.Info("provider router doesn't answer pings, using the next hop", "router", tk.Spec.Target, "site", tk.Subject)
+			b.noEcho[tk.Spec.Target] = true
+			changed, b.dirty = true, true
+		}
+	}
+	return changed
+}
+
 // backendSkips: a backend check that never worked (30 tries) while its service works end to end is not
 // reachable from the probe by design (a firewall letting only the proxy in) – it is dropped (lock held).
 func (b *Brain) backendSkips(verdicts map[string]Verdict) bool {
@@ -369,4 +386,3 @@ func (b *Brain) LearnedView() LearnedView {
 	}
 	return v
 }
-

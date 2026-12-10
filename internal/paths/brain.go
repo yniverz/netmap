@@ -130,6 +130,7 @@ type Brain struct {
 	sigs     map[string]string  // check key -> what it measures (to keep history across renames)
 	pubMode  map[string]string  // site -> learned way to test its public address
 	skip     map[string]string  // check key -> why it is no longer run
+	noEcho   map[string]bool    // routers that never answer pings
 	evalAt   time.Time
 	notifyOK time.Time
 	notifyEr string
@@ -149,7 +150,7 @@ func New(cfg Config) (*Brain, error) {
 	b := &Brain{cfg: cfg, tasks: map[string]*Task{}, byProbe: map[string][]*Task{}, probes: map[string]*probeState{},
 		hist: map[string]*history{}, series: map[string]*tsdb.Series{}, routes: map[string][]RouteEntry{},
 		verdicts: map[string]Verdict{}, rules: map[string]Rule{}, started: time.Now(),
-		macs: map[string]macSeen{}, sigs: map[string]string{}, pubMode: map[string]string{}, skip: map[string]string{}}
+		macs: map[string]macSeen{}, sigs: map[string]string{}, pubMode: map[string]string{}, skip: map[string]string{}, noEcho: map[string]bool{}}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "series"), 0o700); err != nil {
 		return nil, err
 	}
@@ -487,7 +488,7 @@ func (b *Brain) Evaluate(ctx context.Context, now time.Time) {
 	sort.Slice(ev, func(i, j int) bool { return ev[i].Key < ev[j].Key })
 	sus := append(Diagnose(ev), dedupeCerts(certs)...)
 	b.verdicts, b.suspects, b.evalAt = verdicts, sus, now
-	if a, c := b.publicModes(), b.backendSkips(verdicts); a || c {
+	if a, c, d := b.publicModes(), b.backendSkips(verdicts), b.silentRouters(); a || c || d {
 		b.replan()
 	}
 	msgs := b.advance(sus, now)
@@ -994,6 +995,7 @@ type stateFile struct {
 	Sigs     map[string]string       `json:"sigs,omitempty"`
 	PubModes map[string]string       `json:"public_modes,omitempty"`
 	Skipped  map[string]string       `json:"skipped,omitempty"`
+	NoEcho   map[string]bool         `json:"no_echo,omitempty"`
 }
 
 func (b *Brain) statePath() string { return filepath.Join(b.cfg.DataDir, "paths-state.json") }
@@ -1038,6 +1040,9 @@ func (b *Brain) load() {
 	if st.MACs != nil {
 		b.macs = st.MACs
 	}
+	if st.NoEcho != nil {
+		b.noEcho = st.NoEcho
+	}
 }
 
 func (b *Brain) save() {
@@ -1047,7 +1052,7 @@ func (b *Brain) save() {
 		return
 	}
 	raw, err := json.Marshal(stateFile{Hist: b.hist, Routes: b.routes, Probes: b.probes, Problems: b.problems, Recent: b.recent,
-		Rules: b.rules, PeerKey: b.peerKey, LastID: b.lastID, MACs: b.macs, Sigs: b.sigs, PubModes: b.pubMode, Skipped: b.skip})
+		Rules: b.rules, PeerKey: b.peerKey, LastID: b.lastID, MACs: b.macs, Sigs: b.sigs, PubModes: b.pubMode, Skipped: b.skip, NoEcho: b.noEcho})
 	b.dirty = false
 	b.mu.Unlock()
 	if err != nil {

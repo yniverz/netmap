@@ -114,3 +114,23 @@ func TestNextHop(t *testing.T) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+// a provider router that never answers pings is marked, so the next hop of the traceroutes is used
+func TestSilentProviderRouter(t *testing.T) {
+	b, _ := testBrain(t)
+	b.topo.ISP = map[string]string{"b": "198.51.100.9"}
+	b.mu.Lock()
+	b.replan()
+	b.mu.Unlock()
+	now := time.Now()
+	for i := 0; i < ringSize; i++ {
+		feed(b, now.Add(time.Duration(i)*time.Minute), func(tk *Task) bool { return tk.Kind == KISP })
+	}
+	b.Evaluate(t.Context(), now.Add(ringSize*time.Minute))
+	if !b.noEcho["198.51.100.9"] {
+		t.Fatal("silent router not marked")
+	}
+	if len(b.problems) != 0 {
+		t.Fatalf("no problem expected, got %v", b.problems)
+	}
+}
