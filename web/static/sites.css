@@ -103,8 +103,14 @@ button.small{border:1px solid var(--border2);background:transparent;color:var(--
 #sitemap .rlbl{fill:var(--muted);font-size:10px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
 #sitemap .rlbl.strong{fill:var(--text)}
 /* path diagram (Routes / Hops) */
-#mapScroll{overflow-x:auto}
-#sitemap.paths{min-width:100%}
+#mapScroll{position:relative}
+#sitemap.paths{max-height:80vh;touch-action:none;user-select:none;-webkit-user-select:none}
+#sitemap.paths.pzoomed{cursor:grab}
+#sitemap.paths.pdrag{cursor:grabbing}
+#mapScroll .mzoom{display:none;position:absolute;right:8px;top:8px;gap:4px}
+#mapScroll:has(#sitemap.paths) .mzoom{display:flex}
+#mapScroll .mzoom button{min-width:30px;height:28px;padding:0 8px;border:1px solid var(--border2);border-radius:7px;background:var(--panel);color:var(--text);font:13px var(--sans);cursor:pointer}
+#mapScroll .mzoom button:hover{border-color:var(--accent)}
 #sitemap .pe{fill:none;stroke-linecap:round;opacity:.75;transition:opacity .12s}
 #sitemap .pn rect{fill:var(--host-fill);stroke:var(--border2)}
 #sitemap .psrc{cursor:pointer}
@@ -118,14 +124,16 @@ button.small{border:1px solid var(--border2);background:transparent;color:var(--
 #sitemap .prail{fill:none;stroke:var(--muted);stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
 #sitemap .msite{cursor:pointer}
 #sitemap .msite rect:first-child{fill:var(--host-fill);stroke:var(--border2)}
-#sitemap .msite.sel rect:first-child{stroke:var(--accent);stroke-width:2}
 #sitemap .manchor rect{fill:var(--panel);stroke:var(--border2);stroke-dasharray:4 3}
 #sitemap .mt1{fill:var(--text);font-size:15px;font-weight:600}
 #sitemap .mt2{fill:var(--muted);font-size:11px}
 #sitemap .mstop circle{fill:var(--panel);stroke:var(--text);stroke-width:2}
 #sitemap .mlbl{fill:var(--text);font-size:12px;paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
 #sitemap .mrtt{fill:var(--muted);font-size:11px;paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
-#sitemap.pdim .prail:not(.hi),#sitemap.phov .prail:not(.hov){opacity:.3}
-#sitemap.pdim .pe:not(.hi),#sitemap.phov .pe:not(.hov){opacity:.1}
-#sitemap.pdim .pn:not(.hi),#sitemap.phov .pn:not(.hov){opacity:.3}
-#sitemap.phov .pe.hov,#sitemap.pdim .pe.hi{opacity:1}
+#sitemap.phov .prail:not(.hov){opacity:.3}
+#sitemap.phov .pe:not(.hov){opacity:.1}
+#sitemap.phov .pn:not(.hov){opacity:.3}
+#sitemap.phov .pe.hov{opacity:1}
+#sitemap .mstop{cursor:pointer}
+#sitemap .msite.pin rect,#sitemap .manchor.pin rect{stroke:var(--accent);stroke-width:2}
+#sitemap .mstop.pin circle{stroke:var(--accent);stroke-width:3}

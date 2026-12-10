@@ -163,7 +163,9 @@ reports it as silent.
 - **Services**: every service × probe site (end to end), its backend check, and the verdict (service / proxy / path).
 - **Routes / Hops** (buttons on the site map): the probes' latest traceroutes as one transit-map style graph (networks
   or every router), sites at their `location`, coloured lanes per start site, bridges where links cross without
-  meeting; hover follows routes, a clicked site keeps its routes highlighted.
+  meeting, arrows in the direction the routes run (a lane used both ways gets arrows both ways); hover follows routes,
+  a click on a site or stop keeps them highlighted (hover rests) until a click elsewhere or on it again; pinch or
+  ctrl + scroll zooms inside the map, drag or scroll moves it, + / − / fit buttons.
 - **Problems**: history. **Config**: the 0.x NetBird map (peers, groups, policies, …) unchanged.
 
 ## Settings

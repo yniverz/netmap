@@ -66,13 +66,15 @@ model + a no-build web UI.
 - Route views (Routes / Hops) are **one graph laid out like a transit map** (metro.js): every site, network/router and
   internet target once; sites at their real coordinates (overlay `location`), a site's first hop beside it; lines only
   horizontal / vertical / 45° on a 40 px grid; coloured lanes per start site side by side (never on top of each
-  other); placed by seeded simulated annealing + hill climb over a cost (crossings incl. on bends, lines through boxes,
+  other); placed by seeded simulated annealing + hill climb over a cost (a line through a site/target box it doesn't end in is practically forbidden – links may bend at either end; crossings incl. on bends, lines through stops,
   shared tracks always worse than a crossing, lengths, labels); layout cached per graph, a changed graph starts from the
   previous positions, computed in slices (the page never freezes). Where links cross without meeting: a **bridge** –
   a deck in the card colour between two rails with flared ends, painted in order (after every line passing under it,
   before its upper links), so lower lines end exactly at the rails at any angle; crossings close together share one.
   No bridge at a station or under a box; a node must never look like a junction of lines it doesn't belong to. The
-  agreed prototype is kept outside the repo (site data).
+  agreed prototype is kept outside the repo (site data). Arrows show the direction routes run. Click on a site/stop
+  pins its highlight (hover rests) until a click elsewhere or on it again. The map pans/zooms inside its box, never
+  the page.
 - Clicking a selected thing again unselects it. Lists of checks default to "not ok".
 - Routers inside a site's own LAN belong to the site (by its LAN ranges), never hardcode hosts.
 

@@ -4,20 +4,24 @@
 //
 // Layout: sites at their real coordinates (overlay `location`, true proportions; without one they go on a ring),
 // internet targets in a column on the right. Everything else on a grid with lines only horizontal, vertical or at 45°
-// (with one bend), placed by a seeded simulated annealing plus hill climb over a cost: crossings (also on bends, more
-// near a bend or station), lines through boxes, links sharing a track, uneven lengths, overlapping labels, first hops
+// (with one bend, at either end or in the middle – the search picks), placed by a seeded simulated annealing plus hill
+// climb over a cost: a line through a site or target box it doesn't end in (practically forbidden), crossings (also on
+// bends, more near a bend or station), lines through stops, links sharing a track, uneven lengths, overlapping labels, first hops
 // away from their site (after Stott & Rodgers' multi-criteria metro-map layout). The result is cached per graph, and a
 // changed graph starts from the previous positions, so the map stays put.
 //
 // Bridges: where links cross without meeting, a deck in the card colour between two rails follows the upper link;
 // links are painted in a fixed order and each deck right after the last line passing under it, so every lower line
 // ends exactly at the rails, at any angle. Crossings close together share one bridge.
+//
+// Arrows show which way each lane's routes run (both ways: a double arrow), clear of stops, labels and bridges, and
+// staggered along a bundle. The map pans and zooms inside its own box (pinch / ctrl + scroll, drag, buttons).
 (function () {
   'use strict';
   const G = 40, LANE = 4.5, RAIL = 2.5;
   // the canvas grows with the number of stops (Hops has every router), so the grid never gets crowded
   const sizeOf = g => { const n = [...g.nodes.values()].filter(x => x.kind !== 'site' && x.kind !== 'anchor').length, f = Math.max(1, Math.sqrt(n / 30)); return [Math.round(1300 * f / G) * G, Math.round(880 * f / G) * G, f]; };
-  const COST = { cross: 600, len: 10, geo: 0.4 };
+  const COST = { cross: 600, len: 10, geo: 0.4, site: 100000 }; // site: a line through a site or target box it doesn't end in – practically never
   // a pause that lets the page react without the timer throttling browsers apply (background tabs: up to 1 s per timer)
   const chan = new MessageChannel(), waiting = [];
   chan.port1.onmessage = () => waiting.shift()?.();
@@ -66,10 +70,14 @@
 
   // ---------- geometry helpers ----------
   const pathD = pts => 'M' + pts.map(q => q[0].toFixed(1) + ',' + q[1].toFixed(1)).join(' L');
-  function octiRoute(a, b) { // a link: straight if horizontal, vertical or 45°, else straight – diagonal – straight
+  // a link: straight if horizontal, vertical or 45°; else shape 0 = straight – diagonal – straight, 1 = the diagonal
+  // at a's end, 2 = the diagonal at b's end (the search picks the shape, e.g. to pass beside a box instead of through it)
+  function octiRoute(a, b, shape = 0) {
     const dx = b.x - a.x, dy = b.y - a.y, ax = Math.abs(dx), ay = Math.abs(dy);
     if (ax < 1 || ay < 1 || Math.abs(ax - ay) < 1) return [[a.x, a.y], [b.x, b.y]];
-    const sx = Math.sign(dx), sy = Math.sign(dy);
+    const sx = Math.sign(dx), sy = Math.sign(dy), m = Math.min(ax, ay);
+    if (shape === 1) return [[a.x, a.y], [a.x + sx * m, a.y + sy * m], [b.x, b.y]];
+    if (shape === 2) return [[a.x, a.y], [b.x - sx * m, b.y - sy * m], [b.x, b.y]];
     if (ax > ay) { const r = (ax - ay) / 2; return [[a.x, a.y], [a.x + sx * r, a.y], [b.x - sx * r, b.y], [b.x, b.y]]; }
     const r = (ay - ax) / 2; return [[a.x, a.y], [a.x, a.y + sy * r], [b.x, b.y - sy * r], [b.x, b.y]];
   }
@@ -221,7 +229,7 @@
     const inc = new Map(list.map(n => [n, []])); for (const x of EE) { inc.get(x.a).push(x); inc.get(x.b).push(x); }
     const byNode = new Map(); g.paths.forEach((ids, pi) => ids && new Set(ids).forEach(id => { const n = nodes.get(id); (byNode.get(n) || byNode.set(n, []).get(n)).push(pi); }));
     const half = n => { const b = box(n); return [b.w / 2, b.h / 2]; };
-    const segsOf = x => { const p = octiRoute(x.a, x.b), s = []; for (let i = 1; i < p.length; i++) s.push([p[i - 1], p[i]]); return s; };
+    const segsOf = x => { const p = octiRoute(x.a, x.b, x.e.shape), s = []; for (let i = 1; i < p.length; i++) s.push([p[i - 1], p[i]]); return s; };
     function cost(n) {
       let c = 0;
       const mine = inc.get(n), mySegs = mine.map(segsOf);
@@ -239,11 +247,12 @@
       for (let i = 0; i < mine.length; i++) for (const m of list) {
         if (m === mine[i].a || m === mine[i].b) continue;
         const [hw, hh] = half(m);
-        for (const s of mySegs[i]) if (segRect(s[0], s[1], m.x - hw - 12, m.y - hh - 10, m.x + hw + 12, m.y + hh + 10)) c += COST.cross * 2;
+        const big = m.kind === 'site' || m.kind === 'anchor', mg = big ? 16 : 12;
+        for (const s of mySegs[i]) if (segRect(s[0], s[1], m.x - hw - mg, m.y - hh - mg, m.x + hw + mg, m.y + hh + mg)) c += big ? COST.site : COST.cross * 2;
       }
       const [nw, nh] = half(n);
       for (const y of EE) { if (y.a === n || y.b === n) continue;
-        for (const s of segsOf(y)) if (segRect(s[0], s[1], n.x - nw - 12, n.y - nh - 10, n.x + nw + 12, n.y + nh + 10)) c += COST.cross * 2; }
+        for (const s of segsOf(y)) if (segRect(s[0], s[1], n.x - nw - 12, n.y - nh - 10, n.x + nw + 12, n.y + nh + 10)) c += n.kind === 'anchor' || n.kind === 'site' ? COST.site : COST.cross * 2; }
       for (let i = 0; i < mine.length; i++) for (const y of EE) {
         if (y === mine[i]) continue;
         for (const s1 of mySegs[i]) for (const s2 of segsOf(y)) c += COST.cross * 4 * overlapLen(s1, s2) / G; // sharing a track: worse than crossing
@@ -261,8 +270,18 @@
     const order = list.filter(n => n.kind !== 'site').sort((a, b) => a.id.localeCompare(b.id));
     let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
     const STEPS = quick ? 2500 : 9000, T0 = quick ? 60 : 300;
+    // a link's shape: cost of both its ends, keep the cheapest (sites' links too – they can't move otherwise)
+    const bestShape = x => { let bs = x.e.shape || 0, bc = Infinity;
+      for (const sh of [0, 1, 2]) { x.e.shape = sh; const c = cost(x.a) + cost(x.b); if (c < bc - 0.01) { bc = c; bs = sh; } }
+      x.e.shape = bs; };
     for (let k = 0; k < STEPS; k++) {
       await yieldNow();
+      if (k % 4 === 3) { // now and then a link changes its shape instead of a node its place
+        const T = T0 * Math.pow(0.002, k / STEPS), x = EE[Math.floor(rnd() * EE.length)], s0 = x.e.shape || 0, c0 = cost(x.a) + cost(x.b);
+        x.e.shape = (s0 + 1 + Math.floor(rnd() * 2)) % 3;
+        const d = cost(x.a) + cost(x.b) - c0; if (d > 0 && rnd() >= Math.exp(-d / T)) x.e.shape = s0;
+        continue;
+      }
       const T = T0 * Math.pow(0.002, k / STEPS), n = order[Math.floor(rnd() * order.length)], R = Math.max(1, Math.round((quick ? 2 : 5) * (1 - k / STEPS)));
       const x0 = n.x, y0 = n.y, c0 = cost(n);
       n.x = x0 + Math.round((rnd() * 2 - 1) * R) * G; n.y = y0 + Math.round((rnd() * 2 - 1) * R) * G;
@@ -281,48 +300,51 @@
         }
         n.x = bx; n.y = by; if (bx !== x0 || by !== y0) moved++;
       }
+      for (const x of EE) { await yieldNow(); const s0 = x.e.shape || 0; bestShape(x); if (x.e.shape !== s0) moved++; }
       if (!moved && R === 1) break;
     }
   }
 
   // ---------- cache: per mode, the positions of the last layout and the graph they belong to ----------
-  const memo = {};
+  const memo = {}, KEY = 'netmap.metro2.'; // metro2: layouts with link shapes and the rule against lines through sites
   const sigOf = (g, sites) => JSON.stringify([[...g.nodes.keys()].sort(), g.E.map(e => e.a + '~' + e.b).sort(), sites.map(s => [s.id, s.location])]);
   // positions from the cache when the graph is the same; null when a layout has to be computed
   function cachedLayout(g, sites, mode) {
     const sig = sigOf(g, sites);
     let saved = memo[mode];
-    if (!saved || saved.sig !== sig) try { saved = JSON.parse(localStorage.getItem('netmap.metro.' + mode) || 'null'); } catch (e) { saved = null; }
+    if (!saved || saved.sig !== sig) try { saved = JSON.parse(localStorage.getItem(KEY + mode) || 'null'); } catch (e) { saved = null; }
     if (!saved || saved.sig !== sig) return null;
     memo[mode] = saved;
     for (const n of g.nodes.values()) if (saved.pos[n.id]) [n.x, n.y] = saved.pos[n.id];
+    for (const e of g.E) e.shape = saved.shape?.[e.a + '~' + e.b] || 0;
     return saved;
   }
   async function computeLayout(g, sites, mode) {
     const sig = sigOf(g, sites);
     let saved = memo[mode];
-    if (!saved) try { saved = JSON.parse(localStorage.getItem('netmap.metro.' + mode) || 'null'); } catch (e) { saved = null; }
+    if (!saved) try { saved = JSON.parse(localStorage.getItem(KEY + mode) || 'null'); } catch (e) { saved = null; }
     placeFixed(g, sites);
     springs(g);
     const others = [...g.nodes.values()].filter(n => n.kind !== 'site'), known = saved ? others.filter(n => saved.pos[n.id]) : [];
     if (known.length >= others.length * 0.7) { // mostly the same graph: start from the previous positions, search briefly
       for (const n of known) { n.gx0 = n.x; n.gy0 = n.y; [n.x, n.y] = saved.pos[n.id]; }
+      for (const e of g.E) e.shape = saved.shape?.[e.a + '~' + e.b] || 0;
       await gridSearch(g, true);
     } else await gridSearch(g, false);
-    const pos = {}; for (const n of g.nodes.values()) pos[n.id] = [n.x, n.y];
-    memo[mode] = { sig, pos };
-    try { localStorage.setItem('netmap.metro.' + mode, JSON.stringify(memo[mode])); } catch (e) { }
+    const pos = {}, shape = {}; for (const n of g.nodes.values()) pos[n.id] = [n.x, n.y];
+    for (const e of g.E) if (e.shape) shape[e.a + '~' + e.b] = e.shape;
+    memo[mode] = { sig, pos, shape };
+    try { localStorage.setItem(KEY + mode, JSON.stringify(memo[mode])); } catch (e) { }
   }
 
   // ---------- drawing ----------
   function render(g, o) {
     const nodes = g.nodes, list = [...nodes.values()], E = g.E;
-    const centre = e => octiRoute(nodes.get(e.a), nodes.get(e.b));
+    const centre = e => octiRoute(nodes.get(e.a), nodes.get(e.b), e.shape);
     const srcOrder = s => o.order.indexOf(s);
     const drawn = [...E].sort((p, q) => p.srcs.size - q.srcs.size);
     const dotR = new Map(list.map(n => [n, 7]));
     for (const e of E) for (const id of [e.a, e.b]) { const n = nodes.get(id); dotR.set(n, Math.max(dotR.get(n), e.srcs.size * LANE / 2 + 3.5)); }
-    const hiR = ri => o.selSite && o.routes[ri].from === o.selSite;
     // crossings that get a bridge: not at a station, not under a box, one per spot
     const nearNode = X => list.some(n => {
       if (n.kind === 'site' || n.kind === 'anchor') { const b = box(n); return Math.abs(X[0] - n.x) < b.w / 2 + 12 && Math.abs(X[1] - n.y) < b.h / 2 + 12; }
@@ -344,7 +366,50 @@
     const lanesOf = e => { const srcs = [...e.srcs.keys()].sort((p, q) => srcOrder(p) - srcOrder(q));
       return srcs.map((s, i) => ({ o: (i - (srcs.length - 1) / 2) * LANE, color: o.color[s] || 'var(--muted)', width: Math.min(4, 1.6 + e.srcs.get(s) * 0.6),
         routes: [...e.routes].filter(ri => o.routes[ri].from === s) })); };
-    const drawLanes = (e, pts, piece) => lanesOf(e).map(l => `<path class="pe${l.routes.some(hiR) ? ' hi' : ''}" data-r="${l.routes.join(' ')}" d="${pathD(offsetLine(pts, l.o))}" stroke="${l.color}" stroke-width="${l.width}"${piece ? ' style="stroke-linecap:butt"' : ''}/>`).join('');
+    // labels where they hit the fewest lines and other labels; placed first, so the arrows can keep clear of them
+    const placed = [], segs = [], lbl = new Map();
+    for (const e of E) { const p = centre(e); for (let i = 1; i < p.length; i++) segs.push([p[i - 1], p[i]]); }
+    const hitSeg = r => segs.reduce((c, [a, b]) => c + (segBox(a[0], a[1], b[0], b[1], r.x1, r.y1, r.x2, r.y2) ? 1 : 0), 0);
+    for (const n of list) {
+      if (n.kind === 'site' || n.kind === 'anchor') { const b = box(n); placed.push({ x1: n.x - b.w / 2 - 3, y1: n.y - b.h / 2 - 3, x2: n.x + b.w / 2 + 3, y2: n.y + b.h / 2 + 3 }); }
+      else { const r = dotR.get(n) + 2; placed.push({ x1: n.x - r, y1: n.y - r, x2: n.x + r, y2: n.y + r }); }
+    }
+    for (const n of list) {
+      if (n.kind === 'site' || n.kind === 'anchor') continue;
+      const sub = (n.sub ? n.sub + ' · ' : '') + (n.rtt < Infinity ? o.fmtMs(n.rtt) : '');
+      const w = Math.max(n.label.length * 6.8, sub.length * 6.2) + 4, h = 30, gp = dotR.get(n) + 5, g2 = dotR.get(n) + 2;
+      const cands = [[n.x - w / 2, n.y - gp - h], [n.x - w / 2, n.y + gp], [n.x + gp + 1, n.y - h / 2], [n.x - gp - 1 - w, n.y - h / 2],
+        [n.x + g2, n.y - g2 - h, 1], [n.x - g2 - w, n.y - g2 - h, 1], [n.x + g2, n.y + g2, 1], [n.x - g2 - w, n.y + g2, 1]];
+      let best = null;
+      for (const [x, y, diag] of cands) {
+        const r = { x1: x, y1: y, x2: x + w, y2: y + h };
+        const c = placed.reduce((t, p) => t + (r.x1 < p.x2 && r.x2 > p.x1 && r.y1 < p.y2 && r.y2 > p.y1 ? 10 : 0), 0) + hitSeg(r) * 4 + (diag ? 1 : 0);
+        if (!best || c < best.c) best = { r, c };
+      }
+      placed.push(best.r); lbl.set(n, { r: best.r, sub });
+    }
+    const labelRects = [...lbl.values()].map(l => l.r);
+    // which way a lane's routes run over a link: +1 from e.a to e.b, -1 the other way (both: routes of that start
+    // site cross the link in both directions)
+    const dirsOf = (e, routes) => new Set(routes.map(ri => { const p = g.paths[ri]; return p.indexOf(e.a) < p.indexOf(e.b) ? 1 : -1; }));
+    // an arrow on the lane, where it is clear of stations, boxes and bridges
+    const arrowOf = (e, l, pts, k, nl) => {
+      const L = polyLen(pts); if (L < 64) return '';
+      const st = (k - (nl - 1) / 2) * 15; // lanes side by side: arrows staggered along the link, never side by side
+      const clear = q => !list.some(n => n.kind === 'site' || n.kind === 'anchor' ? Math.abs(q[0] - n.x) < box(n).w / 2 + 10 && Math.abs(q[1] - n.y) < box(n).h / 2 + 10 : Math.hypot(q[0] - n.x, q[1] - n.y) < dotR.get(n) + 12)
+        && !allX.some(X => Math.hypot(q[0] - X[0], q[1] - X[1]) < 22)
+        && !labelRects.some(r => q[0] > r.x1 - 6 && q[0] < r.x2 + 6 && q[1] > r.y1 - 4 && q[1] < r.y2 + 4);
+      const at = [0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78].map(f => f * L + st).find(t => t > 14 && t < L - 14 && clear(pointAt(pts, t).p));
+      if (at === undefined) return '';
+      const dirs = dirsOf(e, l.routes), hw = l.width / 2 + 3, len = 10;
+      const tri = (t, sd) => { const [tx, ty] = tangentAt(pts, t).map(v => v * sd), p = pointAt(pts, t).p, nx = -ty, ny = tx;
+        const tip = [p[0] + tx * len / 2, p[1] + ty * len / 2], b = [p[0] - tx * len / 2, p[1] - ty * len / 2];
+        return `M${tip[0].toFixed(1)},${tip[1].toFixed(1)} L${(b[0] + nx * hw).toFixed(1)},${(b[1] + ny * hw).toFixed(1)} L${(b[0] - nx * hw).toFixed(1)},${(b[1] - ny * hw).toFixed(1)} Z`; };
+      const d = dirs.size > 1 ? tri(at + 6, 1) + tri(at - 6, -1) : tri(at, [...dirs][0]);
+      return `<path class="pe pa" data-r="${l.routes.join(' ')}" d="${d}" style="fill:${l.color};stroke:none"/>`;
+    };
+    const drawLanes = (e, pts, piece) => lanesOf(e).map((l, k, ls) => { const lp = offsetLine(pts, l.o);
+      return `<path class="pe" data-r="${l.routes.join(' ')}" d="${pathD(lp)}" stroke="${l.color}" stroke-width="${l.width}"${piece ? ' style="stroke-linecap:butt"' : ''}/>` + (piece ? '' : arrowOf(e, l, lp, k, ls.length)); }).join('');
     // bridges: crossings close together on one upper link or on parallel ones side by side share one deck
     const root = all.map((_, i) => i), find = i => root[i] === i ? i : (root[i] = find(root[i]));
     for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
@@ -393,66 +458,108 @@
       const f = 2.2, t0 = tangentAt(rail, 0), t1 = tangentAt(rail, polyLen(rail)), n0 = [-t0[1] * sd, t0[0] * sd], n1 = [-t1[1] * sd, t1[0] * sd];
       const a0 = rail[0], a1 = rail[rail.length - 1];
       const f0 = [a0[0] - t0[0] * f + n0[0] * f, a0[1] - t0[1] * f + n0[1] * f], f1 = [a1[0] + t1[0] * f + n1[0] * f, a1[1] + t1[1] * f + n1[1] * f];
-      s += `<path class="prail${br.rs.some(hiR) ? ' hi' : ''}" data-r="${br.rs.join(' ')}" d="${pathD([f0, ...rail, f1])}"/>`;
+      s += `<path class="prail" data-r="${br.rs.join(' ')}" d="${pathD([f0, ...rail, f1])}"/>`;
     }
     // boxes
     for (const n of list) {
-      const r = [...n.routes].join(' '), hi = [...n.routes].some(hiR) ? ' hi' : '';
+      const r = [...n.routes].join(' ');
       if (n.kind === 'site') {
         const lb = o.siteLabel(n.site);
-        s += `<g class="pn msite${hi}${o.selSite === n.site ? ' sel' : ''}" data-r="${r}" data-href="#site=${esc(n.site)}"><rect x="${n.x - 75}" y="${n.y - 25}" width="150" height="50" rx="9"/>` +
-          `<rect x="${n.x - 75}" y="${n.y - 25}" width="6" height="50" rx="3" fill="${o.color[n.site] || 'var(--muted)'}" stroke="none"/>` +
-          `<text class="mt1" x="${n.x + 3}" y="${n.y + 6}" text-anchor="middle">${esc(lb)}</text><title>${esc(lb)} (click to keep its routes highlighted)</title></g>`;
+        s += `<g class="pn msite" data-n="${esc(n.id)}" data-r="${r}" data-href="#site=${esc(n.site)}"><rect x="${n.x - 75}" y="${n.y - 25}" width="150" height="50" rx="9"/>` +
+          `<text class="mt1" x="${n.x}" y="${n.y + 6}" text-anchor="middle">${esc(lb)}</text><title>${esc(lb)} (click to keep its routes highlighted)</title></g>`;
       } else if (n.kind === 'anchor') {
-        s += `<g class="pn manchor${hi}" data-r="${r}"><rect x="${n.x - 55}" y="${n.y - 25}" width="110" height="50" rx="9"/>` +
+        s += `<g class="pn manchor" data-n="${esc(n.id)}" data-r="${r}"><rect x="${n.x - 55}" y="${n.y - 25}" width="110" height="50" rx="9"/>` +
           `<text class="mt1" x="${n.x}" y="${n.y - 1}" text-anchor="middle">${esc(n.label)}</text><text class="mt2" x="${n.x}" y="${n.y + 16}" text-anchor="middle">internet</text>` +
           `<title>${esc(n.label)}: reached by ${n.routes.size} routes</title></g>`;
       }
     }
-    // stations, labels where they hit the fewest lines and other labels
-    const placed = [], segs = [];
-    for (const e of E) { const p = centre(e); for (let i = 1; i < p.length; i++) segs.push([p[i - 1], p[i]]); }
-    const hitSeg = r => segs.reduce((c, [a, b]) => c + (segBox(a[0], a[1], b[0], b[1], r.x1, r.y1, r.x2, r.y2) ? 1 : 0), 0);
-    for (const n of list) {
-      if (n.kind === 'site' || n.kind === 'anchor') { const b = box(n); placed.push({ x1: n.x - b.w / 2 - 3, y1: n.y - b.h / 2 - 3, x2: n.x + b.w / 2 + 3, y2: n.y + b.h / 2 + 3 }); }
-      else { const r = dotR.get(n) + 2; placed.push({ x1: n.x - r, y1: n.y - r, x2: n.x + r, y2: n.y + r }); }
-    }
+    // stations with their labels (placed before the lines are drawn)
     for (const n of list) {
       if (n.kind === 'site' || n.kind === 'anchor') continue;
-      const sub = (n.sub ? n.sub + ' · ' : '') + (n.rtt < Infinity ? o.fmtMs(n.rtt) : '');
-      const w = Math.max(n.label.length * 6.8, sub.length * 6.2) + 4, h = 30, gp = dotR.get(n) + 5, g2 = dotR.get(n) + 2;
-      const cands = [[n.x - w / 2, n.y - gp - h], [n.x - w / 2, n.y + gp], [n.x + gp + 1, n.y - h / 2], [n.x - gp - 1 - w, n.y - h / 2],
-        [n.x + g2, n.y - g2 - h, 1], [n.x - g2 - w, n.y - g2 - h, 1], [n.x + g2, n.y + g2, 1], [n.x - g2 - w, n.y + g2, 1]];
-      let best = null;
-      for (const [x, y, diag] of cands) {
-        const r = { x1: x, y1: y, x2: x + w, y2: y + h };
-        const c = placed.reduce((t, p) => t + (r.x1 < p.x2 && r.x2 > p.x1 && r.y1 < p.y2 && r.y2 > p.y1 ? 10 : 0), 0) + hitSeg(r) * 4 + (diag ? 1 : 0);
-        if (!best || c < best.c) best = { r, c };
-      }
-      placed.push(best.r);
-      const cx = (best.r.x1 + best.r.x2) / 2, r = [...n.routes].join(' '), hi = [...n.routes].some(hiR) ? ' hi' : '';
+      const { r: rect, sub } = lbl.get(n), best = { r: rect };
+      const cx = (best.r.x1 + best.r.x2) / 2, r = [...n.routes].join(' ');
       const shared = n.kind === 'transit' && new Set([...n.routes].map(ri => o.routes[ri].from)).size > 1;
       const role = n.kind === 'access' ? (o.routes[[...n.routes][0]]?.from === n.site ? `${o.siteLabel(n.site)}'s first hop` : `${o.siteLabel(n.site)}'s network`) : 'transit';
       const tip = [n.label + ' (' + role + ')', [...n.ips].slice(0, 8).join(', ') + (n.ips.size > 8 ? ' …' : ''), [...n.names].slice(0, 3).join(', '),
         n.rtt < Infinity ? 'fastest answer ' + o.fmtMs(n.rtt) : '',
         'on ' + n.routes.size + ' route' + (n.routes.size > 1 ? 's' : '') + ': ' + [...n.routes].slice(0, 8).map(ri => `${o.routes[ri].probe} → ${o.routes[ri].anchor || o.siteLabel(o.routes[ri].to)}`).join('; ')].filter(Boolean).join('\n');
-      s += `<g class="pn mstop${shared ? ' shared' : ''}${hi}" data-r="${r}"><circle cx="${n.x}" cy="${n.y}" r="${dotR.get(n).toFixed(1)}"${n.kind === 'access' ? ` style="stroke:${o.color[n.site] || ''}"` : ''}/>` +
+      s += `<g class="pn mstop${shared ? ' shared' : ''}" data-n="${esc(n.id)}" data-r="${r}"><circle cx="${n.x}" cy="${n.y}" r="${dotR.get(n).toFixed(1)}"${n.kind === 'access' ? ` style="stroke:${o.color[n.site] || ''}"` : ''}/>` +
         `<text class="mlbl" x="${cx}" y="${best.r.y1 + 12}" text-anchor="middle">${esc(n.label)}</text>` +
         (sub ? `<text class="mrtt" x="${cx}" y="${best.r.y1 + 26}" text-anchor="middle">${esc(sub)}</text>` : '') + `<title>${esc(tip)}</title></g>`;
     }
     return s;
   }
 
-  // draw(svg, {routes, seqs, sites: [{id, location}], order, color, selSite, mode, siteLabel, fmtMs, note}): draws at
+  // draw(svg, {routes, seqs, sites: [{id, location}], order, color, mode, siteLabel, fmtMs, note, after}): draws at
   // once when the layout of this graph is known; otherwise computes it in the background (note() tells) and draws then
   const jobs = {};
   function drawNow(svg, g, o) {
-    const [W, H, f] = sizeOf(g);
+    const [W, H] = sizeOf(g);
     svg.classList.add('paths');
-    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    svg.style.width = f > 1 ? Math.round(f * 100) + '%' : '';
+    svg.style.aspectRatio = `${W} / ${H}`;
+    panZoom(svg, W, H, o.mode);
     svg.innerHTML = render(g, o);
-    svg.classList.toggle('pdim', !!o.selSite);
+    o.after?.(svg);
+  }
+
+  // ---------- pan and zoom inside the map (the page's own zoom stays as it is) ----------
+  // pinch or ctrl + scroll zooms at the pointer, scroll moves a zoomed-in map, drag moves it, + / − / fit buttons;
+  // the view is kept per mode across redraws, a drag never counts as a click
+  const views = {};
+  function panZoom(svg, W, H, mode) {
+    const old = views[mode];
+    const pz = svg.__pz ||= setupPanZoom(svg);
+    pz.mode = mode; pz.W = W; pz.H = H;
+    pz.set(old && old.W === W && old.H === H ? old : { x: 0, y: 0, w: W });
+  }
+  function setupPanZoom(svg) {
+    const pz = {};
+    pz.set = v => {
+      const { W, H } = pz, w = Math.max(W / 16, Math.min(W, v.w)), h = w * H / W;
+      const x = Math.max(0, Math.min(W - w, v.x)), y = Math.max(0, Math.min(H - h, v.y));
+      pz.v = views[pz.mode] = { x, y, w, W, H };
+      svg.setAttribute('viewBox', `${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`);
+      svg.classList.toggle('pzoomed', w < W - 0.5);
+    };
+    const toSvg = (cx, cy) => { const m = svg.getScreenCTM(); return m ? [(cx - m.e) / m.a, (cy - m.f) / m.d] : [0, 0]; };
+    const zoomAt = (cx, cy, k) => { const [px, py] = toSvg(cx, cy), v = pz.v, w = Math.max(pz.W / 16, Math.min(pz.W, v.w * k)), r = w / v.w;
+      pz.set({ x: px - (px - v.x) * r, y: py - (py - v.y) * r, w }); };
+    const panBy = (dx, dy) => { const m = svg.getScreenCTM(); if (m) pz.set({ ...pz.v, x: pz.v.x - dx / m.a, y: pz.v.y - dy / m.d }); };
+    svg.addEventListener('wheel', e => {
+      if (!svg.classList.contains('paths')) return;
+      if (e.ctrlKey) { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(Math.max(-50, Math.min(50, e.deltaY)) * 0.012)); }
+      else if (pz.v.w < pz.W - 0.5) { e.preventDefault(); panBy(-e.deltaX, -e.deltaY); } // zoomed in: scrolling moves the map
+    }, { passive: false });
+    const pts = new Map(); let start = null, moved = false;
+    svg.addEventListener('pointerdown', e => {
+      if (!svg.classList.contains('paths') || e.button) return;
+      pts.set(e.pointerId, [e.clientX, e.clientY]); moved = false;
+      start = pts.size === 2 ? { pinch: [...pts.values()] } : { at: [e.clientX, e.clientY] };
+    });
+    svg.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId)) return;
+      const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+      if (pts.size === 2) { // two fingers: zoom by their distance, move by their middle
+        const [a, b] = [...pts.values()], [a0, b0] = start.pinch || [a, b], d0 = Math.hypot(a0[0] - b0[0], a0[1] - b0[1]), d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        if (d0 > 0 && d > 0) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d0 / d);
+        start.pinch = [a, b]; moved = true; return;
+      }
+      if (!moved && Math.hypot(e.clientX - start.at[0], e.clientY - start.at[1]) < 5) return;
+      if (!moved) { moved = true; try { svg.setPointerCapture(e.pointerId); } catch (err) { } svg.classList.add('pdrag'); }
+      panBy(e.clientX - prev[0], e.clientY - prev[1]);
+    });
+    const up = e => { pts.delete(e.pointerId); if (!pts.size) svg.classList.remove('pdrag'); };
+    svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
+    svg.addEventListener('click', e => { if (moved) { e.stopImmediatePropagation(); e.preventDefault(); moved = false; } }, true);
+    // the buttons sit over the map's corner (shown for Routes / Hops only)
+    const bar = document.createElement('div');
+    bar.className = 'mzoom';
+    bar.innerHTML = '<button data-z="in" title="Zoom in (or pinch / ctrl + scroll)">+</button><button data-z="out" title="Zoom out">−</button><button data-z="fit" title="Whole map">fit</button>';
+    bar.addEventListener('click', e => { const z = e.target.closest('[data-z]')?.dataset.z; if (!z) return;
+      const r = svg.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      if (z === 'fit') pz.set({ x: 0, y: 0, w: pz.W }); else zoomAt(cx, cy, z === 'in' ? 1 / 1.5 : 1.5); });
+    svg.parentElement.appendChild(bar);
+    return pz;
   }
   window.NetmapMetro = {
     draw(svg, o) {

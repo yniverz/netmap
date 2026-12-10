@@ -91,8 +91,8 @@ function drawMap() {
   const detail = MODE !== 'sites' && ROUTES;
   const W = 860, H = detail ? 640 : Math.max(380, 140 + sites.length * 40), cx = W / 2, cy = H / 2, rx = W / 2 - 100, ry = H / 2 - 50;
   document.querySelectorAll('#mapMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
-  if (detail) { drawPaths(svg, route().k === 'site' ? route().v : ''); return; }
-  svg.style.width = ''; svg.classList.remove('paths');
+  if (detail) { drawPaths(svg); return; }
+  svg.style.width = ''; svg.style.aspectRatio = ''; svg.classList.remove('paths', 'pzoomed', 'pdrag');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const pos = {};
   sites.forEach((s, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / sites.length; pos[s.id] = { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }; });
@@ -176,29 +176,42 @@ function routeSeq(r) {
 
 // The route map (Routes / Hops): one graph laid out like a transit map – see metro.js. Every site, network (Routes)
 // or router (Hops) and internet target once, sites at their coordinates (overlay location), lanes per start site,
-// bridges where links cross without meeting; hover highlights the routes through anything, a selected site keeps its
-// routes highlighted.
+// bridges where links cross without meeting, arrows in the direction the routes run; hover highlights the routes
+// through anything, a click keeps them highlighted (a site: also its details) until a click elsewhere or on it again.
+const PATHS_NOTE = 'probable routes from the probes\' traceroutes (outbound; a relayed NetBird tunnel goes via the relay) · sites at their location, each start site its own colour, arrows point the way the routes run · hover to follow, click a site or stop to keep its routes highlighted, click again or elsewhere to let go · pinch or ctrl + scroll to zoom, drag to move';
 const SRC_COLORS = ['#5B9BD5', '#5DCAA5', '#EF9F27', '#D4537E', '#9B8CF0', '#97C459', '#F0997B'];
-function drawPaths(svg, selSite) {
+function drawPaths(svg) {
   const order = S.sites.map(s => s.id);
   const srcSites = [...new Set(ROUTES.map(r => r.from))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
   const color = Object.fromEntries(srcSites.map((s, i) => [s, SRC_COLORS[i % SRC_COLORS.length]]));
   const o = { routes: ROUTES, seqs: ROUTES.map(r => routeSeq(r)), sites: (T.sites || []).map(s => ({ id: s.id, location: s.location })),
-    order, color, selSite, mode: MODE, siteLabel, fmtMs,
+    order, color, mode: MODE, siteLabel, fmtMs,
     note: t => { $('#mapNote').textContent = t; },
+    after: svg => { $('#mapNote').textContent = PATHS_NOTE; applyPin(svg); }, // also when a layout computed in the background is drawn
     current: () => MODE === o.mode && !$('#mapCard').hidden }; // still the view that asked when a layout finishes
-  if (window.NetmapMetro.draw(svg, o)) $('#mapNote').textContent = 'probable routes from the probes\' traceroutes (outbound; a relayed NetBird tunnel goes via the relay) · sites at their location, each start site its own colour · hover to follow, click a site to keep its routes highlighted';
+  window.NetmapMetro.draw(svg, o);
 }
-const pos0 = id => S.sites.some(s => s.id === id);
-// hover: highlight the routes through what the pointer is on
+// hover: highlight the routes through what the pointer is on; a click pins that (a stop by PIN, a site by #site=)
+// and hover rests until the pin is let go
+let PIN = '';
+const pinned = () => PIN || (route().k === 'site' ? 'S:' + route().v : '');
+function highlight(svg, t) {
+  const set = t ? new Set(t.dataset.r.split(' ')) : null;
+  svg.querySelectorAll('[data-r]').forEach(el => el.classList.toggle('hov', !!set && el.dataset.r.split(' ').some(r => set.has(r))));
+  svg.classList.toggle('phov', !!set);
+}
+function applyPin(svg = $('#sitemap')) {
+  svg.querySelectorAll('.pin').forEach(el => el.classList.remove('pin'));
+  const id = pinned(), t = id ? [...svg.querySelectorAll('.pn[data-n]')].find(el => el.dataset.n === id) || null : null;
+  if (id && !t && PIN === id) PIN = ''; // that stop is gone (new routes)
+  t?.classList.add('pin');
+  highlight(svg, t);
+}
 $('#sitemap').addEventListener('mouseover', e => {
-  const svg = $('#sitemap'); if (!svg.classList.contains('paths')) return;
-  const t = e.target.closest('[data-r]'); if (!t) return;
-  const set = new Set(t.dataset.r.split(' '));
-  svg.querySelectorAll('[data-r]').forEach(el => el.classList.toggle('hov', el.dataset.r.split(' ').some(r => set.has(r))));
-  svg.classList.add('phov');
+  const svg = $('#sitemap'); if (!svg.classList.contains('paths') || svg.querySelector('.pin')) return;
+  const t = e.target.closest('[data-r]'); if (t) highlight(svg, t);
 });
-$('#sitemap').addEventListener('mouseleave', () => { const svg = $('#sitemap'); svg.classList.remove('phov'); svg.querySelectorAll('.hov').forEach(el => el.classList.remove('hov')); });
+$('#sitemap').addEventListener('mouseleave', () => { const svg = $('#sitemap'); if (svg.classList.contains('paths') && !svg.querySelector('.pin')) highlight(svg, null); });
 $('#mapMode').addEventListener('click', e => {
   const b = e.target.closest('[data-mode]'); if (!b) return;
   MODE = b.dataset.mode;
@@ -206,6 +219,14 @@ $('#mapMode').addEventListener('click', e => {
   if (MODE !== 'sites' && !ROUTES) load(); else drawMap();
 });
 $('#sitemap').addEventListener('click', e => {
+  const svg = $('#sitemap');
+  if (svg.classList.contains('paths')) {
+    const t = e.target.closest('.pn[data-n]'), id = t?.dataset.n || '', site = route().k === 'site';
+    if (t?.dataset.href) { PIN = ''; location.hash = site && 'S:' + route().v === id ? '' : t.dataset.href; return; } // a site
+    PIN = id && PIN !== id ? id : ''; // a stop or internet target: pin, or let go; anywhere else: let go
+    if (site) location.hash = ''; else applyPin(svg);
+    return;
+  }
   const g = e.target.closest('[data-href]'); if (!g) return;
   // clicking the selected site again unselects it (back to the overview)
   location.hash = decodeURIComponent(location.hash) === g.dataset.href && g.dataset.href.startsWith('#site=') ? '' : g.dataset.href;
