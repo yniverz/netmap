@@ -129,7 +129,7 @@ function drawMap() {
       `<text class="t2" x="${p.x}" y="${p.y + 22}" text-anchor="middle">${esc(sub2.slice(0, 34))}</text></g>`;
   }
   svg.innerHTML = g;
-  $('#mapNote').textContent = detail ? 'probable routes from the probes\' traceroutes (outbound; a relayed NetBird tunnel goes via the relay instead) · click a site to see only its routes'
+  $('#mapNote').textContent = detail ? (selSite ? `routes from ${siteLabel(selSite)} (arrows point to the target) · click Overview for all sites` : 'overview: each site\'s way out (the part all its routes share), then the transit between sites · from traceroutes, outbound; a relayed NetBird tunnel goes via the relay · click a site for its full routes')
     : MODE !== 'sites' ? 'loading routes…' : 'click a site, a line or a matrix cell';
 }
 
@@ -142,75 +142,169 @@ function provider(h) { // registrable domain of a hop's reverse-DNS name ("core-
   const two = p[p.length - 1].length === 2 && ['co', 'com', 'net', 'org', 'ac', 'gv', 'or', 'ne'].includes(p[p.length - 2]);
   return p.slice(two ? -3 : -2).join('.');
 }
+// Each source site's routes form a tree: they share their first hops and branch toward their targets. Every node
+// sits on the straight line from its site toward the targets of the routes through it, at the share of the way
+// its routes have come – so chains run straight and branch where routes part. Trees of different sites are kept
+// apart (a router two sites share appears in both; hover tells).
+// routeSeq: a route as a list of nodes – networks (Routes) or routers (Hops) – without the target itself.
+function routeSeq(r) {
+  const seq = [];
+  let prov = '';
+  const hops = r.hops.filter(h => h.ip);
+  hops.forEach((h, i) => {
+    if (r.reached && i === hops.length - 1) return; // the target itself is the end node
+    let key, label;
+    if (MODE === 'hops') { key = h.ip; label = h.name ? h.name.split('.').slice(0, 2).join('.') : h.ip; }
+    else {
+      if (isPriv(h.ip)) return; // a site LAN or a provider's inside: belongs to the networks around it
+      const pv = provider(h);
+      if (pv) prov = pv; else if (!prov) prov = h.ip; // unnamed routers belong to the network before them
+      key = prov; label = prov;
+    }
+    if (seq.length && seq[seq.length - 1].key === key) { seq[seq.length - 1].hops.push(h); return; }
+    seq.push({ key, label, hops: [h] });
+  });
+  return seq;
+}
+
+// The overview (no site selected): the routes split into what they share. A site's way out = the nodes every one
+// of its routes begins with; between two sites = what is left of their route once both ways out are taken away
+// (the transit in between), one corridor per pair. Drawn: site → way out → internet, and corridors between the
+// ends of two sites' ways out.
+function routeOverview(pos, cx, cy) {
+  const bySite = {};
+  for (const r of ROUTES) if (pos[r.from]) (bySite[r.from] ||= []).push({ r, seq: routeSeq(r) });
+  const exit = {};
+  for (const [s, list] of Object.entries(bySite)) {
+    let pre = list[0].seq.map(e => e.key);
+    for (const { seq } of list) { let i = 0; while (i < pre.length && i < seq.length && seq[i].key === pre[i]) i++; pre = pre.slice(0, i); }
+    exit[s] = pre;
+  }
+  const info = new Map(); // node id -> {label, ips, names, rtt, routes}
+  const note = (id, label, hops, rid) => {
+    let n = info.get(id);
+    if (!n) { n = { label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set() }; info.set(id, n); }
+    hops.forEach(h => { n.ips.add(h.ip); if (h.name) n.names.add(h.name); if (h.rtt) n.rtt = Math.min(n.rtt, h.rtt); });
+    n.routes.add(rid);
+  };
+  const P = {}; // node id -> position
+  let g = '<defs><marker id="rarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>';
+  const line = (a, b, w, extra = '') => `<line class="redge" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${w}"${extra}/>`;
+  // ways out: on the line from the site toward the internet, up to 60 % of the way
+  const exitEnd = {};
+  for (const [s, keys] of Object.entries(exit)) {
+    const o = pos[s];
+    let prev = o;
+    keys.forEach((k, i) => {
+      const f = 0.6 * (i + 1) / (keys.length + 1), id = 'x:' + s + ':' + k;
+      P[id] = { x: o.x + (cx - o.x) * f, y: o.y + (cy - o.y) * f };
+      for (const { r, seq } of bySite[s]) { const e = seq[i]; if (e) note(id, e.label, e.hops, `${r.probe} → ${r.anchor || siteLabel(r.to)}`); }
+      g += line(prev, P[id], 2.5);
+      prev = P[id];
+    });
+    exitEnd[s] = prev;
+    g += line(prev, { x: cx + (prev.x - cx) * 44 / (Math.hypot(prev.x - cx, prev.y - cy) || 1), y: cy + (prev.y - cy) * 44 / (Math.hypot(prev.x - cx, prev.y - cy) || 1) }, 2.5, ' marker-end="url(#rarrow)"');
+  }
+  // corridors between sites
+  const sites = Object.keys(bySite).sort();
+  for (let i = 0; i < sites.length; i++) for (let j = i + 1; j < sites.length; j++) {
+    const a = sites[i], b = sites[j];
+    const middle = (from, to) => {
+      const x = bySite[from].find(e => e.r.to === to);
+      if (!x) return null;
+      let seq = x.seq.slice(exit[from].length);
+      const back = new Set(exit[to]);
+      while (seq.length && back.has(seq[seq.length - 1].key)) seq = seq.slice(0, -1);
+      return { seq, r: x.r };
+    };
+    const ab = middle(a, b), ba = middle(b, a);
+    const m = ab || (ba && { seq: ba.seq.slice().reverse(), r: ba.r });
+    if (!m) continue;
+    const same = ab && ba && ab.seq.map(e => e.key).join() === ba.seq.map(e => e.key).reverse().join();
+    const A = exitEnd[a], B = exitEnd[b];
+    // a curve bowing away from the centre (also when nothing lies between: two ways out that meet directly)
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    let nx = mx - cx, ny = my - cy, nd = Math.hypot(nx, ny);
+    if (nd < 40) { nx = -(B.y - A.y); ny = B.x - A.x; nd = Math.hypot(nx, ny) || 1; } // through the middle: bow sideways
+    const C = { x: mx + nx / nd * 140, y: my + ny / nd * 140 };
+    const at = t => ({ x: (1 - t) * (1 - t) * A.x + 2 * (1 - t) * t * C.x + t * t * B.x, y: (1 - t) * (1 - t) * A.y + 2 * (1 - t) * t * C.y + t * t * B.y });
+    g += `<path class="redge" d="M${A.x.toFixed(1)} ${A.y.toFixed(1)} Q${C.x.toFixed(1)} ${C.y.toFixed(1)} ${B.x.toFixed(1)} ${B.y.toFixed(1)}" stroke-width="1.6"><title>${esc(siteLabel(a))} ↔ ${esc(siteLabel(b))}${m.seq.length ? '' : ': their ways out meet directly'}</title></path>`;
+    m.seq.forEach((e, k) => {
+      const id = 'c:' + a + ':' + b + ':' + e.key;
+      P[id] = at((k + 1) / (m.seq.length + 1));
+      note(id, e.label, e.hops, `${siteLabel(a)} ↔ ${siteLabel(b)}${ab && ba ? (same ? ' (both directions)' : ' (the way back differs)') : ' (one direction measured)'}`);
+    });
+  }
+  for (const [id, p] of Object.entries(P)) {
+    const n = info.get(id); if (!n) continue;
+    const corridor = id.startsWith('c:');
+    const tip = [n.label + (corridor ? ' (between sites)' : ' (way out)'), [...n.ips].slice(0, 6).join(', '), [...n.names].slice(0, 3).join(', '),
+      n.rtt < Infinity ? 'fastest answer ' + fmtMs(n.rtt) : '', [...n.routes].slice(0, 6).join('; ') + (n.routes.size > 6 ? ' …' : '')].filter(Boolean).join('\n');
+    g += `<g class="rnode${corridor ? '' : ' shared'}"><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5"><title>${esc(tip)}</title></circle>` +
+      `<text class="rlbl${corridor ? '' : ' strong'}" x="${p.x.toFixed(1)}" y="${(p.y - 9).toFixed(1)}" text-anchor="middle">${esc(n.label.slice(0, 22))}</text></g>`;
+  }
+  g += `<g class="inet"><circle cx="${cx}" cy="${cy}" r="44"/><text x="${cx}" y="${cy + 4}" text-anchor="middle" class="t2">internet</text></g>`;
+  return g;
+}
+
 function routeLayer(pos, cx, cy, onlySite) {
+  if (!onlySite) return routeOverview(pos, cx, cy);
   const anchors = [...new Set(ROUTES.filter(r => r.anchor).map(r => r.anchor))].sort();
   const apos = {};
-  anchors.forEach((a, i) => { const ang = -Math.PI / 2 + i * 2 * Math.PI / Math.max(1, anchors.length); apos[a] = { x: cx + 34 * Math.cos(ang), y: cy + 34 * Math.sin(ang) }; });
+  anchors.forEach((a, i) => { const ang = -Math.PI / 2 + i * 2 * Math.PI / Math.max(1, anchors.length); apos[a] = { x: cx + 40 * Math.cos(ang), y: cy + 40 * Math.sin(ang) }; });
   const nodes = new Map(), edges = new Map();
-  const node = (key, label) => { let n = nodes.get(key); if (!n) { n = { key, label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set(), sx: 0, sy: 0, k: 0, sites: new Set() }; nodes.set(key, n); } return n; };
+  const labelAll = !!onlySite; // all sites at once: only branch points named (hover tells the rest)
   for (const r of ROUTES) {
     if (onlySite && r.from !== onlySite) continue;
     const src = pos[r.from], dst = r.anchor ? apos[r.anchor] : pos[r.to];
     if (!src || !dst) continue;
     const rid = `${r.probe} → ${r.anchor || siteLabel(r.to)}`;
-    const seq = [];
-    let prov = '';
-    const hops = r.hops.filter(h => h.ip);
-    hops.forEach((h, i) => {
-      if (r.reached && i === hops.length - 1) return; // the target itself is the end node
-      let key, label;
-      if (MODE === 'hops') { key = 'ip:' + h.ip; label = h.name ? h.name.split('.')[0] : h.ip; }
-      else {
-        if (isPriv(h.ip)) return; // a site LAN or a provider's inside: belongs to the networks around it
-        const pv = provider(h);
-        if (pv) prov = pv; else if (!prov) prov = h.ip; // unnamed routers belong to the network before them
-        key = 'p:' + prov; label = prov;
-      }
-      const n = node(key, label);
-      n.ips.add(h.ip); if (h.name) n.names.add(h.name); if (h.rtt) n.rtt = Math.min(n.rtt, h.rtt); n.routes.add(rid); n.sites.add(r.from);
-      if (seq[seq.length - 1] !== n) seq.push(n);
+    const seq = routeSeq(r);
+    // insert into the site's tree: a node is identified by its site and the keys leading to it
+    let parent = 'site:' + r.from, path = r.from;
+    seq.forEach((e, i) => {
+      path += '\u0000' + e.key;
+      let n = nodes.get(path);
+      if (!n) { n = { id: path, label: e.label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set(), src, fsum: 0, dx: 0, dy: 0, k: 0, kids: new Set() }; nodes.set(path, n); }
+      e.hops.forEach(h => { n.ips.add(h.ip); if (h.name) n.names.add(h.name); if (h.rtt) n.rtt = Math.min(n.rtt, h.rtt); });
+      n.routes.add(rid); n.fsum += (i + 1) / (seq.length + 1); n.dx += dst.x; n.dy += dst.y; n.k++;
+      const pn = nodes.get(parent); if (pn) pn.kids.add(path);
+      const ek = parent + '\u0001' + path, ed = edges.get(ek) || { a: parent, b: path, n: 0, end: false };
+      ed.n++; edges.set(ek, ed);
+      parent = path;
     });
-    const ends = ['site:' + r.from].concat(seq.map(n => n.key), [r.anchor ? 'anchor:' + r.anchor : 'site:' + r.to]);
-    seq.forEach((n, i) => { const f = (i + 1) / (seq.length + 1); n.sx += src.x + (dst.x - src.x) * f; n.sy += src.y + (dst.y - src.y) * f; n.k++; });
-    for (let i = 0; i + 1 < ends.length; i++) {
-      const k = ends[i] + '|' + ends[i + 1];
-      const e = edges.get(k) || { a: ends[i], b: ends[i + 1], n: 0, mine: false };
-      e.n++; e.mine = e.mine || r.from === onlySite; edges.set(k, e);
-    }
+    const end = r.anchor ? 'anchor:' + r.anchor : 'site:' + r.to;
+    const ek = parent + '\u0001' + end, ed = edges.get(ek) || { a: parent, b: end, n: 0, end: true };
+    ed.n++; edges.set(ek, ed);
   }
-  // place: the mean of where its routes would put it, then push overlapping nodes (and nodes on site boxes) apart
-  const free = [...nodes.values()];
-  free.forEach(n => { n.x = n.sx / n.k; n.y = n.sy / n.k; });
-  const fixed = Object.values(pos).concat(Object.values(apos));
-  for (let it = 0; it < 80; it++) {
-    for (let i = 0; i < free.length; i++) {
-      const a = free[i];
-      for (let j = i + 1; j < free.length; j++) {
-        const b = free[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01;
-        if (d < 46) { const f = (46 - d) / 2 / d; a.x -= dx * f; a.y -= dy * f; b.x += dx * f; b.y += dy * f; }
-      }
-      for (const p of fixed) {
-        const dx = a.x - p.x, dy = a.y - p.y;
-        if (Math.abs(dx) < 100 && Math.abs(dy) < 44) { const d = Math.hypot(dx, dy) || 0.01; a.x += dx / d * 4; a.y += dy / d * 4; }
-      }
-      a.x = Math.max(20, Math.min(840, a.x)); a.y = Math.max(16, Math.min(624, a.y));
-    }
+  for (const n of nodes.values()) {
+    const f = n.fsum / n.k, tx = n.dx / n.k, ty = n.dy / n.k, vx = tx - n.src.x, vy = ty - n.src.y, d = Math.hypot(vx, vy) || 1;
+    // right of the direction of travel (two lanes: A → B and B → A don't lie on each other); labels further right
+    n.px = -vy / d; n.py = vx / d;
+    n.x = n.src.x + vx * f + n.px * 7; n.y = n.src.y + vy * f + n.py * 7;
   }
-  const at = key => key.startsWith('site:') ? pos[key.slice(5)] : key.startsWith('anchor:') ? apos[key.slice(7)] : nodes.get(key);
-  let g = '';
+  const at = id => id.startsWith('site:') ? pos[id.slice(5)] : id.startsWith('anchor:') ? apos[id.slice(7)] : nodes.get(id);
+  let g = '<defs><marker id="rarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>';
   for (const e of edges.values()) {
-    const a = at(e.a), b = at(e.b); if (!a || !b) continue;
-    g += `<line class="redge${e.mine ? ' mine' : ''}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke-width="${(1 + Math.log2(e.n)).toFixed(1)}"/>`;
+    let a = at(e.a), b = at(e.b); if (!a || !b) continue;
+    if (e.end) { // stop short of the target so the arrow shows
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, cut = e.b.startsWith('site:') ? 0 : 9;
+      b = { x: b.x - dx / d * cut, y: b.y - dy / d * cut };
+    }
+    g += `<line class="redge${onlySite ? ' mine' : ''}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${(1 + Math.log2(e.n)).toFixed(1)}"${e.end ? ' marker-end="url(#rarrow)"' : ''}/>`;
   }
   for (const a of anchors) {
     const p = apos[a];
     g += `<g class="rnode anchor"><circle cx="${p.x}" cy="${p.y}" r="6"><title>${esc(a)} (internet anchor)</title></circle><text class="rlbl strong" x="${p.x}" y="${p.y + 17}" text-anchor="middle">${esc(a)}</text></g>`;
   }
-  for (const n of free) {
-    const shared = n.sites.size > 1, tip = [n.label, [...n.ips].slice(0, 6).join(', ') + (n.ips.size > 6 ? ' …' : ''), [...n.names].slice(0, 3).join(', '),
+  for (const n of nodes.values()) {
+    const branch = n.kids.size > 1, tip = [n.label, [...n.ips].slice(0, 6).join(', ') + (n.ips.size > 6 ? ' …' : ''), [...n.names].slice(0, 3).join(', '),
       n.rtt < Infinity ? 'fastest answer ' + fmtMs(n.rtt) : '', 'on ' + n.routes.size + ' route' + (n.routes.size > 1 ? 's' : '') + ': ' + [...n.routes].slice(0, 8).join('; ') + (n.routes.size > 8 ? ' …' : '')].filter(Boolean).join('\n');
-    g += `<g class="rnode${shared ? ' shared' : ''}"><circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${MODE === 'hops' ? 4 : 6}"><title>${esc(tip)}</title></circle>`;
-    if (MODE === 'routes' || shared || n.routes.size > 2) g += `<text class="rlbl${shared ? ' strong' : ''}" x="${n.x.toFixed(1)}" y="${(n.y - 9).toFixed(1)}" text-anchor="middle">${esc(n.label.slice(0, 26))}</text>`;
+    g += `<g class="rnode${branch ? ' shared' : ''}"><circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${MODE === 'hops' ? 4 : 5}"><title>${esc(tip)}</title></circle>`;
+    if (labelAll || branch) {
+      const lx = n.x + n.px * 9, ly = n.y + n.py * 9 + 3.5, anchor = Math.abs(n.px) < 0.35 ? 'middle' : n.px > 0 ? 'start' : 'end';
+      g += `<text class="rlbl${branch ? ' strong' : ''}" x="${lx.toFixed(1)}" y="${(ly + (anchor === 'middle' ? n.py * 4 : 0)).toFixed(1)}" text-anchor="${anchor}">${esc(n.label.slice(0, 24))}</text>`;
+    }
     g += `</g>`;
   }
   return g;
