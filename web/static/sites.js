@@ -100,14 +100,22 @@ function drawMap() {
   const selSite = route().k === 'site' ? route().v : '';
   const probed = sites.filter(s => s.probes?.length);
   {
-  // links between sites with probes on both ends (curved away from the centre)
+  // links between sites with probes on both ends, curved away from the centre so they clear the internet circle (r 44);
+  // two sites opposite each other have their middle at the centre: their link bends sideways instead of running
+  // straight under the two uplinks
   for (let i = 0; i < probed.length; i++) for (let j = i + 1; j < probed.length; j++) {
     const a = pos[probed[i].id], b = pos[probed[j].id], p = pairState(probed[i].id, probed[j].id);
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, dx = mx - cx, dy = my - cy, d = Math.hypot(dx, dy) || 1, bow = 55;
-    const qx = mx + dx / d * bow, qy = my + dy / d * bow, path = `M${a.x} ${a.y} Q${qx} ${qy} ${b.x} ${b.y}`;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, d = Math.hypot(mx - cx, my - cy);
+    let ux, uy;
+    if (d >= 20) { ux = (mx - cx) / d; uy = (my - cy) / d; }
+    else { const l = Math.hypot(b.x - a.x, b.y - a.y) || 1; ux = -(b.y - a.y) / l; uy = (b.x - a.x) / l; if (ux + uy < 0) { ux = -ux; uy = -uy; } }
+    const bow = Math.max(55, 2 * (76 - d)); // the curve's middle lies bow/2 beyond the chord's middle
+    const qx = mx + ux * bow, qy = my + uy * bow, path = `M${a.x} ${a.y} Q${qx} ${qy} ${b.x} ${b.y}`;
     const href = '#cell=' + probed[i].id + '~' + probed[j].id;
     g += `<g data-href="${esc(href)}"><path class="link thin c-${p.st || 'unknown'}" d="${path}"/><path class="linkhit" d="${path}"><title>${esc(probed[i].label)} ↔ ${esc(probed[j].label)}</title></path>`;
-    if (p.med != null) g += `<text class="lbl" x="${(mx + qx) / 2}" y="${(my + qy) / 2}" text-anchor="middle">${esc(fmtMs(p.med))}</text>`;
+    // the label on the curve: its middle, or for a link across the centre a third of the way (the middle sits on an uplink)
+    const t = d < 20 ? 0.3 : 0.5, bz = (u, v, w) => (1 - t) ** 2 * u + 2 * t * (1 - t) * v + t * t * w;
+    if (p.med != null) g += `<text class="lbl" x="${bz(a.x, qx, b.x)}" y="${bz(a.y, qy, b.y) - 4}" text-anchor="middle">${esc(fmtMs(p.med))}</text>`;
     g += `</g>`;
   }
   // uplinks: site ↔ internet
