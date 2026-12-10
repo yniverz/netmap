@@ -315,7 +315,11 @@ $('#mapMode').addEventListener('click', e => {
   try { localStorage.setItem('netmap.mapmode', MODE); } catch (err) { }
   if (MODE !== 'sites' && !ROUTES) load(); else drawMap();
 });
-$('#sitemap').addEventListener('click', e => { const g = e.target.closest('[data-href]'); if (g) location.hash = g.dataset.href; });
+$('#sitemap').addEventListener('click', e => {
+  const g = e.target.closest('[data-href]'); if (!g) return;
+  // clicking the selected site again unselects it (back to the overview)
+  location.hash = decodeURIComponent(location.hash) === g.dataset.href && g.dataset.href.startsWith('#site=') ? '' : g.dataset.href;
+});
 
 // ---------- matrix ----------
 function drawMatrix() {
