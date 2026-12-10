@@ -266,39 +266,91 @@ function drawPaths(svg, selSite) {
     if (n.kind === 'dst') n.col = last;
     if (n.kind === 'in') n.col = last - n.dist;
   }
+  // Layout (Sugiyama): every link that skips columns gets a placeholder point in each column it passes, so the
+  // ordering sees all lines and no line runs through an unrelated node. Ordering = barycenter sweeps in both
+  // directions, keeping the order with the fewest crossings, then swapping neighbours while that removes crossings.
   const cols = Array.from({ length: last + 1 }, () => []);
-  for (const n of nodes.values()) cols[n.col].push(n);
-  // first order: sources and site targets in site order, anchors after them, hops as met; then barycenter sweeps
-  const rank = n => n.kind === 'src' || n.key.startsWith('t:') ? order.indexOf(n.key.slice(2)) : n.kind === 'dst' ? 100 + n.label.localeCompare('') : 0;
+  for (const n of nodes.values()) { n.up = []; n.down = []; cols[n.col].push(n); }
+  const segs = []; // [from, to] between neighbouring columns
+  for (const e of edges.values()) {
+    e.pts = [e.a];
+    if (e.b.col > e.a.col) {
+      let prev = e.a;
+      for (let c = e.a.col + 1; c < e.b.col; c++) {
+        const d = { kind: 'dummy', col: c, up: [prev], down: [], routes: e.routes };
+        prev.down.push(d); cols[c].push(d); segs.push([prev, d]); e.pts.push(d); prev = d;
+      }
+      prev.down.push(e.b); e.b.up.push(prev); segs.push([prev, e.b]);
+    }
+    e.pts.push(e.b);
+  }
+  const rank = n => n.kind === 'src' || n.key?.startsWith('t:') ? order.indexOf(n.key.slice(2)) : n.kind === 'dst' ? 100 : 0;
   cols[0].sort((a, b) => rank(a) - rank(b));
   cols[last].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label));
   const idx = () => cols.forEach(c => c.forEach((n, i) => { n.i = i; }));
   idx();
-  const bary = (n, nb) => { const xs = [...nb].map(m => m.i / Math.max(1, cols[m.col].length - 1)); return xs.length ? xs.reduce((a, b) => a + b) / xs.length : n.i / Math.max(1, cols[n.col].length - 1); };
-  for (let sweep = 0; sweep < 6; sweep++) {
-    const down = sweep % 2 === 0;
-    const range = down ? cols.map((_, c) => c).slice(1, last) : cols.map((_, c) => c).slice(1, last).reverse();
-    for (const c of range) { cols[c].forEach(n => { n.b = bary(n, down ? n.preds : n.succs); }); cols[c].sort((a, b) => a.b - b.b); idx(); }
+  const crossBetween = c => { // crossings of the lines between column c and c+1
+    const ss = segs.filter(([u]) => u.col === c);
+    let k = 0;
+    for (let i = 0; i < ss.length; i++) for (let j = i + 1; j < ss.length; j++) if ((ss[i][0].i - ss[j][0].i) * (ss[i][1].i - ss[j][1].i) < 0) k++;
+    return k;
+  };
+  const crossings = () => { let k = 0; for (let c = 0; c < last; c++) k += crossBetween(c); return k; };
+  const bary = (n, nb) => nb.length ? nb.reduce((t, m) => t + m.i, 0) / nb.length : n.i;
+  let best = crossings(), bestOrder = cols.map(c => c.slice());
+  for (let sweep = 0; sweep < 16 && best > 0; sweep++) {
+    // every column takes part – the order of the site boxes means nothing, crossings right at a box confuse most
+    const down = sweep % 2 === 0, inner = down ? cols.map((_, c) => c).slice(1) : cols.map((_, c) => c).slice(0, last);
+    for (const c of down ? inner : inner.reverse()) {
+      cols[c].forEach(n => { n.b = bary(n, down ? n.up : n.down); });
+      cols[c].sort((a, b) => a.b - b.b || a.i - b.i); idx();
+    }
+    const k = crossings();
+    if (k < best) { best = k; bestOrder = cols.map(c => c.slice()); }
   }
-  // geometry
-  // columns as wide as the card allows (between 78 and 170 px); narrower than that the diagram scrolls sideways
+  bestOrder.forEach((c, i) => { cols[i] = c; }); idx();
+  for (let pass = 0, better = true; pass < 12 && better; pass++) { // neighbour swaps
+    better = false;
+    for (let c = 0; c <= last; c++) {
+      const around = () => (c > 0 ? crossBetween(c - 1) : 0) + (c < last ? crossBetween(c) : 0);
+      for (let i = 0; i + 1 < cols[c].length; i++) {
+        const before = around();
+        [cols[c][i], cols[c][i + 1]] = [cols[c][i + 1], cols[c][i]]; idx();
+        if (around() < before) better = true;
+        else { [cols[c][i], cols[c][i + 1]] = [cols[c][i + 1], cols[c][i]]; idx(); }
+      }
+    }
+  }
+  // geometry: columns as wide as the card allows (narrower than the minimum, the diagram scrolls sideways);
+  // placeholder points take less height than nodes
   const avail = Math.max(600, ($('#mapScroll').clientWidth || 860) - 4);
-  const rowH = MODE === 'hops' ? 36 : 44, boxW = 118, padY = 24;
+  const rowH = MODE === 'hops' ? 46 : 58, dumH = 16, boxW = 118, padY = 28;
   const colW = Math.max(MODE === 'hops' ? 100 : 78, Math.min(170, (avail - 2 * boxW - 70) / Math.max(1, last - 1)));
-  const rows = Math.max(...cols.map(c => c.length));
-  const W = boxW + 30 + (last - 1) * colW + 30 + boxW + 10, H = padY * 2 + rows * rowH;
+  const height = c => c.reduce((t, n) => t + (n.kind === 'dummy' ? dumH : rowH), 0);
+  const tallest = Math.max(...cols.map(height));
+  const W = boxW + 30 + (last - 1) * colW + 30 + boxW + 10, H = padY * 2 + tallest;
   const x = c => c === 0 ? boxW : c === last ? W - boxW - 10 : boxW + 30 + (c - 1) * colW + colW / 2;
-  for (const c of cols) { const top = padY + (rows - c.length) * rowH / 2; c.forEach((n, i) => { n.x = x(n.col); n.y = top + i * rowH + rowH / 2; }); }
+  for (const c of cols) {
+    let y = padY + (tallest - height(c)) / 2;
+    for (const n of c) { const h = n.kind === 'dummy' ? dumH : rowH; n.x = x(n.col); n.y = y + h / 2; y += h; }
+  }
   svg.classList.add('paths');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.style.width = W > 860 ? W + 'px' : '';
   let g = '';
-  // links: one curve per link; coloured by its source when only one site's routes use it
+  // links: smooth curves through their placeholder points; coloured by their source when only one site uses them
   for (const e of edges.values()) {
-    const x1 = e.a.x + (e.a.kind === 'src' ? 0 : 5), x2 = e.b.x - (e.b.kind === 'dst' ? 0 : 5), dx = (x2 - x1) / 2;
+    const pts = e.pts.map(p => ({ x: p.x, y: p.y }));
+    pts[0].x += e.a.kind === 'src' ? 0 : 5;
+    pts[pts.length - 1].x -= e.b.kind === 'dst' ? 0 : 5;
+    let d = `M${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i - 1], q = pts[i], dx = (q.x - p.x) / 2;
+      d += ` C${(p.x + dx).toFixed(1)} ${p.y.toFixed(1)} ${(q.x - dx).toFixed(1)} ${q.y.toFixed(1)} ${q.x.toFixed(1)} ${q.y.toFixed(1)}`;
+    }
     const col = e.srcs.size === 1 ? color[[...e.srcs][0]] : 'var(--muted)';
     const sel = selSite && e.srcs.has(selSite) ? ' hi' : '';
-    g += `<path class="pe${sel}" data-r="${[...e.routes].join(' ')}" d="M${x1.toFixed(1)} ${e.a.y.toFixed(1)} C${(x1 + dx).toFixed(1)} ${e.a.y.toFixed(1)} ${(x2 - dx).toFixed(1)} ${e.b.y.toFixed(1)} ${x2.toFixed(1)} ${e.b.y.toFixed(1)}" stroke="${col}" stroke-width="${(1.4 + 1.2 * Math.log2(e.routes.size)).toFixed(1)}"/>`;
+    g += `<path class="pe${sel}" data-r="${[...e.routes].join(' ')}" d="${d}" stroke="${col}" stroke-width="${(1.4 + 1.2 * Math.log2(e.routes.size)).toFixed(1)}"/>`;
   }
   const lab = (t, max) => t.length > max ? t.slice(0, max - 1) + '…' : t;
   for (const n of nodes.values()) {
