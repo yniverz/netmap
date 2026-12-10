@@ -106,6 +106,8 @@ func (c *Client) Fetch(ctx context.Context) (*Snapshot, error) {
 			s.Missing = append(s.Missing, err.Error())
 		}
 	}
+	// only some servers have it (not upstream NetBird): its absence is no finding
+	_ = c.get(ctx, "/proxy-instances", &s.ProxyInstances)
 	return s, nil
 }
 

@@ -257,6 +257,61 @@ func Derive(o *overlay.Overlay, s *netbird.Snapshot, pve []proxmox.Cluster, k fa
 		notes = append(notes, fmt.Sprintf("%s router: %s (the probes' default gateway)", name, gw))
 	}
 
+	// ---- which box runs an instance of a proxy cluster: the instance's host address (NetBird fork endpoint)
+	if s != nil && len(s.ProxyInstances) > 0 {
+		marked := map[string]bool{}
+		for _, h := range l.Hosts {
+			if h.Proxy != "" {
+				marked[strings.ToLower(h.ID)] = true
+			}
+		}
+		for _, e := range l.Extend {
+			if e.Cluster != "" {
+				marked[strings.ToLower(e.Name)] = true
+			}
+		}
+		owner := map[string]string{} // address -> box name
+		for _, h := range l.Hosts {
+			owner[h.Address] = h.ID
+		}
+		for _, e := range l.Extend {
+			if e.Address != "" {
+				owner[e.Address] = e.Name
+			}
+		}
+		for _, cl := range out {
+			for _, g := range cl.Guests {
+				for _, ip := range g.IPs {
+					owner[ip] = g.Name
+				}
+			}
+		}
+		l.Extend = append([]overlay.LeanExtend(nil), l.Extend...)
+		for _, in := range s.ProxyInstances {
+			for _, a := range in.Addresses {
+				p, err := netip.ParsePrefix(a.IP)
+				if err != nil || !p.Addr().Is4() || !p.Addr().IsPrivate() || netip.MustParsePrefix("172.16.0.0/12").Contains(p.Addr()) {
+					continue // container bridges say nothing about the box
+				}
+				box := owner[p.Addr().String()]
+				if box == "" || marked[strings.ToLower(box)] {
+					continue
+				}
+				marked[strings.ToLower(box)] = true
+				found := false
+				for i := range l.Extend {
+					if strings.EqualFold(l.Extend[i].Name, box) {
+						l.Extend[i].Cluster, found = in.Cluster, true
+					}
+				}
+				if !found {
+					l.Extend = append(l.Extend, overlay.LeanExtend{Name: box, Cluster: in.Cluster})
+				}
+				notes = append(notes, fmt.Sprintf("%s runs an instance of proxy cluster %s (%s)", box, in.Cluster, p.Addr()))
+			}
+		}
+	}
+
 	// ---- guests that are not started with their node and not HA-managed may be off
 	roleSet := map[string]bool{}
 	for kk := range l.Roles {

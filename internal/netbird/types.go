@@ -17,7 +17,19 @@ type Snapshot struct {
 	Networks  []Network `json:"networks"`
 	Zones     []Zone    `json:"zones"`
 	Services  []Service `json:"services"`
-	Missing   []string  `json:"missing,omitempty"`
+	// ProxyInstances: reverse-proxy instances with their hosts' addresses (GET /api/proxy-instances – only
+	// servers that have it, e.g. the netmap author's NetBird fork; absent = nil)
+	ProxyInstances []ProxyInstance `json:"proxy_instances,omitempty"`
+	Missing        []string        `json:"missing,omitempty"`
+}
+
+// ProxyInstance is one reverse-proxy instance and the network addresses of the host it runs on.
+type ProxyInstance struct {
+	Cluster   string `json:"cluster"`
+	Addresses []struct {
+		IP string `json:"ip"` // prefix, e.g. 10.0.0.5/24
+	} `json:"addresses"`
+	Connected bool `json:"connected"`
 }
 
 type GroupRef struct {

@@ -44,6 +44,8 @@ wherever the overlay is silent:
 
 * **site routers** (default gateway inside the site's range) and **VM addresses** (a guest's MAC from its Proxmox
   config in a probe's neighbour table);
+* **which box runs a proxy cluster's instance**, when the NetBird server offers `GET /api/proxy-instances` (the
+  netmap author's NetBird fork does): the instance's host address → the box with that address;
 * **checks of the NetBird endpoints** (management `/api/instance`, signal, relays) from every probe, placed at the peer
   their name resolves to;
 * **mail checks**: a service zone's MX that resolves to a site's public address gets SMTP (and SMTPS / submission /
