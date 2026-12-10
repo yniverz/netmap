@@ -3,10 +3,15 @@
 
 # netmap
 
-**A live map of a [NetBird](https://netbird.io) network.** netmap reads your NetBird management API and draws
-every peer on a map of your sites and hosts. Pick groups, policies, routes or services and it shows which paths
-are allowed and where traffic goes, hop by hop. A small YAML overlay adds what NetBird can't know: where things
-physically are, and traffic that doesn't go through NetBird (port forwards, tunnels, relays).
+**Path monitoring and a live map for a [NetBird](https://netbird.io) network.** Probes in every site measure the
+paths between your sites, the internet, your hosts and your reverse-proxy services; netmap works out which part of the
+network explains what fails – one problem per cause ("Karlsruhe uplink down"), not one alert per check – and draws the
+sites, their routes and the NetBird configuration. Almost everything comes from NetBird, Proxmox and the probes
+themselves; a short YAML overlay adds only what nothing can tell (see [Monitoring](#monitoring-paths-between-places)).
+
+The configuration map (`/config`) reads your NetBird management API and draws every peer on a map of your sites and
+hosts. Pick groups, policies, routes or services and it shows which paths are allowed and where traffic goes, hop by
+hop:
 
 * 🗺️ **Every peer, always on the map** – placed in sites and hosts from the overlay, online/offline at a glance;
   peers the overlay doesn't mention are placed by rule (routing peers next to their network, others by the subnet
@@ -24,7 +29,7 @@ physically are, and traffic that doesn't go through NetBird (port forwards, tunn
 * ⚠️ **Findings** – unplaced peers and resources, routes without an access-control group (allow-all on the routing
   peer), services that aren't active, overlay typos
 * 🔒 **Read-only and secret-free** – only GET requests; service passwords, PINs, header values and custom target
-  headers are never decoded, token-like path parts are redacted
+  headers are never decoded (only a detour target's `X-Detour-Target` URL), token-like path parts are redacted
 * 🐳 Single static binary, distroless image, runs as non-root; no database (the last snapshot is kept on a volume)
 
 ## Quick start
@@ -151,17 +156,27 @@ fails – one problem per cause instead of one alert per check. The design is in
   unprivileged ICMP (`net.ipv4.ping_group_range`) and, for mesh and routed checks, a kernel-mode NetBird client.
   NetBird policies: probes ↔ probes TCP 8471 + ICMP, probes → peers ICMP, and per site ICMP to the other sites' LAN
   resources (not their own LAN – a route for it would capture the probe's own network).
-- **What is measured**, derived from the map: internet anchors (`anchors:` in the overlay), every other site's
-  public address (`public_check: tcp 443` for sites that don't answer ping), the other probes over the mesh,
+  The NetBird daemon tells only root its management, signal and relay endpoints: a small root job writing
+  `netbird status --json` to `/run/netmap-probe/netbird.json` every few minutes lets the probe report them
+  (`NETMAP_NETBIRD_STATUS` for another path; netmap's own container needs `/run/netmap-probe` mounted).
+- **What probes report** with every task request: their default gateway, their neighbour table (after a light sweep
+  of their own subnet), their public address and the NetBird endpoints. From that netmap learns the site routers,
+  addresses of VMs without a guest agent (their MAC from Proxmox), the public way in, the NetBird endpoint checks and
+  the provider's first router of each site. `GET /api/v1/learned` shows everything learned; the overlay always wins.
+- **What is measured**, derived from the map: internet anchors (default 1.1.1.1, 9.9.9.9, 8.8.8.8), every other
+  site's public address (ping, or TCP 443/80 when it never answers ping – learned), the other probes over the mesh,
   other sites' gateways and LAN hosts through the gateways, every host and service backend in the probe's own site,
-  every reverse-proxy service end to end through the public entry, L4 proxy ports, and the overlay's `extra_checks`
-  (`… at <box> from all|<site>`).
+  every reverse-proxy service end to end through the public entry, L4 proxy ports, the NetBird management, signal and
+  relay endpoints, mail servers that a service domain's MX points at, the provider's first router, and the overlay's
+  `extra_checks` (`… at <box> from all|<site>`). Checks that can never work from one probe (a backend behind a
+  firewall that only lets the proxy in, SMTP from a VPS) are dropped there by themselves.
 - **Diagnosis**: each check is a path through components (probe, LAN, uplink, internet path, NetBird tunnel,
   gateways, host, proxy, backend, service). netmap finds the fewest components that explain every failing path
   without touching a path that works – for outages, packet loss and latency separately – so a site losing its
   uplink is one problem ("Karlsruhe uplink down"), not twenty.
-- **Roles**: laptops and phones (client OS) are never checked; hosts named in `roles:` as `intermittent` (a gaming
-  PC) are shown but never notified; stopped Proxmox guests are off, not down.
+- **Roles**: laptops and phones (client OS) are never checked; Proxmox guests neither started at boot nor HA-managed
+  and hosts named in `roles:` as `intermittent` (a gaming PC) are shown but never notified; stopped guests are off,
+  not down.
 - **Notifications**: Telegram (`NETMAP_TELEGRAM_*`), one message when a problem opens, an update when its cause
   changes, one when it is resolved. Probes keep the notifier settings and report a missing netmap themselves once
   probes of two sites agree it is gone. Mute a component for a while from its problem page.
@@ -186,9 +201,8 @@ the NetBird configuration map is under `/config`.
 
 ## Roadmap
 
-netmap was meant to grow into the monitoring view of the same map – latency and loss history per peer, network and
-site (SmokePing-style graphs), traceroute route history, and up/down checks for services and links with alerts,
-checked from netmap itself or from small probes placed in other networks. See [docs/roadmap.md](docs/roadmap.md).
+The monitoring the map was meant to grow into is netmap 1.0 (above, design in [docs/paths.md](docs/paths.md)).
+Older ideas: [docs/roadmap.md](docs/roadmap.md).
 
 ## Development
 
