@@ -539,12 +539,21 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 		p.Components, p.Explains, p.LastSeen = s.Components, s.Explains, now
 		p.From = sitesOf(s.Explains, b.tasks, l)
 		p.Detail = b.detail(s)
-		p.Title = l.Title(s.Kind, s.Components, p.Detail)
+
 		p.Evidence = b.evidence(s, l)
 		p.Labels = map[string]string{}
 		for _, c := range s.Components {
 			p.Labels[c] = l.Label(c)
+			if id, ok := strings.CutPrefix(c, "check:"); ok {
+				for _, k := range s.Explains {
+					if tk := b.tasks[k]; tk != nil && tk.ID == id {
+						p.Labels[c] = tk.Name
+						break
+					}
+				}
+			}
 		}
+		p.Title = titleOf(s.Kind, s.Components, p.Labels, p.Detail)
 		p.openAfter = openAfter(s.Kind, s.Components, b.tasks, s.Explains)
 		p.Silent = silentFor(s.Components, b.topo, b.tasks, s.Explains)
 		r := b.ruleFor(s.Components, s.Explains)

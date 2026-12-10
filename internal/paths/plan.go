@@ -82,15 +82,24 @@ func Plan(t *Topology, probes []Probe, brainSite string) []*Task {
 		}
 		pl.forProbe(p, brainSite)
 	}
-	// slots: probes of one site take turns (half an interval apart for two)
-	for _, ps := range bySite {
-		for i, p := range ps {
-			for _, tk := range pl.out {
-				if tk.Probe == p.Name && !tk.Trace && tk.Kind != KReport {
-					tk.Slot = 1 + (i*tk.Interval/len(ps)+slotSpread(tk.ID, tk.Interval/len(ps)))%tk.Interval
-				}
-			}
+	// slots: every probe gets its own share of each interval (sorted by name), so no two probes – of one site or
+	// of different sites – send their burst to the same target at the same time (small routers answer only about
+	// one ping per second to their own address); within its share a check is placed by its id
+	names := make([]string, 0, len(probes))
+	for _, p := range probes {
+		names = append(names, p.Name)
+	}
+	sort.Strings(names)
+	order := map[string]int{}
+	for i, n := range names {
+		order[n] = i
+	}
+	for _, tk := range pl.out {
+		if tk.Trace || tk.Kind == KReport {
+			continue
 		}
+		share := tk.Interval / max(1, len(names))
+		tk.Slot = 1 + (order[tk.Probe]*share+slotSpread(tk.Target+tk.ID, max(1, share-6)))%tk.Interval
 	}
 	sort.Slice(pl.out, func(i, j int) bool { return pl.out[i].Key() < pl.out[j].Key() })
 	return pl.out

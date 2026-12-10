@@ -122,10 +122,14 @@ func (h *history) judge(kind string, interval int, now time.Time) Verdict {
 			lost += h.Ring[i].Sent - h.Ring[i].Recv
 		}
 	}
+	recent := false // loss still going on: one of the last 5 results lost something
+	for i := max(0, n-5); i < n; i++ {
+		recent = recent || h.Ring[i].Recv > 0 && h.Ring[i].Recv < h.Ring[i].Sent
+	}
 	if sent >= 20 {
 		v.LossPct = float64(lost) / float64(sent) * 100
 		switch frac := float64(lost) / float64(sent); {
-		case lost >= 2 && frac-h.BaseLoss >= 0.02:
+		case lost >= 2 && frac-h.BaseLoss >= 0.02 && recent:
 			v.Loss = 1
 		case frac < h.BaseLoss+0.005:
 			v.Loss = -1

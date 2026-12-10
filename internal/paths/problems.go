@@ -97,15 +97,31 @@ func (l Labeler) Label(c string) string {
 	return c
 }
 
+// titleOf builds a title from labels already worked out (components without one use their id).
+func titleOf(kind string, comps []string, labels map[string]string, detail string) string {
+	names := make([]string, 0, len(comps))
+	for _, c := range comps {
+		if n, ok := labels[c]; ok {
+			names = append(names, n)
+		} else {
+			names = append(names, c)
+		}
+	}
+	return titleNames(kind, names, detail)
+}
+
 // Title of a suspect: "Karlsruhe uplink down", "Packet loss: A ↔ B", alternatives joined with "or".
 func (l Labeler) Title(kind string, comps []string, detail string) string {
 	names := make([]string, 0, len(comps))
-	for i, c := range comps {
-		if i == 3 {
-			names = append(names, fmt.Sprintf("%d more", len(comps)-3))
-			break
-		}
+	for _, c := range comps {
 		names = append(names, l.Label(c))
+	}
+	return titleNames(kind, names, detail)
+}
+
+func titleNames(kind string, names []string, detail string) string {
+	if len(names) > 3 {
+		names = append(names[:3:3], fmt.Sprintf("%d more", len(names)-3))
 	}
 	what := strings.Join(names, " or ")
 	switch kind {

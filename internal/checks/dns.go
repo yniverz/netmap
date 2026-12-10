@@ -48,7 +48,12 @@ func SetDNS(servers []string) error {
 		// rotate through the servers; the Go resolver retries, so a dead one is skipped
 		a := addrs[int(next.Add(1))%len(addrs)]
 		d := net.Dialer{Timeout: 2 * time.Second}
-		return d.DialContext(ctx, network, a)
+		c, err := d.DialContext(ctx, network, a)
+		if err == nil {
+			// a server that doesn't answer costs 2 s, not the Go resolver's 5 s, before the next one is tried
+			c.SetDeadline(time.Now().Add(2 * time.Second))
+		}
+		return c, err
 	}}
 	public.Store(r)
 	return nil
