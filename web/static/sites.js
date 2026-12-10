@@ -178,7 +178,6 @@ function routeSeq(r) {
 // or router (Hops) and internet target once, sites at their coordinates (overlay location), lanes per start site,
 // bridges where links cross without meeting, arrows in the direction the routes run; hover highlights the routes
 // through anything, a click keeps them highlighted (a site: also its details) until a click elsewhere or on it again.
-const PATHS_NOTE = 'probable routes from the probes\' traceroutes (outbound; a relayed NetBird tunnel goes via the relay) · sites at their location, each start site its own colour, arrows point the way the routes run · hover to follow, click a site or stop to keep its routes highlighted, click again or elsewhere to let go · pinch or ctrl + scroll to zoom, drag to move';
 const SRC_COLORS = ['#5B9BD5', '#5DCAA5', '#EF9F27', '#D4537E', '#9B8CF0', '#97C459', '#F0997B'];
 function drawPaths(svg) {
   const order = S.sites.map(s => s.id);
@@ -187,7 +186,7 @@ function drawPaths(svg) {
   const o = { routes: ROUTES, seqs: ROUTES.map(r => routeSeq(r)), sites: (T.sites || []).map(s => ({ id: s.id, location: s.location })),
     order, color, mode: MODE, siteLabel, fmtMs,
     note: t => { $('#mapNote').textContent = t; },
-    after: svg => { $('#mapNote').textContent = PATHS_NOTE; applyPin(svg); }, // also when a layout computed in the background is drawn
+    after: svg => { $('#mapNote').textContent = ''; applyPin(svg); }, // no note once drawn (also after a background layout)
     current: () => MODE === o.mode && !$('#mapCard').hidden }; // still the view that asked when a layout finishes
   window.NetmapMetro.draw(svg, o);
 }
