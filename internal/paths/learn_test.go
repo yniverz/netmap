@@ -134,3 +134,23 @@ func TestSilentProviderRouter(t *testing.T) {
 		t.Fatalf("no problem expected, got %v", b.problems)
 	}
 }
+
+// an extra check that never works from one probe but works from the others is dropped for that probe only
+func TestExtraUnreachableFromOneProbe(t *testing.T) {
+	b, _ := testBrain(t)
+	b.topo.Extras = []Extra{{Name: "Mail SMTP", Kind: checks.TCP, Target: "mx.example.com", Port: 25, At: "a", From: "outside"}}
+	b.mu.Lock()
+	b.replan()
+	b.mu.Unlock()
+	if taskByID(b, "x:Mail SMTP", "v1") == nil || taskByID(b, "x:Mail SMTP", "b1") == nil {
+		t.Fatal("not planned from outside")
+	}
+	now := time.Now()
+	for i := 0; i < ringSize; i++ {
+		feed(b, now.Add(time.Duration(i)*time.Minute), func(tk *Task) bool { return tk.ID == "x:Mail SMTP" && tk.Probe == "v1" })
+	}
+	b.Evaluate(t.Context(), now.Add(ringSize*time.Minute))
+	if taskByID(b, "x:Mail SMTP", "v1") != nil || taskByID(b, "x:Mail SMTP", "b1") == nil {
+		t.Fatalf("want it dropped for v1 only: %v", b.skip)
+	}
+}

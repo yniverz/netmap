@@ -327,29 +327,41 @@ func (b *Brain) silentRouters() bool {
 	return changed
 }
 
-// backendSkips: a backend check that never worked (30 tries) while its service works end to end is not
-// reachable from the probe by design (a firewall letting only the proxy in) – it is dropped (lock held).
+// backendSkips drops checks that are unreachable from a probe by design (lock held):
+//   - a backend that never answered (30 tries) while its service works end to end (a firewall letting only the
+//     proxy in);
+//   - an extra check that never worked from this probe while it works from another one (an outbound port the
+//     probe's provider blocks, e.g. SMTP from a VPS).
 func (b *Brain) backendSkips(verdicts map[string]Verdict) bool {
 	changed := false
+	worksFrom := func(prefix, except string) bool {
+		for k, v := range verdicts {
+			if strings.HasPrefix(k, prefix) && v.State == OK && !strings.HasSuffix(k, "|"+except) {
+				return true
+			}
+		}
+		return false
+	}
 	for key, tk := range b.tasks {
-		if tk.Kind != KBackend || tk.Service == "" || b.skip[key] != "" {
+		if tk.Kind != KBackend && tk.Kind != KExtra || b.skip[key] != "" {
 			continue
 		}
 		h := b.hist[key]
 		if h == nil || h.EverOK || len(h.Ring) < ringSize {
 			continue
 		}
-		e2e := false
-		for k, v := range verdicts {
-			if strings.HasPrefix(k, "svc:"+tk.Service+"|") && v.State == OK {
-				e2e = true
-			}
+		why := ""
+		switch {
+		case tk.Kind == KBackend && tk.Service != "" && worksFrom("svc:"+tk.Service+"|", ""):
+			why = tk.Service + " backend never answered " + tk.Probe + " while it works end to end – not checked directly"
+		case tk.Kind == KExtra && worksFrom(tk.ID+"|", tk.Probe):
+			why = tk.Name + " never worked from " + tk.Probe + " while it works from other probes – not run there"
+		default:
+			continue
 		}
-		if e2e {
-			b.skip[key] = tk.Service + " backend never answered " + tk.Probe + " while it works end to end – not checked directly"
-			b.cfg.Log.Info("backend not reachable from the probe by design, dropped", "check", key)
-			changed, b.dirty = true, true
-		}
+		b.skip[key] = why
+		b.cfg.Log.Info("check unreachable from its probe by design, dropped", "check", key)
+		changed, b.dirty = true, true
 	}
 	return changed
 }
