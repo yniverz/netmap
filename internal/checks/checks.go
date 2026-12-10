@@ -269,13 +269,14 @@ func tcp(ctx context.Context, host string, port, n int, hold time.Duration) ([]t
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	for i := 0; i < n; i++ {
+		var lt lookupTimer
 		start := time.Now()
-		c, err := dial(ctx, "tcp4", addr, 3*time.Second)
+		c, err := dial(withLookupTimer(ctx, &lt), "tcp4", addr, 3*time.Second)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		d := time.Since(start)
+		d := time.Since(start) - lt.d // the connection only, not the name lookup
 		if hold > 0 {
 			if err := holdOpen(ctx, c, hold); err != nil {
 				c.Close()
@@ -335,12 +336,14 @@ func httpCheck(ctx context.Context, url string) (time.Duration, int, time.Time, 
 		return 0, 0, time.Time{}, err
 	}
 	req.Header.Set("User-Agent", "netmap-check")
+	var lt lookupTimer
+	req = req.WithContext(withLookupTimer(req.Context(), &lt))
 	start := time.Now()
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return 0, 0, time.Time{}, err
 	}
-	d := time.Since(start)
+	d := time.Since(start) - lt.d // without the name lookup
 	resp.Body.Close()
 	var exp time.Time
 	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
@@ -377,12 +380,14 @@ func backendCheck(ctx context.Context, url, host string) (time.Duration, int, er
 		req.Host = host
 	}
 	req.Header.Set("User-Agent", "netmap-check")
+	var lt lookupTimer
+	req = req.WithContext(withLookupTimer(req.Context(), &lt))
 	start := time.Now()
 	resp, err := backendClient.Do(req)
 	if err != nil {
 		return 0, 0, err
 	}
-	d := time.Since(start)
+	d := time.Since(start) - lt.d // without the name lookup
 	resp.Body.Close()
 	if resp.StatusCode >= 500 {
 		return d, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)

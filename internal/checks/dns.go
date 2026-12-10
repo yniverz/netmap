@@ -81,7 +81,20 @@ func lookup4(ctx context.Context, host string) ([]net.IP, error) {
 	return localResolver.LookupIP(ctx, "ip4", host)
 }
 
-// dial connects to host:port, resolving host like the other checks.
+// lookupTimer collects how long the name lookups of one measurement took, so the check can leave them out:
+// a check measures the path to its target, and a public resolver's cache misses (+10…20 ms whenever a record's
+// TTL runs out) would otherwise show up as delay on that path. Lookup failures still fail the check.
+type lookupTimer struct{ d time.Duration }
+
+type lookupTimerKey struct{}
+
+// withLookupTimer returns a context whose dials add their lookup time to t.
+func withLookupTimer(ctx context.Context, t *lookupTimer) context.Context {
+	return context.WithValue(ctx, lookupTimerKey{}, t)
+}
+
+// dial connects to host:port, resolving host like the other checks (the lookup's time goes to the context's
+// lookupTimer, if any).
 func dial(ctx context.Context, network, addr string, timeout time.Duration) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -91,7 +104,11 @@ func dial(ctx context.Context, network, addr string, timeout time.Duration) (net
 	if net.ParseIP(host) != nil {
 		return d.DialContext(ctx, network, addr)
 	}
+	t0 := time.Now()
 	ips, err := lookup4(ctx, host)
+	if t, ok := ctx.Value(lookupTimerKey{}).(*lookupTimer); ok {
+		t.d += time.Since(t0)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -115,6 +115,9 @@ Per (check, probe) netmap keeps the recent results and a **normal level** learne
   between = no vote. That tolerance is also how small a shift the path can see.
 - Pings that end at a router (public addresses, router LAN addresses) don't vote on loss: routers drop echoes to
   themselves under load.
+- **What a time is**: TCP and HTTP checks look names up first (public resolvers, see "What netmap learns") but time
+  only the connection / request – a resolver's cache miss (+10…20 ms whenever a record's TTL runs out) is not delay
+  on the path. A failed lookup still fails the check; whether names resolve right is the DNS checks' job.
 - **unproven**: a check that has never succeeded (a site whose public address never answers ping) carries no
   evidence until it has.
 - **silent**: a probe that hasn't reported for 3 minutes makes its checks unknown and adds a failed "probe → brain"
