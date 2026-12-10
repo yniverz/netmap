@@ -61,17 +61,19 @@ type Backend struct {
 
 // Service is a NetBird reverse-proxy service.
 type Service struct {
-	Domain   string    `json:"domain"`
-	Cluster  string    `json:"cluster"`
-	Mode     string    `json:"mode"`                // http | tcp | tls | udp
-	Port     int       `json:"port,omitempty"`      // L4: the port the proxy instances listen on
-	Allowed  []string  `json:"allowed,omitempty"`   // L4: source ranges
-	Backend  *Backend  `json:"backend,omitempty"`   // the target "/" (http) or the only target (L4)
-	Then     []Backend `json:"then,omitempty"`      // continues_to: what the backend passes on to
-	Reaches  bool      `json:"reaches"`             // an anonymous request to "/" reaches the backend (no SSO in front)
-	Monitor  bool      `json:"monitor"`             // service_hints monitor: false switches it off
-	Auth     string    `json:"auth"`                // sso | none | mixed | other
-	Instance []string  `json:"instances,omitempty"` // host ids running this cluster
+	Domain  string    `json:"domain"`
+	Cluster string    `json:"cluster"`
+	Mode    string    `json:"mode"`              // http | tcp | tls | udp
+	Port    int       `json:"port,omitempty"`    // L4: the port the proxy instances listen on
+	Allowed []string  `json:"allowed,omitempty"` // L4: source ranges
+	Backend *Backend  `json:"backend,omitempty"` // the target "/" (http) or the only target (L4)
+	Then    []Backend `json:"then,omitempty"`    // continues_to: what the backend passes on to
+	Reaches bool      `json:"reaches"`           // an anonymous request to "/" reaches the backend (no SSO in front)
+	Monitor bool      `json:"monitor"`           // service_hints monitor: false switches it off
+	// NoBackendCheck: service_hints backend_check: false – its backend isn't checked directly (end to end still is)
+	NoBackendCheck bool     `json:"no_backend_check,omitempty"`
+	Auth           string   `json:"auth"`                // sso | none | mixed | other
+	Instance       []string `json:"instances,omitempty"` // host ids running this cluster
 }
 
 // Topology is what the planner works on.
@@ -419,6 +421,9 @@ func BuildTopology(m *model.Model, ov *overlay.Overlay) *Topology {
 		}
 		if h, ok := hints[sv.Domain]; ok && h.Monitor != nil && !*h.Monitor {
 			s.Monitor = false
+		}
+		if h, ok := hints[sv.Domain]; ok && h.BackendCheck != nil && !*h.BackendCheck {
+			s.NoBackendCheck = true
 		}
 		t.Services = append(t.Services, s)
 	}

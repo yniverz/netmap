@@ -245,3 +245,22 @@ func TestRouterPingsDontVoteLoss(t *testing.T) {
 		}
 	}
 }
+
+func TestNoBackendCheckHint(t *testing.T) {
+	topo, probes := fixture()
+	for _, s := range topo.Services {
+		if s.Domain == "pbx.example.com" {
+			s.NoBackendCheck = true
+		}
+	}
+	e2e := false
+	for _, tk := range Plan(topo, probes, "a") {
+		if tk.ID == "be:10.20.1.50:80" {
+			t.Fatalf("backend of pbx.example.com still checked by %s", tk.Probe)
+		}
+		e2e = e2e || tk.ID == "svc:pbx.example.com"
+	}
+	if !e2e {
+		t.Fatal("the end-to-end check must stay")
+	}
+}

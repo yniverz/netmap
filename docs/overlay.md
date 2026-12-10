@@ -207,6 +207,7 @@ public_entry:                                     # how the public reaches the r
 
 service_hints:                                    # per domain: continues_to = boxes behind the target, note, monitor: false,
   www.example.com: { continues_to: [apps/web :8080], note: "served by the web part" }   # used_by = clients of an L4 service
+  phone.example.com: { backend_check: false }     # its backend lets only the proxy in: no direct check, end to end stays
   agent.office.proxy.example.com: { used_by: [nas, apps] }
 
 traffic_outside_netbird:                          # traffic outside NetBird: "from → to (kind)"; a side may be "[a, b]"

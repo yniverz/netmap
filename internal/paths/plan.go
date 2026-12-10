@@ -281,7 +281,7 @@ func (pl *planner) forProbe(p Probe, brainSite string) {
 	}
 	seenBE := map[string]bool{}
 	for _, sv := range t.Services {
-		if !sv.Monitor {
+		if !sv.Monitor || sv.NoBackendCheck {
 			continue
 		}
 		for i, b := range append([]Backend{deref(sv.Backend)}, sv.Then...) {

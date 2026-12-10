@@ -121,6 +121,9 @@ type ServiceHint struct {
 	// UsedBy: the boxes that use an L4 service (its clients – NetBird can't know them). Its derived flow then
 	// starts at these boxes instead of the networks its allowed source ranges stand for.
 	UsedBy []string `yaml:"used_by"`
+	// BackendCheck: false = no direct check of the service's backend (e.g. its firewall only lets the proxy in); the
+	// end-to-end check stays
+	BackendCheck *bool `yaml:"backend_check"`
 }
 
 // Load reads and checks an overlay file. A missing file is not an error (empty overlay).

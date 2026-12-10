@@ -56,3 +56,14 @@ func TestParseLeanDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLeanBackendCheckHint(t *testing.T) {
+	o, err := Parse([]byte("sites:\n  A: { netbird_network: N }\nservice_hints:\n  phone.example.com: { backend_check: false }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := o.Lean.ServiceHints["phone.example.com"]
+	if h.BackendCheck == nil || *h.BackendCheck {
+		t.Fatalf("backend_check not read: %+v", h)
+	}
+}
