@@ -24,13 +24,41 @@ Built from the map model (NetBird networks → sites, Proxmox, overlay):
 | Probe group | probes configured with that site (`NETMAP_PROBES=name@Site=token,…`) |
 | Hosts | boxes with an address in the site; role `infra` (default), `intermittent` (may be off), `client` (never judged) |
 | Gateways | routing peers of the site's NetBird network |
-| Public address | the address NetBird sees the site's peers connect from, else the site's `public_name` |
+| Router | overlay `hosts_outside_netbird` (`kind: router`), else learned: the default gateway the site's probes share |
+| Public address | what the site's probes see as their own address, else where NetBird sees the site's peers connect from, else `public_name` |
 | Proxy clusters | reverse-proxy services' `cluster` + boxes marked `netbird_proxy` / `proxy_cluster` |
-| Services | reverse-proxy services; targets → backend host + port → its site |
-| Public entry | overlay `public_entry.path` (e.g. internet → edge Traefik → proxy host Traefik) |
+| Services | reverse-proxy services; targets → backend host + port → its site; a detour target's `X-Detour-Target` header = where it continues to |
+| Public entry | overlay `public_entry.path`, else learned: internet → the peer the service names resolve to → the NetBird proxy's box |
 
 Roles: NetBird peers with a desktop/mobile OS or placed as roaming are `client`; Proxmox guests that are stopped
-are `off` (not down); overlay `roles:` overrides (`name: intermittent`).
+are `off` (not down); guests that are neither started at boot nor HA-managed are `intermittent`; overlay `roles:`
+overrides (`name: intermittent`).
+
+## What netmap learns by itself
+
+Probes send a small report with every task request (`internal/facts`): their default gateway, their neighbour table
+(after a light sweep of their own subnet every 15 min), their public address (Cloudflare's trace page, every 10 min)
+and the NetBird endpoints their client uses (a root job writes `netbird status --json`'s endpoints to
+`/run/netmap-probe/netbird.json` – the daemon tells only root). From that and from its own results the brain derives,
+wherever the overlay is silent:
+
+* **site routers** (default gateway inside the site's range) and **VM addresses** (a guest's MAC from its Proxmox
+  config in a probe's neighbour table);
+* **checks of the NetBird endpoints** (management `/api/instance`, signal, relays) from every probe, placed at the peer
+  their name resolves to;
+* **mail checks**: a service zone's MX that resolves to a site's public address gets SMTP (and SMTPS / submission /
+  IMAPS when open) checks from the other sites;
+* **the provider's first router** per site: the first public hop of the traceroutes to the anchors, pinged by the
+  site's probes (component `isp:<site>`);
+* **the HTTPS port of entry hosts** inside a site (component `entry:<host>`);
+* **how to test a public address**: ping first; ten unanswered tries from every probe → TCP 443 → TCP 80; a way
+  that worked once is kept;
+* **backends that are unreachable by design**: a backend check that never answered in 30 tries while its service works
+  end to end is dropped (shown in `/api/v1/learned`).
+
+A check that measures the same thing under a new id (an overlay entry replaced by a derived one) keeps its history;
+one whose kind or port changes starts afresh. `GET /api/v1/learned` shows the facts, the derived entries and the
+DNS answers they rest on.
 
 ## Components and paths
 

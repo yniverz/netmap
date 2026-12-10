@@ -171,6 +171,11 @@ itself. It is expanded with the live data every time the map is built:
   become boxes in their site, named after the resource – list one under `hosts_outside_netbird:` only for a note or another label;
 * boxes that are the target of reverse-proxy services on two or more ports get port chips.
 
+netmap 1.0 also derives some keys from its probes when they are missing (see `docs/paths.md`, "What netmap learns by
+itself"): site routers, guest addresses, `public_entry`, `public_check`, `roles` for guests not started at boot,
+`continues_to` for detour targets, and extra checks of the NetBird endpoints and of mail servers. Write them only to
+override what is learned.
+
 The arrangement is fixed: external boxes in the top row, then the sites in file order, then the roaming clients.
 
 ```yaml

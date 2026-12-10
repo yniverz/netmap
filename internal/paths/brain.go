@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/facts"
 	"github.com/yniverz/netmap/internal/model"
 	"github.com/yniverz/netmap/internal/notify"
 	"github.com/yniverz/netmap/internal/overlay"
@@ -52,9 +53,10 @@ type Config struct {
 
 // Hello is what a probe tells the brain about itself.
 type Hello struct {
-	Version string   `json:"version"`
-	MeshIP  string   `json:"mesh_ip"`
-	LANIPs  []string `json:"lan_ips"`
+	Version string        `json:"version"`
+	MeshIP  string        `json:"mesh_ip"`
+	LANIPs  []string      `json:"lan_ips"`
+	Facts   *facts.Report `json:"facts,omitempty"`
 }
 
 // Peer is another probe a probe can ask about the brain.
@@ -80,10 +82,11 @@ type TaskResponse struct {
 
 type probeState struct {
 	Probe
-	LastSeen  time.Time `json:"last_seen,omitzero"`
-	FirstSeen time.Time `json:"first_seen,omitzero"`
-	Token     string    `json:"-"`
-	CfgSite   string    `json:"-"`
+	LastSeen  time.Time     `json:"last_seen,omitzero"`
+	FirstSeen time.Time     `json:"first_seen,omitzero"`
+	Facts     *facts.Report `json:"facts,omitempty"` // the last report (neighbours go to the MAC table)
+	Token     string        `json:"-"`
+	CfgSite   string        `json:"-"`
 }
 
 // RouteEntry is one route seen for a path (first and last time).
@@ -107,6 +110,8 @@ type Brain struct {
 	cfg Config
 
 	mu       sync.RWMutex
+	model    *model.Model
+	ov       *overlay.Overlay
 	topo     *Topology
 	tasks    map[string]*Task // by key
 	byProbe  map[string][]*Task
@@ -121,6 +126,10 @@ type Brain struct {
 	rules    map[string]Rule
 	peerKey  string
 	lastID   int64
+	macs     map[string]macSeen // MAC -> address, from the probes' neighbour tables
+	sigs     map[string]string  // check key -> what it measures (to keep history across renames)
+	pubMode  map[string]string  // site -> learned way to test its public address
+	skip     map[string]string  // check key -> why it is no longer run
 	evalAt   time.Time
 	notifyOK time.Time
 	notifyEr string
@@ -139,7 +148,8 @@ func New(cfg Config) (*Brain, error) {
 	}
 	b := &Brain{cfg: cfg, tasks: map[string]*Task{}, byProbe: map[string][]*Task{}, probes: map[string]*probeState{},
 		hist: map[string]*history{}, series: map[string]*tsdb.Series{}, routes: map[string][]RouteEntry{},
-		verdicts: map[string]Verdict{}, rules: map[string]Rule{}, started: time.Now()}
+		verdicts: map[string]Verdict{}, rules: map[string]Rule{}, started: time.Now(),
+		macs: map[string]macSeen{}, sigs: map[string]string{}, pubMode: map[string]string{}, skip: map[string]string{}}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "series"), 0o700); err != nil {
 		return nil, err
 	}
@@ -177,10 +187,9 @@ func (b *Brain) PeerKey() string { b.mu.RLock(); defer b.mu.RUnlock(); return b.
 
 // SetModel rebuilds topology and plan from a fresh map model.
 func (b *Brain) SetModel(m *model.Model, ov *overlay.Overlay) {
-	t := BuildTopology(m, ov)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.topo = t
+	b.model, b.ov = m, ov
 	b.modelAt = time.Now()
 	b.replan()
 }
@@ -207,9 +216,14 @@ func (b *Brain) resolveSite(p *probeState) string {
 
 // replan (lock held).
 func (b *Brain) replan() {
+	if b.model != nil {
+		b.topo = BuildTopology(b.model, b.ov)
+		b.enrich(b.topo)
+	}
 	if b.topo == nil {
 		return
 	}
+	b.applyLearned(b.topo)
 	var probes []Probe
 	brainSite := ""
 	for _, p := range b.probes {
@@ -233,6 +247,7 @@ func (b *Brain) replan() {
 	}
 	sort.Slice(probes, func(i, j int) bool { return probes[i].Name < probes[j].Name })
 	tasks := Plan(b.topo, probes, brainSite)
+	b.carry(tasks)
 	b.tasks, b.byProbe = map[string]*Task{}, map[string][]*Task{}
 	for _, tk := range tasks {
 		b.tasks[tk.Key()] = tk
@@ -248,6 +263,9 @@ func (b *Brain) Tasks(name string, h Hello) TaskResponse {
 	now := time.Now()
 	changed := p.MeshIP != h.MeshIP || !slices.Equal(p.LANIPs, h.LANIPs) || p.LastSeen.IsZero()
 	p.MeshIP, p.LANIPs, p.Version = h.MeshIP, h.LANIPs, h.Version
+	if b.takeFacts(p, h.Facts, now) {
+		changed = true
+	}
 	if p.FirstSeen.IsZero() {
 		p.FirstSeen = now
 	}
@@ -469,6 +487,9 @@ func (b *Brain) Evaluate(ctx context.Context, now time.Time) {
 	sort.Slice(ev, func(i, j int) bool { return ev[i].Key < ev[j].Key })
 	sus := append(Diagnose(ev), dedupeCerts(certs)...)
 	b.verdicts, b.suspects, b.evalAt = verdicts, sus, now
+	if a, c := b.publicModes(), b.backendSkips(verdicts); a || c {
+		b.replan()
+	}
 	msgs := b.advance(sus, now)
 	b.mu.Unlock()
 	for _, m := range msgs {
@@ -969,6 +990,10 @@ type stateFile struct {
 	Rules    map[string]Rule         `json:"rules"`
 	PeerKey  string                  `json:"peer_key"`
 	LastID   int64                   `json:"last_id"`
+	MACs     map[string]macSeen      `json:"macs,omitempty"`
+	Sigs     map[string]string       `json:"sigs,omitempty"`
+	PubModes map[string]string       `json:"public_modes,omitempty"`
+	Skipped  map[string]string       `json:"skipped,omitempty"`
 }
 
 func (b *Brain) statePath() string { return filepath.Join(b.cfg.DataDir, "paths-state.json") }
@@ -991,7 +1016,7 @@ func (b *Brain) load() {
 	}
 	for name, p := range st.Probes {
 		if cur := b.probes[name]; cur != nil {
-			cur.MeshIP, cur.LANIPs, cur.LastSeen, cur.FirstSeen, cur.Version = p.MeshIP, p.LANIPs, p.LastSeen, p.FirstSeen, p.Version
+			cur.MeshIP, cur.LANIPs, cur.LastSeen, cur.FirstSeen, cur.Version, cur.Facts = p.MeshIP, p.LANIPs, p.LastSeen, p.FirstSeen, p.Version, p.Facts
 		}
 	}
 	b.problems, b.recent = st.Problems, st.Recent
@@ -1002,6 +1027,17 @@ func (b *Brain) load() {
 		b.rules = st.Rules
 	}
 	b.peerKey, b.lastID = st.PeerKey, st.LastID
+	for _, m := range []struct {
+		dst *map[string]string
+		src map[string]string
+	}{{&b.sigs, st.Sigs}, {&b.pubMode, st.PubModes}, {&b.skip, st.Skipped}} {
+		if m.src != nil {
+			*m.dst = m.src
+		}
+	}
+	if st.MACs != nil {
+		b.macs = st.MACs
+	}
 }
 
 func (b *Brain) save() {
@@ -1011,7 +1047,7 @@ func (b *Brain) save() {
 		return
 	}
 	raw, err := json.Marshal(stateFile{Hist: b.hist, Routes: b.routes, Probes: b.probes, Problems: b.problems, Recent: b.recent,
-		Rules: b.rules, PeerKey: b.peerKey, LastID: b.lastID})
+		Rules: b.rules, PeerKey: b.peerKey, LastID: b.lastID, MACs: b.macs, Sigs: b.sigs, PubModes: b.pubMode, Skipped: b.skip})
 	b.dirty = false
 	b.mu.Unlock()
 	if err != nil {

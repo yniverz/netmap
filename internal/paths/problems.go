@@ -96,6 +96,13 @@ func (l Labeler) Label(c string) string {
 		return rest
 	case "anchor":
 		return "internet host " + rest
+	case "isp":
+		return l.site(rest) + " provider's first router"
+	case "entry":
+		if h := l.T.Hosts[rest]; h != nil {
+			return h.Label + " :443"
+		}
+		return rest + " :443"
 	case "x":
 		return strings.TrimPrefix(rest, "dns:")
 	case "check":

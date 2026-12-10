@@ -24,6 +24,8 @@ const (
 	KL4      = "l4"      // an L4 proxy port of an instance in the probe's site
 	KExtra   = "extra"   // overlay extra check
 	KDNS     = "dns"     // a site's public_name points at its address
+	KISP     = "isp"     // the first router of the site's internet provider
+	KEntry   = "entry"   // the HTTPS port of a host on the public way in, from its own site
 	KReport  = "report"  // a probe reaching the brain (judged from its silence)
 )
 
@@ -54,6 +56,8 @@ type Task struct {
 	// says nothing about the path (outages and latency still count)
 	NoLoss bool `json:"no_loss,omitempty"`
 	Trace  bool `json:"trace,omitempty"` // a traceroute (route history, not judged)
+	// Service: the domain a backend check is for
+	Service string `json:"service,omitempty"`
 }
 
 // Key is how results are stored: check + probe.
@@ -131,6 +135,9 @@ type planner struct {
 }
 
 func (pl *planner) add(p Probe, tk *Task) {
+	if pl.t.Skip[tk.ID+"|"+p.Name] {
+		return
+	}
 	tk.Probe = p.Name
 	tk.From = p.Site
 	if tk.Interval == 0 {
@@ -146,7 +153,7 @@ func (pl *planner) add(p Probe, tk *Task) {
 		}
 	}
 	tk.Path = path
-	if tk.Kind == KPublic {
+	if tk.Kind == KPublic || tk.Kind == KISP {
 		tk.NoLoss = true
 	} else if last := path[len(path)-1]; strings.HasPrefix(last, "box:") && tk.Spec.Kind == checks.Ping {
 		if h := pl.t.Hosts[last[4:]]; h != nil && h.Kind == "router" {
@@ -310,7 +317,7 @@ func (pl *planner) forProbe(p Probe, brainSite string) {
 			if i > 0 {
 				label = sv.Domain + " backend :" + strconv.Itoa(b.Port)
 			}
-			pl.add(p, &Task{Spec: spec, Kind: KBackend, Name: label, To: p.Site, Subject: b.Host, Path: path})
+			pl.add(p, &Task{Spec: spec, Kind: KBackend, Name: label, To: p.Site, Subject: b.Host, Path: path, Service: sv.Domain})
 		}
 	}
 	// 4. services: end to end through the public entry (http), L4 ports of local instances
@@ -349,9 +356,27 @@ func (pl *planner) forProbe(p Probe, brainSite string) {
 				Kind: KL4, Name: sv.Domain + " via " + h.Label, To: p.Site, Subject: sv.Domain, Path: path})
 		}
 	}
+	// 4b. the provider's first router and the HTTPS port of entry hosts in the probe's own site
+	if ip := t.ISP[p.Site]; ip != "" && !pl.extraTargets(ip) {
+		path := []string{"probe:" + p.Name, "lan:" + p.Site}
+		if s.Router != "" {
+			path = append(path, "box:"+s.Router)
+		}
+		path = append(path, "uplink:"+p.Site, "isp:"+p.Site)
+		pl.add(p, &Task{Spec: checks.Spec{ID: "isp:" + p.Site, Kind: checks.Ping, Target: ip}, Kind: KISP,
+			Name: s.Label + " provider's first router (" + ip + ")", To: p.Site, Subject: p.Site, Path: path})
+	}
+	for _, id := range t.Entry {
+		h := t.Hosts[id]
+		if h == nil || h.Site != p.Site || h.ID == p.Host || !pl.isLAN(p.Site, h.Address) || pl.extraTargets(h.Address+":443") {
+			continue
+		}
+		pl.add(p, &Task{Spec: checks.Spec{ID: "entry:" + id, Kind: checks.TCP, Target: h.Address, Port: 443}, Kind: KEntry,
+			Name: h.Label + " :443 (public way in)", To: p.Site, Subject: id, Path: []string{"probe:" + p.Name, "lan:" + p.Site, "box:" + id, "entry:" + id}})
+	}
 	// 5. extra checks
 	for _, x := range t.Extras {
-		if !runsHere(x.From, p, brainSite, t) {
+		if !runsHere(x.From, p, brainSite, t, x.At) {
 			continue
 		}
 		spec := checks.Spec{ID: "x:" + x.Name, Kind: x.Kind, Target: x.Target, Port: x.Port}
@@ -484,12 +509,32 @@ func (pl *planner) towards(p Probe, at, target string) []string {
 	return out(p)
 }
 
-func runsHere(from string, p Probe, brainSite string, t *Topology) bool {
+// extraTargets: an extra check already measures this target ("addr" or "addr:port").
+func (pl *planner) extraTargets(target string) bool {
+	for _, x := range pl.t.Extras {
+		t := x.Target
+		if x.Port > 0 {
+			t += ":" + strconv.Itoa(x.Port)
+		}
+		if t == target {
+			return true
+		}
+	}
+	return false
+}
+
+func runsHere(from string, p Probe, brainSite string, t *Topology, at string) bool {
 	switch {
 	case from == "":
 		return p.Site == brainSite
 	case from == "all":
 		return true
+	case from == "outside":
+		site := at
+		if h := t.Hosts[at]; h != nil {
+			site = h.Site
+		}
+		return p.Site != site
 	}
 	s := t.Site(p.Site)
 	return strings.EqualFold(from, p.Site) || (s != nil && strings.EqualFold(from, s.Label))

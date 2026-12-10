@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/facts"
 	"github.com/yniverz/netmap/internal/model"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/overlay"
@@ -61,6 +64,8 @@ type Server struct {
 	model        *model.Model
 	modelJSON    []byte
 	status       Status
+	dns          model.DNSInfo // looked up for deriving (refreshed every 10 min)
+	derived      []string      // what the last build derived instead of the overlay
 
 	syncMu  sync.Mutex
 	trigger chan chan struct{}
@@ -177,10 +182,17 @@ func (s *Server) rebuild() {
 	if s.snap == nil {
 		return
 	}
-	ov := model.Expand(s.ov, s.snap, s.pve) // the lean format: expanded with the live data, for map and checks
-	m := model.Build(s.snap, ov, s.pve)
+	var learned facts.Learned
 	if s.cfg.Brain != nil {
-		s.cfg.Brain.SetModel(m, s.ov) // the overlay as written: the lean format keeps the monitoring keys
+		learned = s.cfg.Brain.Learned()
+	}
+	// what the probes and the live data say, wherever the overlay doesn't say it itself
+	dov, pve, notes := model.Derive(s.ov, s.snap, s.pve, learned, s.dns)
+	s.derived = notes
+	ov := model.Expand(dov, s.snap, pve) // the lean format: expanded with the live data, for map and checks
+	m := model.Build(s.snap, ov, pve)
+	if s.cfg.Brain != nil {
+		s.cfg.Brain.SetModel(m, dov) // the overlay as written (+ derived): the lean format keeps the monitoring keys
 	}
 	if s.status.OverlayError != "" {
 		m.Findings = append([]model.Finding{{Level: "warn", Text: "Overlay file has an error, showing the last good version: " + s.status.OverlayError}}, m.Findings...)
@@ -246,6 +258,7 @@ func (s *Server) mergeProxmox(fresh []proxmox.Cluster) {
 // Run syncs now and then every SyncInterval; overlay edits apply within a few seconds.
 func (s *Server) Run(ctx context.Context) {
 	s.syncOnce(ctx)
+	go s.lookups(ctx)
 	tick := time.NewTicker(s.cfg.SyncInterval)
 	watch := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
@@ -300,6 +313,15 @@ func (s *Server) Handler() http.Handler {
 		w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("GET /api/model", s.handleModel)
+	mux.HandleFunc("GET /api/v1/learned", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.RLock()
+		out := map[string]any{"derived": s.derived, "dns": s.dns}
+		s.mu.RUnlock()
+		if s.cfg.Brain != nil {
+			out["brain"] = s.cfg.Brain.LearnedView()
+		}
+		writeJSONResp(w, out)
+	})
 	mux.HandleFunc("POST /api/sync", s.handleSync)
 	if s.cfg.Brain != nil {
 		s.cfg.Brain.ProbeRoutes(mux)
@@ -391,3 +413,71 @@ func writeOK(w http.ResponseWriter, r *http.Request) bool {
 
 // ErrNoToken is returned by config loading when no NetBird token is configured.
 var ErrNoToken = errors.New("no NetBird token: set NETMAP_NETBIRD_TOKEN or NETMAP_NETBIRD_TOKEN_FILE")
+
+// lookups refreshes the DNS answers Derive works with: now (after the first sync), after 2 min (the probes have
+// reported by then) and every 10 min.
+func (s *Server) lookups(ctx context.Context) {
+	wait := 2 * time.Minute
+	for {
+		s.lookupOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = 10 * time.Minute
+	}
+}
+
+func (s *Server) lookupOnce(ctx context.Context) {
+	s.mu.RLock()
+	snap := s.snap
+	s.mu.RUnlock()
+	var learned facts.Learned
+	if s.cfg.Brain != nil {
+		learned = s.cfg.Brain.Learned()
+	}
+	names, zones := model.DNSNames(snap, learned)
+	d := model.DNSInfo{A: map[string][]string{}, MX: map[string][]string{}, Open: map[string]bool{}}
+	for _, n := range names {
+		c, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if ips, err := checks.Lookup4(c, n); err == nil {
+			d.A[n] = ips
+		}
+		cancel()
+	}
+	for _, z := range zones {
+		c, cancel := context.WithTimeout(ctx, 5*time.Second)
+		mx, err := checks.LookupMX(c, z)
+		cancel()
+		if err != nil || len(mx) == 0 {
+			continue
+		}
+		d.MX[z] = mx
+		for _, h := range mx {
+			if _, ok := d.A[h]; ok {
+				continue
+			}
+			c, cancel := context.WithTimeout(ctx, 5*time.Second)
+			if ips, err := checks.Lookup4(c, h); err == nil {
+				d.A[h] = ips
+			}
+			cancel()
+		}
+	}
+	for _, hp := range model.MailProbes(d) {
+		host, port, _ := net.SplitHostPort(hp)
+		ips := d.A[host]
+		if len(ips) == 0 {
+			continue
+		}
+		if c, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(ips[0], port)); err == nil {
+			c.Close()
+			d.Open[hp] = true
+		}
+	}
+	s.mu.Lock()
+	s.dns = d
+	s.rebuild()
+	s.mu.Unlock()
+}

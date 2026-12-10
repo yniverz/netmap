@@ -134,3 +134,29 @@ func dnsCheck(ctx context.Context, host string, expect []string) (time.Duration,
 	}
 	return 0, fmt.Errorf("%s points to %s, expected %s", host, strings.Join(got, ", "), strings.Join(expect, " or "))
 }
+
+// Lookup4 resolves a name to IPv4 addresses the way checks do (public resolvers first).
+func Lookup4(ctx context.Context, host string) ([]string, error) {
+	ips, err := lookup4(ctx, host)
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.String())
+	}
+	return out, err
+}
+
+// LookupMX returns a domain's mail exchangers (names without the trailing dot), via the public resolvers.
+func LookupMX(ctx context.Context, domain string) ([]string, error) {
+	r := public.Load()
+	if r == nil {
+		r = localResolver
+	}
+	mx, err := r.LookupMX(ctx, domain)
+	out := make([]string, 0, len(mx))
+	for _, m := range mx {
+		if h := strings.TrimSuffix(m.Host, "."); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out, err
+}

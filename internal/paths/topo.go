@@ -23,15 +23,17 @@ const (
 
 // Site is a place with its own LAN and internet connection.
 type Site struct {
-	ID          string   `json:"id"`
-	Label       string   `json:"label"`
-	PublicIP    string   `json:"public_ip,omitempty"`    // where NetBird sees its peers connect from
-	PublicName  string   `json:"public_name,omitempty"`  // overlay public_name
-	PublicCheck string   `json:"public_check,omitempty"` // how to test the public address: "ping" (default) or "tcp <port>"
-	Router      string   `json:"router,omitempty"`       // host id of its router box (kind router), if known
-	Gateways    []string `json:"gateways,omitempty"`     // host ids of its NetBird routing peers
-	Ranges      []string `json:"ranges,omitempty"`       // LAN ranges (subnet resources)
-	External    bool     `json:"external,omitempty"`     // a provider box (no NetBird network), e.g. a VPS
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	PublicIP    string `json:"public_ip,omitempty"`    // where NetBird sees its peers connect from
+	PublicName  string `json:"public_name,omitempty"`  // overlay public_name
+	PublicCheck string `json:"public_check,omitempty"` // how to test the public address: "ping" (default) or "tcp <port>"
+	// PublicCheckSet: the overlay says how (otherwise the brain learns it)
+	PublicCheckSet bool     `json:"public_check_set,omitempty"`
+	Router         string   `json:"router,omitempty"`   // host id of its router box (kind router), if known
+	Gateways       []string `json:"gateways,omitempty"` // host ids of its NetBird routing peers
+	Ranges         []string `json:"ranges,omitempty"`   // LAN ranges (subnet resources)
+	External       bool     `json:"external,omitempty"` // a provider box (no NetBird network), e.g. a VPS
 }
 
 // Host is a box with an address: something that can be pinged or that serves.
@@ -87,8 +89,12 @@ type Topology struct {
 	Clusters map[string][]string `json:"clusters"`
 	Anchors  []string            `json:"anchors"`
 	Extras   []Extra             `json:"extras,omitempty"`
-	site     map[string]*Site
-	byAddr   map[string]string
+	// ISP: site id -> the first router of its internet provider (learned from the traceroutes)
+	ISP map[string]string `json:"isp,omitempty"`
+	// Skip: check keys (id|probe) the brain stopped running (see Brain.backendSkips)
+	Skip   map[string]bool `json:"-"`
+	site   map[string]*Site
+	byAddr map[string]string
 }
 
 // Extra is an overlay extra check: kind target as "name" [at box] [from where].
@@ -98,7 +104,7 @@ type Extra struct {
 	Target string `json:"target"`
 	Port   int    `json:"port,omitempty"`
 	At     string `json:"at,omitempty"`   // host id it belongs to
-	From   string `json:"from,omitempty"` // "" = the brain's site, "all", or a site id
+	From   string `json:"from,omitempty"` // "" = the brain's site, "all", "outside" (sites other than At's) or a site id
 }
 
 // DefaultAnchors are internet reference hosts every probe pings.
@@ -225,7 +231,7 @@ func BuildTopology(m *model.Model, ov *overlay.Overlay) *Topology {
 		}
 		s := &Site{ID: c.ID, Label: c.Label, PublicName: c.PublicName, PublicCheck: "ping", External: true}
 		if ls, ok := leanSites[strings.ToLower(c.Label)]; ok && ls.PublicCheck != "" {
-			s.PublicCheck = ls.PublicCheck
+			s.PublicCheck, s.PublicCheckSet = ls.PublicCheck, true
 		}
 		t.Sites = append(t.Sites, s)
 		t.site[s.ID] = s
@@ -418,6 +424,13 @@ func BuildTopology(m *model.Model, ov *overlay.Overlay) *Topology {
 					s.Then = append(s.Then, Backend{Host: hostOf(then), Addr: host, Port: port, Proto: "tcp"})
 				}
 			}
+			// no hint: a header-routed proxy behind the target (detour) says where it goes on to
+			if len(s.Then) == 0 && root.Next != "" {
+				if b, ok := nextHop(root.Next); ok {
+					b.Host = t.byAddr[b.Addr]
+					s.Then = append(s.Then, b)
+				}
+			}
 		}
 		if h, ok := hints[sv.Domain]; ok && h.Monitor != nil && !*h.Monitor {
 			s.Monitor = false
@@ -484,4 +497,25 @@ func splitHostPort(s string) (string, int) {
 		p = p*10 + int(c-'0')
 	}
 	return s[:i], p
+}
+
+// nextHop reads "http://10.0.0.5:3009/base" (the first of a list, options after ";" ignored) as a backend.
+func nextHop(u string) (Backend, bool) {
+	u = strings.TrimSpace(strings.SplitN(strings.SplitN(u, ",", 2)[0], ";", 2)[0])
+	scheme, rest, ok := strings.Cut(u, "://")
+	if !ok {
+		return Backend{}, false
+	}
+	hp := strings.SplitN(rest, "/", 2)[0]
+	host, port := splitHostPort(hp)
+	if port == 0 {
+		port = 80
+		if scheme == "https" {
+			port = 443
+		}
+	}
+	if host == "" {
+		return Backend{}, false
+	}
+	return Backend{Addr: host, Port: port, Proto: "tcp"}, true
 }

@@ -180,6 +180,7 @@ type Target struct {
 	Enabled bool     `json:"enabled"`
 	Then    []string `json:"then,omitempty"`
 	Label   string   `json:"label,omitempty"`
+	Next    string   `json:"next,omitempty"` // where a header-routed proxy at the target passes on to (detour)
 }
 
 type Service struct {
@@ -1230,7 +1231,7 @@ func (b *builder) services() {
 		}
 		var pathRules []string
 		for _, t := range s.Targets {
-			mt := Target{Host: t.Host, Port: t.Port, Path: t.Path, Proto: t.Protocol, Access: t.AccessAction, Direct: t.Options.DirectUpstream, Enabled: t.Enabled}
+			mt := Target{Host: t.Host, Port: t.Port, Path: t.Path, Proto: t.Protocol, Access: t.AccessAction, Direct: t.Options.DirectUpstream, Enabled: t.Enabled, Next: string(t.Options.CustomHeaders)}
 			if t.AccessAction != "" && t.AccessAction != "inherit" {
 				p := t.Path
 				if p == "" {

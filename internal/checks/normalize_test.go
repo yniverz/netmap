@@ -23,7 +23,7 @@ func TestNormalizeOfflinePeer(t *testing.T) {
 }
 
 func TestNormalizeUnreachableEndsPath(t *testing.T) {
-	h := hops("10.0.4.1", "159.48.39.1", "81.95.2.1", "81.95.2.1")
+	h := hops("10.9.8.1", "198.51.100.1", "198.51.100.77", "198.51.100.77")
 	h[2].Unreachable = true
 	r := Route{Target: "203.0.113.9", Hops: h}
 	if !r.Normalize() || len(r.Hops) != 3 || r.Reached || r.Error == "" {
@@ -32,7 +32,7 @@ func TestNormalizeUnreachableEndsPath(t *testing.T) {
 }
 
 func TestNormalizeKeepsNormalRoutes(t *testing.T) {
-	r := Route{Target: "94.237.24.167", Reached: true, Hops: hops("10.0.4.1", "159.48.39.1", "", "81.95.2.1", "94.237.24.167")}
+	r := Route{Target: "203.0.113.99", Reached: true, Hops: hops("10.9.8.1", "198.51.100.1", "", "198.51.100.77", "203.0.113.99")}
 	if r.Normalize() || len(r.Hops) != 5 || !r.Reached {
 		t.Fatalf("a normal route must stay as it is: %+v", r)
 	}

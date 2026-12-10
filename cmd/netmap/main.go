@@ -191,7 +191,8 @@ func run(log *slog.Logger) error {
 		go brain.Run(ctx)
 		defer brain.Close()
 		self := env("NETMAP_PROBE_NAME", "brain")
-		p := &probe.Probe{Transport: probe.Local{Brain: brain, Name: self}, Version: version, Log: log.With("probe", self)}
+		p := &probe.Probe{Transport: probe.Local{Brain: brain, Name: self}, Version: version, Log: log.With("probe", self),
+			Facts: &probe.Gatherer{NetBirdStatus: env("NETMAP_NETBIRD_STATUS", "")}}
 		go p.Run(ctx)
 		if pl := env("NETMAP_PEER_LISTEN", ":8471"); pl != "off" {
 			// probes report here over the mesh and ask the brain's peer status (nothing else is served)
@@ -321,7 +322,7 @@ func runProbe(log *slog.Logger) error {
 		Version: version, Log: log, OnContact: wd.OnContact, OnTasks: func(r paths.TaskResponse) {
 			wd.Name = r.Probe
 			wd.OnTasks(r)
-		}}
+		}, Facts: &probe.Gatherer{NetBirdStatus: env("NETMAP_NETBIRD_STATUS", "")}}
 	if pl := env("NETMAP_PEER_LISTEN", ":8471"); pl != "off" {
 		ps := &http.Server{Addr: pl, Handler: wd.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { <-ctx.Done(); ps.Close() }()

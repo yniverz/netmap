@@ -13,8 +13,9 @@ model + a no-build web UI.
    Site-specific overlays live outside this repo.
 2. **Read-only against NetBird**: only GET requests.
 3. **No secrets past the decoder**: `internal/netbird/types.go` has no fields for service passwords, PINs,
-   header-auth values or custom target headers – keep it that way; token-like path parts are redacted
-   (`RedactPath`). `TestFetchDropsSecrets` guards this.
+   header-auth values or custom target headers – keep it that way; the one exception is the value of the next-hop
+   header of a header-routed proxy (`X-Detour-Target`, a URL – `NextHop` drops every other header while decoding);
+   token-like path parts are redacted (`RedactPath`). `TestFetchDropsSecrets` and `TestNextHopDropsSecrets` guard this.
 4. Push, tag and release only with the owner's OK (a standing OK for routine releases exists).
 5. Keep the UI dependency-free (plain HTML/CSS/JS in `web/static`, embedded); keep Go dependencies minimal
    (currently only `go.yaml.in/yaml/v3`).
@@ -29,7 +30,15 @@ model + a no-build web UI.
   `anchors`, `roles`, site `public_check`, `service_hints.backend_check`, `extra_checks … from`).
 - `internal/proxmox`: optional Proxmox source (read-only token, pinned certs, SOCKS proxy) → clusters, nodes, guests, HA, IPs.
 - `internal/layout`, `internal/model`: the configuration map (`Build(snapshot, overlay, proxmox)` → JSON model, `Findings`).
+- `internal/facts`: what probes report about where they run (`Report`: default gateway, neighbour table, public
+  address, NetBird endpoints) and what the brain learns from it (`Learned`).
+- `internal/model/derive.go`: `Derive` fills in what the overlay doesn't say – site routers, VM addresses from MACs,
+  guests not started at boot = intermittent, the public way in, NetBird endpoint checks, mail checks from MX records;
+  the overlay always wins. The server runs it before every model build (`/api/v1/learned` shows the result).
 - `internal/paths` – the monitoring:
+  - `learn.go`: facts intake + MAC table, public-address test mode learning, dropping backends that never answer
+    while end to end works, the provider's first router from traceroutes, and `carry` (a check that measures the same
+    thing under a new id keeps its history; one that measures differently starts afresh).
   - `topo.go`: `BuildTopology(model, overlay)` → sites (LAN ranges, gateways, router, public address), hosts with roles,
     services with backends, proxy clusters, public entry, anchors, extras.
   - `plan.go`: `Plan(topo, probes, brainSite)` → tasks per probe, each with its `Path` of components; slots so probes
@@ -43,7 +52,8 @@ model + a no-build web UI.
   - Tests: `fixture_test.go` (a made-up network), `diagnose_test.go` (failure scenarios), `brain_test.go` (lifecycle,
     shifts, route evidence, new normal).
 - `internal/probe`: `netmap probe` (HTTP transport with mesh-first + public fallback, buffering, slots), `Local` transport
-  for the brain's built-in probe, `watchdog.go` (peer port `/peer`, probes of ≥ 2 sites report a missing brain once).
+  for the brain's built-in probe, `facts.go` (gathering: `/proc/net/route`, `/proc/net/arp` + a LAN sweep every 15 min,
+  public address from Cloudflare's trace page, NetBird endpoints from a file a root job writes), `watchdog.go` (peer port `/peer`, probes of ≥ 2 sites report a missing brain once).
 - `internal/checks` (ping/TCP/HTTP/backend/DNS/traceroute, no root), `internal/tsdb` (round-robin series files),
   `internal/notify` (Telegram), `internal/server` (sync loop, `/api/model`, `/healthz/monitor`, mounts the brain's routes).
 - `web/static`: `index.html` + `sites.js` + `sites.css` = the Sites view (site map, Routes/Hops path diagram, matrix,

@@ -114,6 +114,8 @@ type Guest struct {
 	Status string   `json:"status"`
 	HA     string   `json:"ha,omitempty"` // HA state ("started", …), empty = not HA-managed
 	IPs    []string `json:"ips,omitempty"`
+	MACs   []string `json:"macs,omitempty"`   // its network cards (lower case)
+	OnBoot *bool    `json:"onboot,omitempty"` // started when its node boots (nil = config not read)
 }
 
 // Client reads all configured clusters.
@@ -260,7 +262,7 @@ func (c *Client) read(ctx context.Context, a *api, cl *Cluster) error {
 			continue
 		}
 		g := Guest{VMID: r.VMID, Name: r.Name, Type: r.Type, Node: r.Node, Status: r.Status, HA: r.HAState}
-		g.IPs = a.guestIPs(ctx, g)
+		g.IPs = a.guestIPs(ctx, &g)
 		cl.Guests = append(cl.Guests, g)
 	}
 	sort.Slice(cl.Guests, func(i, j int) bool { return cl.Guests[i].VMID < cl.Guests[j].VMID })
@@ -269,12 +271,14 @@ func (c *Client) read(ctx context.Context, a *api, cl *Cluster) error {
 
 // guestIPs: static addresses from the container config, else what a running container or
 // a VM's guest agent reports. Best effort – errors just mean "no address known".
-func (a *api) guestIPs(ctx context.Context, g Guest) []string {
+func (a *api) guestIPs(ctx context.Context, g *Guest) []string {
 	path := fmt.Sprintf("/nodes/%s/%s/%d", url.PathEscape(g.Node), g.Type, g.VMID)
 	var cfg map[string]any
 	if err := a.get(ctx, path+"/config", &cfg); err != nil {
 		return nil
 	}
+	ob := fmt.Sprint(cfg["onboot"]) == "1"
+	g.MACs, g.OnBoot = configMACs(cfg), &ob
 	var ips []string
 	if g.Type == "lxc" {
 		keys := make([]string, 0, len(cfg))
@@ -331,4 +335,28 @@ func (a *api) guestIPs(ctx context.Context, g Guest) []string {
 		}
 	}
 	return ips
+}
+
+// configMACs: the MACs of a guest's network cards ("net0: virtio=BC:24:11:…,bridge=vmbr0" for VMs,
+// "net0: name=eth0,hwaddr=BC:24:11:…,…" for containers).
+func configMACs(cfg map[string]any) []string {
+	keys := make([]string, 0, len(cfg))
+	for k := range cfg {
+		if strings.HasPrefix(k, "net") && len(k) > 3 && k[3] >= '0' && k[3] <= '9' {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var out []string
+	for _, k := range keys {
+		v, _ := cfg[k].(string)
+		for _, f := range strings.Split(v, ",") {
+			_, val, ok := strings.Cut(f, "=")
+			if !ok || len(val) != 17 || strings.Count(val, ":") != 5 {
+				continue
+			}
+			out = append(out, strings.ToLower(val))
+		}
+	}
+	return out
 }

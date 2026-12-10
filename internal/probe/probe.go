@@ -130,6 +130,8 @@ type Probe struct {
 	OnTasks func(paths.TaskResponse)
 	// OnContact is called after every exchange with the brain (ok = it answered)
 	OnContact func(ok bool)
+	// Facts gathers what the probe reports about where it runs (nil = nothing)
+	Facts *Gatherer
 
 	mu      sync.Mutex
 	tasks   map[string]checks.Spec
@@ -164,7 +166,11 @@ func LocalAddrs() (mesh string, lan []string) {
 
 func (p *Probe) refresh(ctx context.Context) error {
 	mesh, lan := LocalAddrs()
-	resp, err := p.Transport.Tasks(ctx, paths.Hello{Version: p.Version, MeshIP: mesh, LANIPs: lan})
+	h := paths.Hello{Version: p.Version, MeshIP: mesh, LANIPs: lan}
+	if p.Facts != nil {
+		h.Facts = p.Facts.Report(ctx, lan)
+	}
+	resp, err := p.Transport.Tasks(ctx, h)
 	if p.OnContact != nil {
 		p.OnContact(err == nil)
 	}

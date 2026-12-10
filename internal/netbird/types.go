@@ -1,6 +1,10 @@
 package netbird
 
-import "time"
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
 
 // Snapshot is one read of the management API. Field sets are deliberately minimal and
 // contain no secrets (see package doc).
@@ -199,5 +203,35 @@ type ServiceTarget struct {
 	Options      struct {
 		DirectUpstream bool   `json:"direct_upstream"`
 		PathRewrite    string `json:"path_rewrite"`
+		// CustomHeaders keeps only the next-hop header of a header-routed proxy (detour); every other header –
+		// keys and secrets among them – is dropped while reading
+		CustomHeaders NextHop `json:"custom_headers"`
 	} `json:"options"`
+}
+
+// NextHopHeader is the header a header-routed reverse proxy in front of the real backend reads (detour).
+const NextHopHeader = "X-Detour-Target"
+
+// NextHop is the value of NextHopHeader in a target's custom headers ("" = none). Only that header is kept.
+type NextHop string
+
+func (n *NextHop) UnmarshalJSON(b []byte) error {
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		*n = ""
+		return nil
+	}
+	for k, v := range m {
+		if strings.EqualFold(k, NextHopHeader) {
+			*n = NextHop(v)
+		}
+	}
+	return nil
+}
+
+func (n NextHop) MarshalJSON() ([]byte, error) {
+	if n == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(map[string]string{NextHopHeader: string(n)})
 }
