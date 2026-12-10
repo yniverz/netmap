@@ -137,3 +137,59 @@ button.small{border:1px solid var(--border2);background:transparent;color:var(--
 #sitemap .mstop{cursor:pointer}
 #sitemap .msite.pin rect,#sitemap .manchor.pin rect{stroke:var(--accent);stroke-width:2}
 #sitemap .mstop.pin circle{stroke:var(--accent);stroke-width:3}
+/* Checks / Services pages: the list (left) and one target in full (right) */
+body.wide .sv-main{grid-template-columns:400px minmax(0,1fr)}
+body.wide #listCard{position:sticky;top:65px;height:calc(100vh - 81px);display:flex;flex-direction:column;padding:12px 0 0}
+body.wide #listCard>.sv-head,body.wide #listCard>.filters{padding:0 14px}
+body.wide .sv-right{padding:16px 20px}
+.fold{margin-left:auto;display:flex;gap:4px}
+body.wide #lq{flex:1;min-width:0}
+.crows{overflow:auto;flex:1;min-height:0;border-top:1px solid var(--border)}
+.crow{display:grid;grid-template-columns:10px minmax(0,1fr) 110px;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--border);cursor:pointer;border-left:3px solid transparent;outline:none}
+.crow:hover{background:var(--bg)}
+.crow.sel{border-left-color:var(--accent);background:var(--accent-bg)}
+.crow .dot{margin:0}
+.crow .ct{min-width:0;display:flex;flex-direction:column}
+.crow .n{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crow .s{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pd{display:inline-flex;gap:2px;margin-right:6px;vertical-align:0}
+.pd i{width:6px;height:6px;border-radius:50%;display:inline-block}
+.spark{display:block}
+.sparkv{fill:var(--accent)}
+.ghead{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border);cursor:pointer;user-select:none;font-size:13px;font-weight:600;background:var(--bg)}
+.ghead.l2{padding-left:22px;font-weight:500;font-size:12px;color:var(--muted);background:transparent}
+.ghead:hover{background:var(--accent-bg)}
+.ghead .caret{display:inline-block;width:10px;text-align:center;flex:none;color:var(--faint);transition:transform .1s}
+.ghead.open .caret{transform:rotate(90deg)}
+.ghead .gn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ghead .gc{display:flex;gap:8px;font-size:11px;font-weight:400;color:var(--muted)}
+.gs{display:inline-flex;align-items:center;gap:3px}
+.gs .dot{width:7px;height:7px;margin:0}
+.gbody .crow{padding-left:22px}
+.dhead{display:flex;align-items:flex-start;gap:10px}
+.dhead h2{flex:1;font-size:17px!important}
+.dhead h2 .dot{width:10px;height:10px;margin-right:8px}
+.xbtn{border:1px solid var(--border2);border-radius:7px;width:28px;height:28px;display:grid;place-items:center;color:var(--muted);text-decoration:none;font-size:16px;flex:none}
+.xbtn:hover{border-color:var(--accent);color:var(--accent)}
+.from{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:10px 0 4px}
+.from .muted{margin-right:4px}
+.fchip{font-size:12px;padding:2px 9px;border:1px solid var(--border2);border-radius:999px;color:var(--text);text-decoration:none;display:inline-flex;align-items:center;gap:2px}
+.fchip:hover{border-color:var(--accent)}
+.fchip.on{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
+.fchip .dot{width:7px;height:7px}
+.avail{display:flex;flex-wrap:wrap;gap:8px 22px;margin:12px 0 6px}
+.avail div{font-size:12px;color:var(--muted)}
+.avail b{display:block;font-size:19px;color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+.reason{font-size:13px;margin:4px 0 8px;color:var(--muted)}
+.reason b{font-weight:600;color:var(--text)}
+.reason.down b{color:var(--bad)}.reason.degraded b{color:var(--warn)}.reason.ok b{color:var(--on)}
+.chart{background:var(--bg);border:1px solid var(--border);border-radius:8px;margin:4px 0 6px}
+.chart svg{display:block;width:100%;height:auto}
+.prob[data-go]{cursor:pointer}
+@media (max-width:980px){
+  body.wide .sv-main{grid-template-columns:minmax(0,1fr)}
+  body.wide #listCard{position:static;height:auto;max-height:55vh}
+  .crow{grid-template-columns:10px minmax(0,1fr) 72px}
+  .crow .spark{width:72px}
+  .avail{gap:6px 16px}.avail b{font-size:16px}
+}

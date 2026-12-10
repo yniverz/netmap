@@ -133,6 +133,10 @@ type Brain struct {
 	skip     map[string]string  // check key -> why it is no longer run
 	noEcho   map[string]bool    // routers that never answer pings
 	evalAt   time.Time
+
+	sumMu    sync.Mutex // the check list's summaries, cached for a minute
+	sums     map[string]Summary
+	sumsAt   time.Time
 	notifyOK time.Time
 	notifyEr string
 	dirty    bool

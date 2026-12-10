@@ -181,5 +181,44 @@ function lossSVG(d, W, H, o = {}) {
   d.points.forEach(p => { if (p.loss <= 0) return; const xx = x(Date.parse(p.t)); if (xx < L) return; const h = p.loss * (H - B - 6); s += `<rect x="${xx}" y="${H - B - h}" width="${bw}" height="${h}" class="gloss"><title>${when(p.t)}: ${Math.round(p.loss * 100)}% loss</title></rect>`; });
   return s + '</svg>';
 }
-window.NetmapCharts = { INSTANT, incMarkFor, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG, jitterSVG, clipMark };
+// several paths' medians on top of each other (one line each), e.g. one target seen from every probe;
+// list = [{ d: series, color, label }]. Gaps (no answer, no data) break the line.
+function linesSVG(list, W, H, o = {}) {
+  const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[o.range || '1d'] * 36e5;
+  const all = list.flatMap(x => (x.d?.points || []).filter(p => p.ok && Date.parse(p.t) >= t0).map(p => p.med)).sort((a, b) => a - b);
+  if (!all.length) return '<div class="muted" style="padding:10px">No data in this range yet.</div>';
+  const ymax = Math.max(1, all[Math.min(all.length - 1, Math.floor(all.length * 0.98))] * 1.2);
+  const x = t => L + (t - t0) / (t1 - t0) * (W - L), y = v => (H - B) - Math.min(v, ymax) / ymax * (H - B - 6);
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, ymax, 'ms') + markSVG(W, H, L, B, t0, t1, o.marks);
+  list.forEach(({ d, color, label }) => {
+    // one point per ~3 px (the median of the medians in it), so several lines stay readable
+    const step = (d?.step || 60) * 1000, bs = Math.max(step, Math.ceil((t1 - t0) / ((W - L) / 3) / step) * step), by = new Map();
+    (d?.points || []).forEach(p => {
+      const t = Date.parse(p.t); if (t < t0) return;
+      const k = Math.floor(t / bs); let b = by.get(k); if (!b) by.set(k, b = []);
+      if (p.ok) b.push(p.med);
+    });
+    let path = '', last = null;
+    [...by.keys()].sort((a, b) => a - b).forEach(k => {
+      const m = by.get(k).sort((a, b) => a - b);
+      if (!m.length) { last = null; return; }
+      path += (last != null && k - last === 1 ? 'L' : 'M') + x((k + 0.5) * bs).toFixed(1) + ',' + y(median(m)).toFixed(1); last = k;
+    });
+    s += `<path d="${path}" fill="none" stroke="${color}" stroke-width="1.4" stroke-linejoin="round"><title>${esc(label)}</title></path>`;
+  });
+  return s + '</svg>';
+}
+// a small 24-hour sparkline: values in ms, -1 = no answer (red), -2 = no data (blank)
+function sparkSVG(sp, W, H) {
+  if (!sp || !sp.length) return `<svg class="spark" width="${W}" height="${H}"></svg>`;
+  const vals = sp.filter(v => v >= 0).sort((a, b) => a - b);
+  const max = Math.max(1, vals.length ? vals[Math.floor(vals.length * 0.95)] * 1.4 : 1), bw = W / sp.length;
+  let s = `<svg class="spark" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  sp.forEach((v, i) => {
+    if (v === -1) s += `<rect x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H}" class="gdown"/>`;
+    else if (v >= 0) s += `<rect x="${(i * bw).toFixed(1)}" y="${(H - 2 - Math.min(v, max) / max * (H - 4)).toFixed(1)}" width="${Math.max(1, bw - 0.5).toFixed(1)}" height="2" class="sparkv"/>`;
+  });
+  return s + '</svg>';
+}
+window.NetmapCharts = { INSTANT, incMarkFor, esc, fmtMs, when, INC_LABEL, INC_ICON, dur, RANGES, RANGE_H, LOSS_STEPS, lossColor, incMark, rangeFor, axes, buckets, markSVG, latencySVG, latencyStats, lossSVG, jitterSVG, clipMark, linesSVG, sparkSVG };
 })();

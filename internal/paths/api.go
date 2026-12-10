@@ -81,8 +81,10 @@ func (b *Brain) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *ht
 			http.Error(w, "no such check", http.StatusNotFound)
 			return
 		}
+		c.Avail = b.Availability(c.Key, time.Now())
 		writeJSON(w, c)
 	})
+	mux.HandleFunc("GET /api/v1/summary", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.Summaries(time.Now())) })
 	mux.HandleFunc("GET /api/v1/series", func(w http.ResponseWriter, r *http.Request) {
 		d, ok := ranges[r.URL.Query().Get("range")]
 		if !ok {
@@ -136,7 +138,7 @@ func (b *Brain) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *ht
 }
 
 var ranges = map[string]time.Duration{"1h": time.Hour, "3h": 3 * time.Hour, "1d": 24 * time.Hour, "7d": 7 * 24 * time.Hour,
-	"30d": 30 * 24 * time.Hour, "180d": 180 * 24 * time.Hour, "1y": 365 * 24 * time.Hour}
+	"30d": 30 * 24 * time.Hour, "180d": 180 * 24 * time.Hour, "1y": 365 * 24 * time.Hour, "5y": 5 * 365 * 24 * time.Hour}
 
 // SetRule sets (or, when empty, removes) the rule of a component or check.
 func (b *Brain) SetRule(target string, r Rule) {
@@ -400,11 +402,12 @@ func (b *Brain) Checks() []CheckView {
 // CheckDetail is one path in full.
 type CheckDetail struct {
 	CheckView
-	Labels map[string]string `json:"labels"`
-	States map[string]string `json:"states"` // component -> problem kind blaming it
-	Recent []obs             `json:"recent"`
-	Routes []RouteEntry      `json:"routes,omitempty"`
-	Cert   time.Time         `json:"cert,omitzero"`
+	Labels map[string]string  `json:"labels"`
+	States map[string]string  `json:"states"` // component -> problem kind blaming it
+	Recent []obs              `json:"recent"`
+	Routes []RouteEntry       `json:"routes,omitempty"`
+	Cert   time.Time          `json:"cert,omitzero"`
+	Avail  map[string]float64 `json:"avail,omitempty"` // "1d"/"7d"/"30d" -> share answered, -1 = no data
 }
 
 // Check returns one path in detail.

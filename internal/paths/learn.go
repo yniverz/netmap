@@ -168,7 +168,9 @@ func (b *Brain) providerRouters(t *Topology) map[string]string {
 		}
 		in := func(l []string, ip string) bool { return slices.Contains(l, ip) }
 		// candidates in the order of the shortest trace (all start at the same uplink), shared by all traces
-		sort.Slice(tr, func(i, j int) bool { return len(tr[i]) < len(tr[j]) || len(tr[i]) == len(tr[j]) && strings.Join(tr[i], ",") < strings.Join(tr[j], ",") })
+		sort.Slice(tr, func(i, j int) bool {
+			return len(tr[i]) < len(tr[j]) || len(tr[i]) == len(tr[j]) && strings.Join(tr[i], ",") < strings.Join(tr[j], ",")
+		})
 		for _, ip := range tr[0] {
 			shared := true
 			for _, l := range tr[1:] {

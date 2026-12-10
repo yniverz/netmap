@@ -4,7 +4,7 @@
 'use strict';
 const C = window.NetmapCharts, esc = C.esc, fmtMs = C.fmtMs;
 const $ = s => document.querySelector(s);
-let S = null, T = null, CHECKS = null, checksAt = 0, range = '1d', ROUTES = null, routesAt = 0;
+let S = null, T = null, CHECKS = null, checksAt = 0, range = '1d', ROUTES = null, routesAt = 0, SUM = null, sumAt = 0, sumBusy = false;
 let MODE = (() => { try { return localStorage.getItem('netmap.mapmode') || 'sites'; } catch (e) { return 'sites'; } })();
 const LAYERS = [['public', 'public'], ['mesh', 'mesh'], ['gateway', 'gateways'], ['routed', 'routed LAN']];
 const ago = t => { if (!t) return '–'; const s = (Date.now() - Date.parse(t)) / 1000; return s < 90 ? Math.round(s) + ' s ago' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
@@ -28,11 +28,16 @@ async function load(force) {
     for (const k of ['components', 'hosts', 'services', 'matrix', 'internet']) S[k] ||= {};
     S.problems.forEach(p => { p.explains ||= []; p.components ||= []; });
     if (force || needChecks() || Date.now() - checksAt > 60000) { CHECKS = await get('api/v1/checks'); checksAt = Date.now(); }
+    if (listPage() && !sumBusy && (!SUM || Date.now() - sumAt > 60000)) {
+      sumBusy = true;
+      get('api/v1/summary').then(x => { SUM = x; sumAt = Date.now(); if (listPage()) render(); }).catch(() => {}).finally(() => { sumBusy = false; });
+    }
     if (MODE !== 'sites' && (force || !ROUTES || Date.now() - routesAt > 60000)) { ROUTES = await get('api/v1/routes'); routesAt = Date.now(); }
     renderStatus(); render();
   } catch (e) { $('#status').textContent = String(e.message || e); $('#status').classList.add('bad'); }
 }
-const needChecks = () => /^#(view=(services|checks)|host=|service=|cell=|site=)/.test(location.hash) && !CHECKS;
+const needChecks = () => /^#(view=(services|checks)|checks|services|host=|service=|cell=|site=)/.test(location.hash) && !CHECKS;
+const listPage = () => { const k = route().k; return k === 'checks' || k === 'services' ? k : ''; };
 function renderStatus() {
   const silent = S.probes.filter(p => p.silent), open = S.problems.filter(p => p.state === 'open');
   const st = $('#status');
@@ -43,13 +48,21 @@ function renderStatus() {
 
 // ---------- routing ----------
 function route() {
+  // the list pages: #checks[/<target>[/<check key>]], #services[/<domain>[/<check key>]] (parts URI-encoded)
+  const m = location.hash.slice(1).match(/^(checks|services)(?:\/([^/]*)(?:\/(.*))?)?$/);
+  if (m) return { k: m[1], v: m[2] ? decodeURIComponent(m[2]) : '', sel: m[3] ? decodeURIComponent(m[3]) : '' };
   const h = decodeURIComponent(location.hash.slice(1)), [k, ...rest] = h.split('='), v = rest.join('=');
+  if (k === 'view' && (v === 'checks' || v === 'services')) return { k: v, v: '', sel: '' }; // old links
+  if (k === 'service') return { k: 'services', v, sel: '' };
   return { k: k || '', v };
 }
+const pageHash = (page, id, key) => '#' + page + (id ? '/' + encodeURIComponent(id) + (key ? '/' + encodeURIComponent(key) : '') : '');
 function render() {
   if (!S || !T) return;
-  const r = route(), view = r.k === 'view' ? r.v : 'overview';
+  const r = route(), page = listPage(), view = page || (r.k === 'view' ? r.v : 'overview');
   document.querySelectorAll('#subnav a').forEach(a => a.classList.toggle('on', a.dataset.view === view));
+  document.body.classList.toggle('wide', !!page);
+  if (page) { $('#mapCard').hidden = true; $('#matrixCard').hidden = true; $('#listCard').hidden = false; drawTargets(page, r); drawTargetPage(page, r); return; }
   const overview = view === 'overview';
   $('#mapCard').hidden = !overview; $('#matrixCard').hidden = !overview; $('#listCard').hidden = overview;
   if (overview) { drawMap(); drawMatrix(); } else drawList(view);
@@ -262,6 +275,10 @@ function drawMatrix() {
 $('#matrix').addEventListener('click', e => { const td = e.target.closest('[data-href]'); if (td) location.hash = td.dataset.href; });
 
 // ---------- right panel ----------
+// open before pending before closed; down before the rest; newest first
+const PSTATE = { open: 0, pending: 1, closed: 2 };
+const byProblem = (a, b) => (PSTATE[a.state] ?? 1) - (PSTATE[b.state] ?? 1) || (a.state !== 'closed' && (a.kind === 'down') !== (b.kind === 'down') ? (a.kind === 'down' ? -1 : 1) : 0) ||
+  Date.parse(b.closed || b.first_seen) - Date.parse(a.closed || a.first_seen);
 function problemCard(p) {
   const open = p.state !== 'closed';
   return `<div class="prob k-${esc(p.kind)}${open ? '' : ' closed'}" data-href="#problem=${p.id}"><div class="pt">${KIND_ICON[p.kind] || ''} ${esc(p.title)}` +
@@ -269,7 +286,7 @@ function problemCard(p) {
     `<div class="ps">${open ? 'since ' + time(p.first_seen) : time(p.first_seen) + ' – ' + time(p.closed).split(', ').pop()} · ${p.explains.length} paths${p.from?.length ? ' · seen from ' + esc(p.from.join(', ')) : ''}</div></div>`;
 }
 function overviewPanel() {
-  const cur = S.problems.filter(p => p.state !== 'closed'), past = S.problems.filter(p => p.state === 'closed');
+  const cur = S.problems.filter(p => p.state !== 'closed').sort(byProblem), past = S.problems.filter(p => p.state === 'closed').sort(byProblem);
   let h = (S.health || []).length ? `<div class="banner">Monitoring itself: ${esc(S.health.join('; '))}</div>` : '';
   h += `<h2>Problems</h2>`;
   h += cur.length ? `<div class="plist">${cur.map(problemCard).join('')}</div>` : `<div class="ok-banner">Everything measured looks normal.</div>`;
@@ -298,7 +315,7 @@ async function checkPanel(key) {
   let d;
   try { d = await get('api/v1/check?key=' + encodeURIComponent(key)); } catch (e) { return `<div class="empty-note">No such check.</div>`; }
   const v = d.verdict || {};
-  let h = `<div class="muted"><a class="lnk" data-back="1">← back</a></div><h2>${esc(d.name)}</h2>`;
+  let h = `<div class="muted"><a class="lnk" data-back="1">← back</a> · <a class="lnk" href="${pageHash('checks', d.id, key)}">full page →</a></div><h2>${esc(d.name)}</h2>`;
   h += `<div class="muted">${esc(KIND_LABEL[d.kind] || d.kind)} · ${esc(d.kind === 'report' ? '' : (d.check_kind || '') + ' ')}${esc(d.target || '')}${d.port ? ':' + d.port : ''} · from ${esc(d.probe)} (${esc(siteLabel(d.from))}) · every ${d.interval} s</div>`;
   h += `<h3>State</h3><div><span class="dot bg-${stCls(v.state)}"></span>${esc(v.state || 'unknown')}${v.med ? ' · median ' + esc(fmtMs(v.med)) : ''}${v.base ? ' (normal ' + esc(fmtMs(v.base)) + ')' : ''}${v.loss_pct ? ' · ' + v.loss_pct.toFixed(1) + ' % loss' : ''}${v.err ? ' · ' + esc(v.err) : ''}</div>`;
   h += `<h3>Path</h3><div class="chain">${d.path.map((c, i) => (i ? '<span class="ar">→</span>' : '') + `<span class="cp k-${esc(d.states[c] || '')}" title="${esc(c)}">${esc(d.labels[c] || c)}</span>`).join('')}</div>`;
@@ -337,6 +354,7 @@ function sitePanel(id) {
     (s.router ? `<dt>router</dt><dd>${esc(hostLabel(s.router))}</dd>` : '') + (s.gateways?.length ? `<dt>gateways</dt><dd>${esc(s.gateways.map(hostLabel).join(', '))}</dd>` : '') +
     (s.ranges?.length ? `<dt>LAN</dt><dd>${esc(s.ranges.join(', '))}</dd>` : '') + `<dt>probes</dt><dd>${esc((sv?.probes || []).join(', ') || 'none')}</dd></dl>`;
   const probs = S.problems.filter(p => p.state !== 'closed' && p.components.some(c => c.endsWith(':' + id) || c.includes(id + '~') || c.includes('~' + id) || host(c.split(':')[1])?.site === id));
+  probs.sort(byProblem);
   if (probs.length) h += `<h3>Problems here</h3><div class="plist">${probs.map(problemCard).join('')}</div>`;
   const inet = S.internet[id];
   if (inet) h += `<h3>Internet from here</h3><div><span class="dot bg-${stCls(inet.state)}"></span>${esc(inet.state)} · ${inet.med ? esc(fmtMs(inet.med)) : '–'} median to ${inet.n} anchor paths</div>`;
@@ -431,37 +449,229 @@ function drawList(view) {
   const box = $('#listCard');
   if (view === 'problems') {
     get('api/v1/problems?days=30').then(all => {
+      all.sort(byProblem);
       box.innerHTML = `<div class="sv-head"><h2>Problems, last 30 days</h2><span class="muted">${all.length}</span></div>` + (all.length ? `<div class="plist">${all.map(problemCard).join('')}</div>` : '<div class="empty-note">None.</div>');
     });
     return;
   }
-  if (!CHECKS) { box.innerHTML = '<div class="muted">loading…</div>'; return; }
-  if (view === 'services') {
-    const svcs = (T.services || []).filter(s => s.monitor);
-    const sitesWithProbes = S.sites.filter(s => s.probes?.length);
-    let h = `<div class="sv-head"><h2>Services</h2><span class="muted">end to end from every site with a probe, and the backend from inside</span></div><table class="lst"><tr><th>service</th>${sitesWithProbes.map(s => `<th>${esc(s.label)}</th>`).join('')}<th>backend</th><th>verdict</th></tr>`;
-    svcs.sort((a, b) => verdictFor(b).bad - verdictFor(a).bad || a.domain.localeCompare(b.domain)).forEach(s => {
-      const v = verdictFor(s);
-      h += `<tr class="row" data-href="#service=${esc(s.domain)}"><td>${esc(s.domain)}</td>` + sitesWithProbes.map(site => {
-        const cs = v.e2e.filter(c => c.from === site.id);
-        return `<td class="dots">${cs.map(c => `<span class="dot bg-${stCls(c.verdict?.state)}" title="${esc(c.probe + ': ' + (c.verdict?.state || ''))}"></span>`).join('') || '<span class="muted">–</span>'}</td>`;
-      }).join('') + `<td class="dots">${v.be.map(c => `<span class="dot bg-${stCls(c.verdict?.state)}" title="${esc(c.probe)}"></span>`).join('') || '<span class="muted">–</span>'}</td><td>${esc(v.text)}</td></tr>`;
-    });
-    box.innerHTML = h + '</table>';
-    return;
-  }
-  // checks
-  // state filter: "not ok" by default (everything that needs a look), kept while the list refreshes
-  const q = box.querySelector('#cq')?.value || '', sel = box.querySelector('#cs')?.value ?? 'notok';
-  const match = st => sel === '' || st === sel || sel === 'notok' && st !== 'ok' || sel === 'bad' && ['down', 'degraded'].includes(st);
-  const rows = CHECKS.filter(c => match(c.verdict?.state || 'unknown') && (!q || (c.key + ' ' + c.name).toLowerCase().includes(q.toLowerCase())));
-  box.innerHTML = `<div class="sv-head"><h2>Checks</h2><span class="muted">${rows.length} of ${CHECKS.length}</span></div><div class="filters"><input id="cq" placeholder="filter" value="${esc(q)}"><select id="cs">${[['notok', 'not ok'], ['', 'all states'], ['bad', 'down or degraded'], ['down', 'down'], ['degraded', 'degraded'], ['unknown', 'unknown'], ['unproven', 'unproven'], ['ok', 'ok']].map(([o, l]) => `<option value="${o}"${o === sel ? ' selected' : ''}>${l}</option>`).join('')}</select></div>` +
-    (!rows.length && sel === 'notok' && !q ? '<div class="ok-banner">Every check is ok.</div>' : '') +
-    (rows.length || sel !== 'notok' || q ? checkRows(rows.slice(0, 600), [['check', c => esc(c.name)], ['kind', c => esc(KIND_LABEL[c.kind] || c.kind)], ['from', c => esc(c.probe)], ['state', vState], ['', vVal]]) : '');
-  const f = box.querySelector('#cq'); if (q) { f.focus(); f.setSelectionRange(q.length, q.length); }
 }
-$('#listCard').addEventListener('input', e => { if (e.target.id === 'cq' || e.target.id === 'cs') drawList('checks'); });
-$('#listCard').addEventListener('click', e => { const row = e.target.closest('[data-href]'); if (row) location.hash = row.dataset.href; });
+
+// ---------- Checks / Services pages: every target in a list (left), one in full (right) ----------
+// A target = one thing measured, with its checks from every probe that runs it (checks: same check id;
+// services: the end-to-end checks + the backend + L4 ports of one service).
+const FOLDER = { service: 'Services end to end', backend: 'Backends', local: 'Hosts', public: 'Between sites', mesh: 'Between sites', gateway: 'Between sites',
+  routed: 'Between sites', partner: 'Between sites', dns: 'Between sites', anchor: 'Internet and the way in', isp: 'Internet and the way in', entry: 'Internet and the way in',
+  l4: 'Proxy ports', extra: 'Extra checks', report: 'Probe reports' };
+const FOLDER_ORDER = ['Services end to end', 'Backends', 'Hosts', 'Between sites', 'Internet and the way in', 'Proxy ports', 'Extra checks', 'Probe reports'];
+const pct = v => v == null || v < 0 ? '–' : (v * 100).toFixed(2) + '%';
+const PRANGES = ['3h', '1d', '7d', '30d', '180d', '1y', '5y'];
+let CK = {}, TG = { page: '', list: [] }, PROBS = null, probsAt = 0, toDetail = false;
+let OPEN = (() => { try { return JSON.parse(localStorage.getItem('netmap.checks.open') || '{}') || {}; } catch (e) { return {}; } })();
+const saveOpen = () => { try { localStorage.setItem('netmap.checks.open', JSON.stringify(OPEN)); } catch (e) { } };
+let LQ = '', LSTATE = '';
+function sub2(c) { // second folder level
+  if (c.kind === 'backend' || c.kind === 'local') return siteLabel(c.to || c.from);
+  if (['public', 'mesh', 'gateway', 'routed', 'partner', 'dns'].includes(c.kind)) return 'to ' + siteLabel(c.to || c.subject);
+  return '';
+}
+function targets(page) {
+  CK = Object.fromEntries((CHECKS || []).map(c => [c.key, c]));
+  if (page === 'services') return (T.services || []).filter(s => s.monitor).map(s => {
+    const v = verdictFor(s), l4 = checksOf(c => c.kind === 'l4' && c.subject === s.domain);
+    return { id: s.domain, name: s.domain, folder: '', sub: '', keys: [...v.e2e, ...v.be, ...l4].map(c => c.key), svc: s, verdict: v };
+  });
+  const m = new Map();
+  (CHECKS || []).forEach(c => {
+    let t = m.get(c.id);
+    if (!t) m.set(c.id, t = { id: c.id, name: c.kind === 'report' ? 'Probe reports' : c.name, folder: FOLDER[c.kind] || 'Other', sub: sub2(c), keys: [] });
+    t.keys.push(c.key);
+  });
+  return [...m.values()];
+}
+const tChecks = t => t.keys.map(k => CK[k]).filter(Boolean);
+const tState = t => tChecks(t).reduce((a, c) => worst(a, c.verdict?.state || 'unknown'), '') || 'unknown';
+function tUp(t) { const u = tChecks(t).map(c => SUM?.[c.key]?.up).filter(v => v != null && v >= 0); return u.length ? Math.min(...u) : -1; }
+function tSpark(t) { // the probe that did worst over the day (lowest uptime, then the slowest)
+  const cs = tChecks(t).filter(c => SUM?.[c.key]);
+  cs.sort((a, b) => SUM[a.key].up - SUM[b.key].up || (b.verdict?.med || 0) - (a.verdict?.med || 0));
+  return cs.length ? SUM[cs[0].key].spark : null;
+}
+function medText(cs) {
+  const m = cs.map(c => c.verdict?.med).filter(v => v > 0).sort((a, b) => a - b);
+  if (!m.length) { const e = cs.find(c => c.verdict?.err)?.verdict.err; return e ? e.slice(0, 40) : ''; }
+  return m.length > 1 && m[m.length - 1] > m[0] * 1.25 + 1 ? fmtMs(m[0]) + ' – ' + fmtMs(m[m.length - 1]) : fmtMs(m[Math.floor(m.length / 2)]);
+}
+function trow(t, sel) {
+  const cs = tChecks(t), st = tState(t), up = tUp(t);
+  const main = t.svc ? cs.filter(c => c.kind === 'service') : cs; // a service's latency = end to end, not its backend
+  const subl = [t.verdict?.bad ? t.verdict.text : main.length > 1 ? main.length + ' probes' : 'from ' + (main[0]?.probe || '–'), medText(main.length ? main : cs), up >= 0 ? pct(up) + ' 24h' : ''].filter(Boolean).join(' · ');
+  const pd = cs.length > 1 ? `<span class="pd">${cs.map(c => `<i class="bg-${stCls(c.verdict?.state)}" title="${esc((c.kind === 'backend' && t.svc ? 'backend · ' : '') + c.probe + ': ' + (c.verdict?.state || 'unknown'))}"></i>`).join('')}</span>` : '';
+  return `<div class="crow${t.id === sel ? ' sel' : ''}" data-t="${esc(t.id)}" tabindex="-1"><span class="dot bg-${stCls(st)}" title="${esc(st)}"></span><span class="ct"><span class="n">${esc(t.name)}</span><span class="s">${pd}${esc(subl)}</span></span>${SUM ? C.sparkSVG(tSpark(t), 110, 24) : '<span></span>'}</div>`;
+}
+const RANKN = { down: 4, degraded: 3, unknown: 1, unproven: 1, ok: 0 };
+const byState = (a, b) => (RANKN[tState(b)] ?? 1) - (RANKN[tState(a)] ?? 1) || a.name.localeCompare(b.name);
+function counts(list) {
+  const n = {}; list.forEach(t => { const s = stCls(tState(t)); n[s] = (n[s] || 0) + 1; });
+  return ['down', 'degraded', 'ok', 'unknown'].filter(x => n[x]).map(x => `<span class="gs"><span class="dot bg-${x}"></span>${n[x]}</span>`).join('');
+}
+function drawTargets(page, r) {
+  const box = $('#listCard');
+  if (!CHECKS) { box.innerHTML = '<div class="muted">loading…</div>'; return; }
+  if (TG.page !== page) { LQ = ''; LSTATE = ''; }
+  TG = { page, list: targets(page) };
+  const q = LQ.toLowerCase();
+  const match = t => (!LSTATE || (LSTATE === 'notok' ? stCls(tState(t)) !== 'ok' : stCls(tState(t)) === LSTATE)) &&
+    (!q || (t.name + ' ' + t.id + ' ' + tChecks(t).map(c => c.probe + ' ' + (c.target || '')).join(' ')).toLowerCase().includes(q));
+  const rows = TG.list.filter(match).sort(byState);
+  const old = box.querySelector('.crows'), keep = old && box.dataset.page === page ? old.scrollTop : null;
+  let h = `<div class="sv-head"><h2>${page === 'services' ? 'Services' : 'Checks'}</h2><span class="muted">${rows.length < TG.list.length ? rows.length + ' of ' : ''}${TG.list.length}${page === 'checks' ? ' targets · ' + CHECKS.length + ' checks' : ''}</span>${page === 'checks' ? `<span class="fold"><button class="small" data-fold="1" title="open every folder">expand</button><button class="small" data-fold="0" title="close every folder">collapse</button></span>` : ''}</div>` +
+    `<div class="filters"><input id="lq" placeholder="filter" value="${esc(LQ)}" autocomplete="off"><select id="ls">${[['', 'all states'], ['notok', 'not ok'], ['down', 'down'], ['degraded', 'degraded'], ['unknown', 'no data / unproven'], ['ok', 'ok']].map(([o, l]) => `<option value="${o}"${o === LSTATE ? ' selected' : ''}>${l}</option>`).join('')}</select></div><div class="crows">`;
+  if (!rows.length) h += `<div class="empty-note">Nothing matches.</div>`;
+  else if (page === 'services') h += rows.map(t => trow(t, r.v)).join('');
+  else {
+    const filtered = !!(q || LSTATE);
+    const isOpen = (k, list) => k in OPEN && !filtered ? OPEN[k] : filtered || list.some(t => t.id === r.v || ['down', 'degraded'].includes(stCls(tState(t))));
+    FOLDER_ORDER.concat(['Other']).forEach(f => {
+      const fl = rows.filter(t => t.folder === f); if (!fl.length) return;
+      const o1 = isOpen(f, fl);
+      h += `<div class="ghead${o1 ? ' open' : ''}" data-g="${esc(f)}"><span class="caret">▸</span><span class="gn">${esc(f)}</span><span class="gc">${counts(fl)}</span></div>`;
+      if (!o1) return;
+      const subs = [...new Set(fl.map(t => t.sub))].sort();
+      if (subs.length === 1 && !subs[0]) { h += fl.map(t => trow(t, r.v)).join(''); return; }
+      subs.forEach(sb => {
+        const sl = fl.filter(t => t.sub === sb), k = f + '›' + sb, o2 = isOpen(k, sl);
+        h += `<div class="ghead l2${o2 ? ' open' : ''}" data-g="${esc(k)}"><span class="caret">▸</span><span class="gn">${esc(sb || 'other')}</span><span class="gc">${counts(sl)}</span></div>`;
+        if (o2) h += `<div class="gbody">${sl.map(t => trow(t, r.v)).join('')}</div>`;
+      });
+    });
+  }
+  const focus = document.activeElement?.id === 'lq';
+  box.innerHTML = h + '</div>'; box.dataset.page = page;
+  const cr = box.querySelector('.crows');
+  if (keep != null) cr.scrollTop = keep;
+  if (r.v && box.dataset.shown !== r.v) { box.dataset.shown = r.v; box.querySelector('.crow.sel')?.scrollIntoView({ block: 'nearest' }); }
+  if (focus) { const f = $('#lq'); f.focus(); f.setSelectionRange(LQ.length, LQ.length); }
+}
+$('#listCard').addEventListener('input', e => {
+  if (e.target.id === 'lq') LQ = e.target.value; else if (e.target.id === 'ls') LSTATE = e.target.value; else return;
+  const p = listPage(); if (p) drawTargets(p, route());
+});
+$('#listCard').addEventListener('click', e => {
+  const p = listPage(); if (!p) return;
+  const fb = e.target.closest('[data-fold]');
+  if (fb) { FOLDER_ORDER.forEach(f => { OPEN[f] = fb.dataset.fold === '1'; TG.list.filter(t => t.folder === f).forEach(t => { OPEN[f + '›' + t.sub] = fb.dataset.fold === '1'; }); }); saveOpen(); drawTargets(p, route()); return; }
+  const g = e.target.closest('[data-g]');
+  if (g) { OPEN[g.dataset.g] = !g.classList.contains('open'); saveOpen(); drawTargets(p, route()); return; }
+  const row = e.target.closest('[data-t]');
+  if (row) { const r = route(); toDetail = row.dataset.t !== r.v; location.hash = row.dataset.t === r.v ? pageHash(p) : pageHash(p, row.dataset.t); }
+});
+// ↑/↓ steps through the list, ←/→ through "seen from"
+document.addEventListener('keydown', e => {
+  const p = listPage(); if (!p || e.altKey || e.metaKey || e.ctrlKey || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  const r = route();
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    const rows = [...document.querySelectorAll('#listCard .crow')]; if (!rows.length) return;
+    const i = rows.findIndex(x => x.dataset.t === r.v), n = rows[i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+    e.preventDefault(); location.hash = pageHash(p, n.dataset.t); n.scrollIntoView({ block: 'nearest' });
+  } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && r.v) {
+    const t = TG.list.find(x => x.id === r.v), keys = t ? [''].concat(tChecks(t).map(c => c.key)) : [];
+    if (keys.length < 3) return; // one check: nothing to switch to
+    const i = Math.max(0, keys.indexOf(r.sel)), n = keys[(i + (e.key === 'ArrowRight' ? 1 : -1) + keys.length) % keys.length];
+    e.preventDefault(); location.hash = pageHash(p, r.v, n);
+  } else if (e.key === 'Escape' && r.v) location.hash = pageHash(p);
+});
+
+async function problemsAll() {
+  if (!PROBS || Date.now() - probsAt > 60000) { PROBS = await get('api/v1/problems?days=30').catch(() => PROBS || []); probsAt = Date.now(); PROBS.forEach(p => { p.explains ||= []; p.components ||= []; }); }
+  return PROBS;
+}
+const probMark = p => ({ t0: Date.parse(p.opened || p.first_seen), t1: p.closed ? Date.parse(p.closed) : Date.now(), open: p.state !== 'closed', kind: p.kind === 'down' ? 'down' : p.kind === 'cert' ? 'cert' : p.kind === 'loss' ? 'loss' : 'latency' });
+const chipLabel = (c, t) => (t.svc ? ({ backend: 'backend · ', l4: 'port · ' }[c.kind] || '') : '') + c.probe;
+let pageSeq = 0;
+async function drawTargetPage(page, r) {
+  const right = $('#right'), seq = ++pageSeq;
+  if (!CHECKS) { right.innerHTML = '<div class="muted">loading…</div>'; return; }
+  const t = r.v && TG.list.find(x => x.id === r.v);
+  if (!t) {
+    const bad = TG.list.filter(x => ['down', 'degraded'].includes(stCls(tState(x))));
+    right.innerHTML = `<h2>${page === 'services' ? 'Services' : 'Checks'}</h2><p class="muted">Pick one on the left (↑/↓ steps through the list, ←/→ through where it is seen from, Esc closes).</p>` +
+      (r.v ? `<div class="empty-note">“${esc(r.v)}” is not checked (any more).</div>` : '') +
+      `<h3>Needs a look (${bad.length})</h3>` + (bad.length ? `<div class="plist">${bad.sort(byState).map(x => `<div class="prob k-${stCls(tState(x)) === 'down' ? 'down' : 'latency'}" data-go="${esc(pageHash(page, x.id))}"><div class="pt">${esc(x.name)}</div><div class="ps">${esc(tChecks(x).filter(c => stCls(c.verdict?.state) !== 'ok').map(c => c.probe + ': ' + c.verdict?.state).join(', '))}</div></div>`).join('')}</div>` : '<div class="ok-banner">Everything is fine.</div>');
+    right.dataset.key = location.hash; return;
+  }
+  const cs = tChecks(t), sel = cs.find(c => c.key === r.sel) || (cs.length === 1 ? cs[0] : null);
+  const W = Math.max(320, right.clientWidth - 34);
+  const html = sel ? await checkFull(t, cs, sel, W) : await targetAll(t, cs, W);
+  if (seq !== pageSeq) return; // a newer page was asked for meanwhile
+  const keep = right.dataset.key === location.hash ? right.scrollTop : 0;
+  right.innerHTML = html; right.dataset.key = location.hash; right.scrollTop = keep;
+  // phones: the page sits below the list – take the user there after picking a row
+  if (toDetail) { toDetail = false; if (matchMedia('(max-width: 980px)').matches) right.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+}
+function pageHead(t, cs, sel) {
+  const st = sel ? sel.verdict?.state || 'unknown' : tState(t), page = listPage();
+  let h = `<div class="dhead"><h2><span class="dot bg-${stCls(st)}"></span>${esc(t.name)}</h2><a class="xbtn" href="${pageHash(page)}" title="close (Esc)">×</a></div>`;
+  const c = sel || cs[0];
+  if (c) {
+    const subj = host(c.subject) ? `<a class="lnk" href="#host=${esc(c.subject)}">host</a>` : site(c.subject) ? `<a class="lnk" href="#site=${esc(c.subject)}">site</a>` : '';
+    h += `<div class="muted mono">${sel ? `${esc(sel.check_kind || '')} ${esc(sel.target || '')}${sel.port ? ':' + sel.port : ''} · every ${sel.interval} s · ${esc(KIND_LABEL[sel.kind] || sel.kind)}` : `${esc(KIND_LABEL[c.kind] || c.kind)} · ${cs.length} check${cs.length > 1 ? 's' : ''}`}${subj ? ' · ' + subj : ''}${t.svc?.backend ? ` · <a class="lnk" href="#host=${esc(t.svc.backend.host)}">backend host</a>` : ''}</div>`;
+  }
+  if (t.svc) h += `<div class="reason ${t.verdict.bad ? 'down' : 'ok'}"><b>${t.verdict.bad ? 'problem' : 'fine'}:</b> ${esc(t.verdict.text === 'fine' ? `works end to end from ${t.verdict.e2e.length} probes${t.verdict.be.length ? ', backend answers' : ''}` : t.verdict.text)} <span class="muted">· cluster ${esc(t.svc.cluster)}${t.svc.reaches ? '' : ' · login in front (checks stop at the proxy)'}</span></div>`;
+  if (cs.length > 1) h += `<div class="from"><span class="muted">seen from</span><a class="fchip${sel ? '' : ' on'}" data-sel="" href="${pageHash(page, t.id)}">all</a>` +
+    cs.map(c => `<a class="fchip${sel === c ? ' on' : ''}" data-sel="${esc(c.key)}" href="${pageHash(page, t.id, c.key)}" title="${esc(siteLabel(c.from))}"><span class="dot bg-${stCls(c.verdict?.state)}"></span>${esc(chipLabel(c, t))}</a>`).join('') + `</div>`;
+  return h;
+}
+const rangeBar = () => `<div class="ranges">${PRANGES.map(x => `<button data-prange="${x}" class="${x === range ? 'on' : ''}">${x}</button>`).join('')}</div>`;
+const COLORS = ['#5B9BD5', '#EF9F27', '#5DCAA5', '#D4537E', '#9B8CF0', '#97C459', '#F0997B', '#C9C96A'];
+async function targetAll(t, cs, W) {
+  const datas = await Promise.all(cs.map(c => get(`api/v1/series?key=${encodeURIComponent(c.key)}&range=${range}`).catch(() => null)));
+  const lines = cs.map((c, i) => ({ d: datas[i], color: COLORS[i % COLORS.length], label: chipLabel(c, t) + ' (' + siteLabel(c.from) + ')' }));
+  let h = pageHead(t, cs, null) + rangeBar();
+  h += `<h3>Latency, median from each probe</h3><div class="chart">${C.linesSVG(lines, W, 210, { range })}</div><div class="legend2">${lines.map(l => `<span><i style="background:${l.color}"></i>${esc(l.label)}</span>`).join('')}</div>`;
+  h += `<h3>From each probe</h3><table class="lst"><tr><th></th><th>from</th><th>state</th><th>now</th><th>normal</th><th>loss</th><th>uptime 24h</th><th>24 h</th></tr>` + cs.map((c, i) => {
+    const v = c.verdict || {};
+    return `<tr class="row" data-href="${pageHash(listPage(), t.id, c.key)}"><td><i class="sw" style="background:${COLORS[i % COLORS.length]}"></i></td><td>${esc(chipLabel(c, t))} <span class="muted">${esc(siteLabel(c.from))}</span></td><td>${vState(c)}</td><td class="mono">${v.med ? esc(fmtMs(v.med)) : esc((v.err || '–').slice(0, 30))}</td><td class="mono">${v.base ? esc(fmtMs(v.base)) : '–'}</td><td class="mono">${v.loss_pct != null && v.loss_pct >= 0 ? v.loss_pct.toFixed(1) + '%' : '–'}</td><td class="mono">${pct(SUM?.[c.key]?.up)}</td><td>${SUM ? C.sparkSVG(SUM[c.key]?.spark, 110, 22) : ''}</td></tr>`;
+  }).join('') + '</table>';
+  const probs = (await problemsAll()).filter(p => p.explains.some(k => t.keys.includes(k))).sort(byProblem);
+  if (probs.length) h += `<h3>Problems it was part of (30 days)</h3><div class="plist">${probs.slice(0, 20).map(problemCard).join('')}</div>`;
+  return h;
+}
+async function checkFull(t, cs, c, W) {
+  const [d, ser, probs] = await Promise.all([get('api/v1/check?key=' + encodeURIComponent(c.key)).catch(() => null), get(`api/v1/series?key=${encodeURIComponent(c.key)}&range=${range}`).catch(() => null), problemsAll()]);
+  if (!d) return pageHead(t, cs, c) + `<div class="empty-note">This check is gone.</div>`;
+  const v = d.verdict || {}, mine = probs.filter(p => p.explains.includes(c.key)).sort(byProblem), marks = mine.map(probMark);
+  const lastOk = [...(d.recent || [])].reverse().find(o => o.ok), last = d.recent?.[d.recent.length - 1];
+  const hops = d.routes?.length ? d.routes[d.routes.length - 1].hops.length : 0;
+  let h = pageHead(t, cs, c);
+  h += `<div class="avail"><div>now<b>${last?.ok ? esc(fmtMs(last.med)) : last ? 'no answer' : '–'}</b></div><div>normal<b>${v.base ? esc(fmtMs(v.base)) : '–'}</b></div><div>loss<b>${v.loss_pct != null && v.loss_pct >= 0 ? v.loss_pct.toFixed(1) + '%' : '–'}</b></div>` +
+    ['1d', '7d', '30d'].map(x => `<div>uptime ${x}<b>${pct(d.avail?.[x])}</b></div>`).join('') + (d.cert ? `<div>certificate<b>${esc(d.cert.slice(0, 10))}</b></div>` : '') + (hops ? `<div>route<b>${hops} hops</b></div>` : '') + `</div>`;
+  const open = mine.filter(p => p.state !== 'closed');
+  h += `<div class="reason ${stCls(v.state)}"><b>${esc(v.state || 'unknown')}:</b> ${open.length ? open.map(p => `<a class="lnk" href="#problem=${p.id}">${esc(p.title)}</a>`).join(', ') : v.err ? esc(v.err) : v.state === 'ok' ? 'all fine' : v.state === 'unproven' ? 'not proven to work from here yet' : 'no verdict yet'}${!last?.ok && lastOk ? ` <span class="muted">· last answer ${ago(lastOk.t)}</span>` : ''}</div>`;
+  if (d.kind === 'report') return h + `<p class="muted">This path is the probe's reports reaching the brain – no latency history.</p>`;
+  h += rangeBar();
+  const inWin = marks.filter(m => (m.open ? Date.now() : m.t1) >= Date.now() - C.RANGE_H[range] * 36e5).length;
+  h += `<h3>Latency</h3><div class="chart">${C.latencySVG(ser, W, 200, { range, marks })}</div>${C.latencyStats(ser)}` +
+    `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${C.LOSS_STEPS.map(([, col, l]) => `<span><i style="background:${col}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span>${inWin ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>problems (${inWin})</span>` : ''}</div>`;
+  const jit = C.jitterSVG(ser, W, 110, { range, marks });
+  if (jit) h += `<h3>Jitter</h3><div class="chart">${jit}</div><div class="legend2"><span><i class="gjw" style="height:9px"></i>slowest echo above the median</span><span><i class="gjt" style="height:9px"></i>typical scatter</span><span><i style="height:0;border-top:1px dashed var(--accent);width:14px"></i>usual level</span></div>`;
+  h += `<h3>Packet loss</h3><div class="chart">${C.lossSVG(ser, W, 60, { range, marks }) || '<div class="muted" style="padding:10px">No data.</div>'}</div>`;
+  if (mine.length) h += `<h3>Problems it was part of (30 days)</h3><div class="plist">${mine.slice(0, 20).map(problemCard).join('')}</div>`;
+  h += `<h3>Path</h3><div class="chain">${d.path.map((x, i) => (i ? '<span class="ar">→</span>' : '') + `<span class="cp k-${esc(d.states[x] || '')}" title="${esc(x)}">${esc(d.labels[x] || x)}</span>`).join('')}</div>`;
+  if (d.recent?.length) h += `<h3>Last results</h3><table class="lst"><tr><th>time</th><th>result</th></tr>` + d.recent.slice(-10).reverse().map(o => `<tr><td>${esc(new Date(o.t).toLocaleTimeString())}</td><td><span class="dot bg-${o.ok ? 'ok' : 'down'}"></span>${o.ok ? esc(fmtMs(o.med)) + (o.sent > 1 ? ` · ${o.recv}/${o.sent}` : '') + (o.status ? ' · HTTP ' + o.status : '') : esc(o.err || 'no answer')}</td></tr>`).join('') + `</table>`;
+  if (d.routes?.length) {
+    const lr = d.routes[d.routes.length - 1];
+    h += `<h3>Route (since ${time(lr.first)}${d.routes.length > 1 ? `, ${d.routes.length - 1} earlier` : ''})</h3><div class="hops">${lr.hops.map(x => `${String(x.ttl).padStart(2)}  ${x.ip ? esc(x.ip) + (x.rtt ? '  ' + x.rtt.toFixed(1) + ' ms' : '') + (x.name ? '  ' + esc(x.name) : '') : '*'}`).join('<br>')}</div>`;
+    if (d.routes.length > 1) h += `<details><summary class="muted">earlier routes</summary>${d.routes.slice(0, -1).reverse().map(x => `<div class="muted" style="margin-top:6px">${time(x.first)} – ${time(x.last)}</div><div class="hops">${x.hops.map(y => esc(y.ip || '*')).join(' → ')}</div>`).join('')}</details>`;
+  }
+  return h;
+}
+$('#right').addEventListener('click', e => {
+  const p = listPage(); if (!p) return;
+  const rb = e.target.closest('[data-prange]');
+  if (rb) { range = rb.dataset.prange; drawTargetPage(p, route()); return; }
+  const go = e.target.closest('[data-go]'); if (go) location.hash = go.dataset.go;
+});
+window.addEventListener('resize', () => { const p = listPage(); if (p) { clearTimeout(window.__rsz); window.__rsz = setTimeout(() => drawTargetPage(p, route()), 200); } });
 
 load(true);
 setInterval(() => { if (!document.hidden) load(); }, 30000);

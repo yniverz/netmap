@@ -48,7 +48,8 @@ model + a no-build web UI.
   - `diagnose.go`: minimal cover per kind (down / loss / latency; latency clears only for shifts a path can see).
   - `problems.go` + `brain.go`: problem lifecycle (pending → open → closed: resolved / new normal / merged), messages,
     route-change evidence, rules (mute), persistence (`paths-state.json`, `problems.jsonl`, `series/*.nmts`).
-  - `api.go`: probe protocol (`POST /api/probe/{tasks,results,routes}`) and the UI API `/api/v1/*`.
+  - `api.go`: probe protocol (`POST /api/probe/{tasks,results,routes}`) and the UI API `/api/v1/*`; `summary.go`:
+    the check list's sparklines + uptime (all series, cached a minute) and a check's 1d/7d/30d availability.
   - Tests: `fixture_test.go` (a made-up network), `diagnose_test.go` (failure scenarios), `brain_test.go` (lifecycle,
     shifts, route evidence, new normal).
 - `internal/probe`: `netmap probe` (HTTP transport with mesh-first + public fallback, buffering, slots), `Local` transport
@@ -75,7 +76,12 @@ model + a no-build web UI.
   agreed prototype is kept outside the repo (site data). Arrows show the direction routes run. Click on a site/stop
   pins its highlight (hover rests) until a click elsewhere or on it again. The map pans/zooms inside its box, never
   the page.
-- Clicking a selected thing again unselects it. Lists of checks default to "not ok".
+- Clicking a selected thing again unselects it.
+- Checks / Services pages (`#checks[/<target>[/<key>]]`, `#services[/…]`): the list of every target on the left (one
+  row per thing measured, its probes as dots, sparkline + 24 h uptime from `/api/v1/summary`), folders open where
+  something is wrong; on the right the target in full – "seen from" chips (all = one median line per probe, or one
+  probe = the SmokePing-style page: figures, 3h–5y, latency + jitter + loss, problems as bands, path, route).
+  ↑/↓ steps through the list, ←/→ through the probes, Esc closes. Check lists inside panels default to "not ok".
 - Routers inside a site's own LAN belong to the site (by its LAN ranges), never hardcode hosts.
 
 ## Checks before committing
