@@ -616,10 +616,13 @@ function drawList(view) {
     return;
   }
   // checks
-  const q = box.querySelector('#cq')?.value || '', sel = box.querySelector('#cs')?.value || '';
-  const rows = CHECKS.filter(c => (!sel || c.verdict?.state === sel || (sel === 'bad' && ['down', 'degraded'].includes(c.verdict?.state))) && (!q || (c.key + ' ' + c.name).toLowerCase().includes(q.toLowerCase())));
-  box.innerHTML = `<div class="sv-head"><h2>Checks</h2><span class="muted">${rows.length} of ${CHECKS.length}</span></div><div class="filters"><input id="cq" placeholder="filter" value="${esc(q)}"><select id="cs">${['', 'bad', 'down', 'degraded', 'unknown', 'unproven', 'ok'].map(o => `<option value="${o}"${o === sel ? ' selected' : ''}>${o || 'all states'}</option>`).join('')}</select></div>` +
-    checkRows(rows.slice(0, 600), [['check', c => esc(c.name)], ['kind', c => esc(KIND_LABEL[c.kind] || c.kind)], ['from', c => esc(c.probe)], ['state', vState], ['', vVal]]);
+  // state filter: "not ok" by default (everything that needs a look), kept while the list refreshes
+  const q = box.querySelector('#cq')?.value || '', sel = box.querySelector('#cs')?.value ?? 'notok';
+  const match = st => sel === '' || st === sel || sel === 'notok' && st !== 'ok' || sel === 'bad' && ['down', 'degraded'].includes(st);
+  const rows = CHECKS.filter(c => match(c.verdict?.state || 'unknown') && (!q || (c.key + ' ' + c.name).toLowerCase().includes(q.toLowerCase())));
+  box.innerHTML = `<div class="sv-head"><h2>Checks</h2><span class="muted">${rows.length} of ${CHECKS.length}</span></div><div class="filters"><input id="cq" placeholder="filter" value="${esc(q)}"><select id="cs">${[['notok', 'not ok'], ['', 'all states'], ['bad', 'down or degraded'], ['down', 'down'], ['degraded', 'degraded'], ['unknown', 'unknown'], ['unproven', 'unproven'], ['ok', 'ok']].map(([o, l]) => `<option value="${o}"${o === sel ? ' selected' : ''}>${l}</option>`).join('')}</select></div>` +
+    (!rows.length && sel === 'notok' && !q ? '<div class="ok-banner">Every check is ok.</div>' : '') +
+    (rows.length || sel !== 'notok' || q ? checkRows(rows.slice(0, 600), [['check', c => esc(c.name)], ['kind', c => esc(KIND_LABEL[c.kind] || c.kind)], ['from', c => esc(c.probe)], ['state', vState], ['', vVal]]) : '');
   const f = box.querySelector('#cq'); if (q) { f.focus(); f.setSelectionRange(q.length, q.length); }
 }
 $('#listCard').addEventListener('input', e => { if (e.target.id === 'cq' || e.target.id === 'cs') drawList('checks'); });
