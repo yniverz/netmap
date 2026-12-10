@@ -37,8 +37,15 @@ type Problem struct {
 	Notified    bool      `json:"notified,omitempty"`
 	NotifiedAt  time.Time `json:"notified_at,omitzero"`
 	Peak        float64   `json:"peak,omitempty"` // loss % or extra ms at its worst
-	openAfter   time.Duration
-	sentTitle   string
+	// Outcome when closed: "resolved", "new normal" (a latency shift that stayed and became the normal level) or
+	// "merged" (part of a bigger cause)
+	Outcome string `json:"outcome,omitempty"`
+	// Routes: route changes on its paths around its start (also at the top of Evidence)
+	Routes []string `json:"routes,omitempty"`
+	// StartBase: each failing path's normal level when it joined the problem (a "new normal" is told by it)
+	StartBase map[string]float64 `json:"start_base,omitempty"`
+	openAfter time.Duration
+	sentComps []string
 }
 
 // Labeler names components for people.

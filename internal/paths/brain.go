@@ -418,12 +418,12 @@ func (b *Brain) baselines() {
 				losses = append(losses, p.Loss)
 			}
 		}
-		base, loss, ok := baseline(meds, losses)
+		base, spread, loss, ok := baseline(meds, losses)
 		b.mu.Lock()
 		if h := b.hist[k]; h != nil {
 			h.BaseAt = now
 			if ok {
-				h.Base, h.BaseLoss = base, loss
+				h.Base, h.Spread, h.BaseLoss = base, spread, loss
 			}
 		}
 		b.mu.Unlock()
@@ -503,7 +503,7 @@ func (b *Brain) reportVerdict(probe string, now time.Time) Verdict {
 	if p == nil || p.LastSeen.IsZero() {
 		return Verdict{State: Unknown}
 	}
-	v := Verdict{State: OK, Last: p.LastSeen, Loss: -1, Latency: -1}
+	v := Verdict{State: OK, Last: p.LastSeen} // reports say whether the way is open, nothing about loss or latency
 	if now.Sub(p.LastSeen) > SilentAfter {
 		v = Verdict{State: Down, Last: p.LastSeen, Err: "no report since " + p.LastSeen.Format("15:04")}
 	}
@@ -546,7 +546,18 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 		p.From = sitesOf(s.Explains, b.tasks, l)
 		p.Detail = b.detail(s)
 
-		p.Evidence = b.evidence(s, l)
+		p.Routes = b.routeChanges(s, p.FirstSeen, now)
+		p.Evidence = append(append([]string(nil), p.Routes...), b.evidence(s, l)...)
+		if s.Kind == PLatency {
+			if p.StartBase == nil {
+				p.StartBase = map[string]float64{}
+			}
+			for _, k := range s.Explains {
+				if _, ok := p.StartBase[k]; !ok && b.verdicts[k].Base > 0 {
+					p.StartBase[k] = b.verdicts[k].Base
+				}
+			}
+		}
 		p.Labels = map[string]string{}
 		for _, c := range s.Components {
 			p.Labels[c] = l.Label(c)
@@ -561,6 +572,11 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 		}
 		p.Title = titleOf(s.Kind, s.Components, p.Labels, p.Detail)
 		p.openAfter = openAfter(s.Kind, s.Components, b.tasks, s.Explains)
+		if s.Kind == PLatency && !b.bigJump(s) && len(p.Routes) == 0 {
+			// a small level shift without a route change opens only when it stays (the morning backup run that
+			// slows the LAN for ~20 min must not become a problem); a jump or a new route opens after 10 min
+			p.openAfter = max(p.openAfter, 40*time.Minute)
+		}
 		p.Silent = silentFor(s.Components, b.topo, b.tasks, s.Explains)
 		r := b.ruleFor(s.Components, s.Explains)
 		if r.OpenAfter > 0 {
@@ -574,11 +590,12 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 			b.dirty = true
 			if !p.Silent {
 				msgs = append(msgs, b.message(p, "open", now))
-				p.Notified, p.NotifiedAt, p.sentTitle = true, now, p.Title
+				p.Notified, p.NotifiedAt, p.sentComps = true, now, p.Components
 			}
-		} else if p.State == Open && p.Notified && p.Title != p.sentTitle && now.Sub(p.NotifiedAt) >= 10*time.Minute && !p.Silent {
+		} else if p.State == Open && p.Notified && !slices.Equal(p.Components, p.sentComps) && now.Sub(p.NotifiedAt) >= 10*time.Minute && !p.Silent {
+			// the cause changed (narrowed or widened) – not just its size
 			msgs = append(msgs, b.message(p, "update", now))
-			p.NotifiedAt, p.sentTitle = now, p.Title
+			p.NotifiedAt, p.sentComps = now, p.Components
 		}
 		if p.Kind == PLoss || p.Kind == PLatency {
 			p.Peak = max(p.Peak, b.peakOf(s))
@@ -589,7 +606,7 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 		if into := merged[p]; into != nil && !seen[p] {
 			// part of a bigger cause now: no message of its own (the bigger one says what is going on)
 			if p.State == Open {
-				p.State, p.Closed, p.Detail = Closed, now, fmt.Sprintf(" (merged into #%d)", into.ID)
+				p.State, p.Closed, p.Detail, p.Outcome = Closed, now, fmt.Sprintf(" (merged into #%d)", into.ID), "merged"
 				b.recent = append(b.recent, p)
 				b.logProblem(p)
 				if p.Notified && !into.Notified && into.State == Open {
@@ -604,7 +621,10 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 		case p.State == Pending && now.Sub(p.LastSeen) > 2*time.Minute:
 			// never became a problem
 		case p.State == Open && now.Sub(p.LastSeen) >= 5*time.Minute:
-			p.State, p.Closed = Closed, p.LastSeen
+			p.State, p.Closed, p.Outcome = Closed, p.LastSeen, "resolved"
+			if p.Kind == PLatency && b.stillShifted(p) {
+				p.Outcome = "new normal"
+			}
 			if p.Notified {
 				msgs = append(msgs, b.message(p, "closed", now))
 			}
@@ -660,6 +680,114 @@ func (b *Brain) ruleFor(comps, explains []string) Rule {
 		}
 	}
 	return r
+}
+
+// bigJump: one of the suspect's paths is slow by the coarse rule (not just a small level shift).
+func (b *Brain) bigJump(s Suspect) bool {
+	for _, k := range s.Explains {
+		if b.verdicts[k].LatBig {
+			return true
+		}
+	}
+	return false
+}
+
+// stillShifted: a latency problem's paths are still at least half its peak above where they were when it began –
+// it went away because the normal level caught up, not because the paths got faster again.
+func (b *Brain) stillShifted(p *Problem) bool {
+	if p.Peak <= 0 {
+		return false
+	}
+	var shifts []float64
+	for k, base := range p.StartBase {
+		if v := b.verdicts[k]; v.Med > 0 && base > 0 {
+			shifts = append(shifts, v.Med-base)
+		}
+	}
+	if len(shifts) == 0 {
+		return false
+	}
+	sort.Float64s(shifts)
+	return shifts[len(shifts)/2] >= p.Peak/2
+}
+
+// routeChanges: traceroutes through the suspect's components (or of its failing checks) that changed from 15 min
+// before the problem began until now – evidence, never a problem of their own.
+func (b *Brain) routeChanges(s Suspect, since, now time.Time) []string {
+	comps := map[string]bool{}
+	ids := map[string]bool{}
+	for _, c := range s.Components {
+		comps[c] = true
+		if id, ok := strings.CutPrefix(c, "check:"); ok {
+			ids["tr:"+id] = true
+		}
+	}
+	for _, k := range s.Explains {
+		if tk := b.tasks[k]; tk != nil {
+			ids["tr:"+tk.ID] = true
+		}
+	}
+	from := since.Add(-15 * time.Minute)
+	var keys []string
+	for k, tk := range b.tasks {
+		if !tk.Trace {
+			continue
+		}
+		hit := ids[tk.ID]
+		for _, c := range tk.Path {
+			hit = hit || comps[c]
+		}
+		if hit {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var out []string
+	for _, k := range keys {
+		tk, list := b.tasks[k], b.routes[k]
+		for i := len(list) - 1; i >= 1; i-- {
+			if list[i].First.Before(from) || list[i].First.After(now) {
+				continue
+			}
+			out = append(out, fmt.Sprintf("route %s → %s changed %s: %s", tk.Probe, tk.Target, list[i].First.Local().Format("15:04"), routeDiff(list[i-1].Hops, list[i].Hops)))
+			break
+		}
+		if len(out) == 3 {
+			break
+		}
+	}
+	return out
+}
+
+// routeDiff says in a few words where two routes part.
+func routeDiff(old, cur []checks.Hop) string {
+	name := func(h checks.Hop) string {
+		if h.IP == "" {
+			return "*"
+		}
+		if h.Name != "" {
+			return h.IP + " (" + h.Name + ")"
+		}
+		return h.IP
+	}
+	for i := 0; i < len(cur) || i < len(old); i++ {
+		var o, c checks.Hop
+		if i < len(old) {
+			o = old[i]
+		}
+		if i < len(cur) {
+			c = cur[i]
+		}
+		if o.IP == c.IP {
+			continue
+		}
+		d := fmt.Sprintf("hop %d now %s, was %s", i+1, name(c), name(o))
+		if len(cur) != len(old) {
+			d += fmt.Sprintf("; %d hops, were %d", len(cur), len(old))
+		}
+		return d
+	}
+	return "same hops, other answers"
 }
 
 func (b *Brain) peakOf(s Suspect) float64 {
@@ -737,6 +865,13 @@ func (b *Brain) message(p *Problem, what string, now time.Time) string {
 	var sb strings.Builder
 	switch what {
 	case "closed":
+		if p.Outcome == "new normal" {
+			fmt.Fprintf(&sb, "🔵 New normal: %s\nthe higher latency since %s stayed – it is the normal level now", strings.TrimPrefix(p.Title, "Slow: "), p.FirstSeen.Local().Format("15:04"))
+			for _, r := range p.Routes {
+				sb.WriteString("\n· " + r)
+			}
+			break
+		}
 		fmt.Fprintf(&sb, "🟢 Resolved: %s\nafter %s", p.Title, dur(p.Closed.Sub(p.FirstSeen)))
 	case "update":
 		fmt.Fprintf(&sb, "%s Now: %s\nsince %s", icon, p.Title, p.FirstSeen.Local().Format("15:04"))
@@ -861,7 +996,7 @@ func (b *Brain) load() {
 	}
 	b.problems, b.recent = st.Problems, st.Recent
 	for _, p := range b.problems {
-		p.sentTitle = p.Title
+		p.sentComps = p.Components
 	}
 	if st.Rules != nil {
 		b.rules = st.Rules

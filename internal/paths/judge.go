@@ -32,12 +32,14 @@ type obs struct {
 
 // history of one (check, probe).
 type history struct {
-	Ring     []obs     `json:"ring"`
-	EverOK   bool      `json:"ever_ok"`
-	Base     float64   `json:"base"`      // normal median latency (ms), 0 = not known yet
-	BaseLoss float64   `json:"base_loss"` // normal loss fraction
-	BaseAt   time.Time `json:"base_at,omitzero"`
-	Cert     time.Time `json:"cert,omitzero"`
+	Ring     []obs   `json:"ring"`
+	EverOK   bool    `json:"ever_ok"`
+	Base     float64 `json:"base"`      // normal median latency (ms), 0 = not known yet
+	BaseLoss float64 `json:"base_loss"` // normal loss fraction
+	// Spread: how much the median normally moves (robust standard deviation of the per-period medians, ms)
+	Spread float64   `json:"spread,omitempty"`
+	BaseAt time.Time `json:"base_at,omitzero"`
+	Cert   time.Time `json:"cert,omitzero"`
 }
 
 func (h *history) add(r checks.Result) {
@@ -63,9 +65,15 @@ func (h *history) add(r checks.Result) {
 
 // Verdict is the judgement of one path right now.
 type Verdict struct {
-	State   string    `json:"state"`
-	Loss    int       `json:"loss"`    // +1 high, -1 normal, 0 no vote
-	Latency int       `json:"latency"` // +1 high, -1 normal, 0 no vote
+	State   string `json:"state"`
+	Loss    int    `json:"loss"`    // +1 high, -1 normal, 0 no vote
+	Latency int    `json:"latency"` // +1 high, -1 normal, 0 no vote
+	// LatBig: high by the coarse rule (30 % + a few ms) – a jump, not just a small level shift
+	LatBig bool    `json:"lat_big,omitempty"`
+	Spread float64 `json:"spread,omitempty"`
+	// Tol: how small a shift this path can see (ms) – a path that looks normal rules a component out only for shifts
+	// bigger than this (an HTTP check is blind to +5 ms, a steady ping is not)
+	Tol     float64   `json:"tol,omitempty"`
 	LossPct float64   `json:"loss_pct"`
 	Med     float64   `json:"med"`
 	Base    float64   `json:"base"`
@@ -73,20 +81,20 @@ type Verdict struct {
 	Err     string    `json:"err,omitempty"`
 }
 
-// margins per check kind: degraded above base*hiF+hiA, normal below base*loF+loA
-func margins(kind string) (hiF, hiA, loF, loA float64) {
+// margins per check kind: a jump is above base*hiF+hiA; a level shift is above base + max(floor, 4×spread)
+func margins(kind string) (hiF, hiA, floor float64) {
 	switch kind {
 	case checks.Ping:
-		return 1.3, 3, 1.1, 1
+		return 1.3, 3, 1.5
 	case checks.TCP:
-		return 1.3, 5, 1.1, 2
+		return 1.3, 5, 3
 	default:
-		return 1.5, 50, 1.2, 20
+		return 1.5, 50, 30
 	}
 }
 
 func (h *history) judge(kind string, interval int, now time.Time) Verdict {
-	v := Verdict{State: Unknown, Base: h.Base}
+	v := Verdict{State: Unknown, Base: h.Base, Spread: h.Spread}
 	n := len(h.Ring)
 	if n == 0 {
 		return v
@@ -146,11 +154,14 @@ func (h *history) judge(kind string, interval int, now time.Time) Verdict {
 		sort.Float64s(meds)
 		v.Med = meds[len(meds)/2]
 		if h.Base > 0 {
-			hiF, hiA, loF, loA := margins(kind)
+			hiF, hiA, floor := margins(kind)
+			v.Tol = max(floor/2, 2*h.Spread)
 			switch {
 			case v.Med > h.Base*hiF+hiA:
-				v.Latency = 1
-			case v.Med < h.Base*loF+loA:
+				v.Latency, v.LatBig = 1, true
+			case v.Med > h.Base+max(floor, 4*h.Spread):
+				v.Latency = 1 // a level shift: small but clear for this path (it is normally steady)
+			case v.Med < h.Base+max(floor/2, 2*h.Spread):
 				v.Latency = -1
 			}
 		}
@@ -161,15 +172,22 @@ func (h *history) judge(kind string, interval int, now time.Time) Verdict {
 	return v
 }
 
-// median of medians from stored points (outages left out) and the usual loss; needs 60+ points.
-func baseline(meds, losses []float64) (float64, float64, bool) {
+// baseline: median of the per-period medians (outages left out), their robust spread (1.4826 × the median
+// absolute deviation) and the usual loss; needs 60+ points.
+func baseline(meds, losses []float64) (base, spread, loss float64, ok bool) {
 	if len(meds) < 60 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	sort.Float64s(meds)
-	b := meds[len(meds)/2]
+	base = meds[len(meds)/2]
+	dev := make([]float64, len(meds))
+	for i, m := range meds {
+		dev[i] = math.Abs(m - base)
+	}
+	sort.Float64s(dev)
+	spread = 1.4826 * dev[len(dev)/2]
 	sort.Float64s(losses)
 	// the usual loss: the 75th percentile of the per-period loss (single bad periods don't raise it)
-	l := losses[int(math.Min(float64(len(losses)-1), float64(len(losses))*0.75))]
-	return b, l, true
+	loss = losses[int(math.Min(float64(len(losses)-1), float64(len(losses))*0.75))]
+	return base, spread, loss, true
 }

@@ -219,3 +219,158 @@ func TestStaggeredDetection(t *testing.T) {
 		t.Fatalf("want one open problem and one message, got %d / %q", open, n.msgs)
 	}
 }
+
+func TestJudgeLevelShift(t *testing.T) {
+	h := &history{EverOK: true, Base: 8, Spread: 0.2}
+	at := time.Now()
+	set := func(med float64) Verdict {
+		h.Ring = nil
+		for i := range 5 {
+			h.add(checks.Result{Check: "x", Time: at.Add(time.Duration(i-5) * time.Minute), Sent: 5, Received: 5, Med: med})
+		}
+		return h.judge("ping", 60, at)
+	}
+	if v := set(13); v.Latency != 1 || v.LatBig {
+		t.Fatalf("+5 ms on a steady 8 ms path: a level shift, got %+v", v)
+	}
+	if v := set(20); v.Latency != 1 || !v.LatBig {
+		t.Fatalf("+12 ms: a jump, got %+v", v)
+	}
+	if v := set(8.5); v.Latency != -1 {
+		t.Fatalf("+0.5 ms: normal, got %+v", v)
+	}
+	if v := set(9.2); v.Latency != 0 {
+		t.Fatalf("+1.2 ms: no vote, got %+v", v)
+	}
+	h.Spread = 2 // a jittery path needs more
+	if v := set(13); v.Latency == 1 {
+		t.Fatalf("+5 ms on a path that moves ±2 ms is no shift, got %+v", v)
+	}
+}
+
+// feedMed: one round where every path answers with a latency of med(task)
+func feedMed(b *Brain, at time.Time, med func(*Task) float64) {
+	by := map[string][]checks.Result{}
+	for _, tk := range b.tasks {
+		if tk.Trace || tk.Kind == KReport {
+			continue
+		}
+		by[tk.Probe] = append(by[tk.Probe], checks.Result{Check: tk.ID, Time: at, Sent: 5, Received: 5, Med: med(tk)})
+	}
+	for p, rs := range by {
+		b.Results(p, rs)
+	}
+	b.mu.Lock()
+	for _, p := range b.probes {
+		p.LastSeen = at
+	}
+	b.mu.Unlock()
+}
+
+// a steady network learns its normal level; then every path through the VPS uplink gets 5 ms slower for good
+func shiftScenario(t *testing.T, routeChange bool) (*Brain, *fakeNotifier, func(int), func() *Problem, *bool) {
+	b, n := testBrain(t)
+	now := time.Now().Add(-6 * time.Hour)
+	base := func(*Task) float64 { return 8 }
+	feedMed(b, now, base)
+	b.mu.Lock()
+	for _, h := range b.hist {
+		h.Base, h.Spread = 8, 0.1
+	}
+	b.mu.Unlock()
+	on := true
+	shifted := func(tk *Task) float64 {
+		if on && slices.Contains(tk.Path, "uplink:v") {
+			return 13 // +5 ms: below the coarse rule (8 × 1.3 + 3 = 13.4) – a level shift only
+		}
+		return 8
+	}
+	if routeChange {
+		b.mu.Lock()
+		for k, tk := range b.tasks {
+			if tk.Trace && slices.Contains(tk.Path, "uplink:v") {
+				b.routes[k] = []RouteEntry{
+					{First: now.Add(-time.Hour), Last: now, Hops: []checks.Hop{{TTL: 1, IP: "192.0.2.254"}, {TTL: 2, IP: "198.51.100.1"}}, Reach: true},
+					{First: now.Add(time.Minute), Last: now.Add(time.Minute), Hops: []checks.Hop{{TTL: 1, IP: "192.0.2.254"}, {TTL: 2, IP: "203.0.113.77", Name: "ams.example.net"}, {TTL: 3, IP: "198.51.100.1"}}, Reach: true},
+				}
+			}
+		}
+		b.mu.Unlock()
+	}
+	run := func(minutes int) {
+		for range minutes {
+			now = now.Add(time.Minute)
+			feedMed(b, now, shifted)
+			b.Evaluate(context.Background(), now)
+		}
+	}
+	latency := func() *Problem {
+		for _, p := range append(append([]*Problem{}, b.problems...), b.recent...) {
+			if p.Kind == PLatency {
+				return p
+			}
+		}
+		return nil
+	}
+	return b, n, run, latency, &on
+}
+
+func TestSmallShiftOpensWhenItStays(t *testing.T) {
+	_, n, run, latency, _ := shiftScenario(t, false)
+	run(25)
+	p := latency()
+	if p == nil || p.State != Pending || !slices.Contains(p.Components, "uplink:v") {
+		t.Fatalf("after 25 min: want a pending latency problem on uplink:v, got %+v", p)
+	}
+	run(25)
+	if p := latency(); p.State != Open || len(n.msgs) != 1 || !strings.Contains(n.msgs[0], "Slow: VPS uplink") {
+		t.Fatalf("after 50 min: want it open with one message, got %s %q", p.State, n.msgs)
+	}
+	run(30)
+	if len(n.msgs) != 1 {
+		t.Fatalf("a growing or shrinking size is no update: %q", n.msgs)
+	}
+}
+
+func TestShiftWithRouteChangeOpensEarly(t *testing.T) {
+	_, n, run, latency, _ := shiftScenario(t, true)
+	run(14)
+	p := latency()
+	if p == nil || p.State != Open {
+		t.Fatalf("with a route change: want it open after ~11 min, got %+v", p)
+	}
+	if len(n.msgs) != 1 || !strings.Contains(n.msgs[0], "route ") || !strings.Contains(n.msgs[0], "hop 2 now 203.0.113.77 (ams.example.net)") {
+		t.Fatalf("message should carry the route change: %q", n.msgs)
+	}
+}
+
+func TestShiftBecomesNewNormal(t *testing.T) {
+	b, n, run, latency, _ := shiftScenario(t, true)
+	run(14)
+	b.mu.Lock() // the normal level catches up with the shift (in production: the 24 h median, ~12 h later)
+	for k, h := range b.hist {
+		if tk := b.tasks[k]; tk != nil && slices.Contains(tk.Path, "uplink:v") {
+			h.Base = 13
+		}
+	}
+	b.mu.Unlock()
+	run(8)
+	p := latency()
+	if p.State != Closed || p.Outcome != "new normal" {
+		t.Fatalf("want closed as new normal, got %s %q", p.State, p.Outcome)
+	}
+	if last := n.msgs[len(n.msgs)-1]; !strings.HasPrefix(last, "🔵 New normal: VPS uplink") {
+		t.Fatalf("last message: %q", last)
+	}
+}
+
+// a 25-minute bump without a route change (like a nightly backup run) never becomes a problem
+func TestShortSmallShiftStaysQuiet(t *testing.T) {
+	_, n, run, _, on := shiftScenario(t, false)
+	run(25)
+	*on = false
+	run(20)
+	if len(n.msgs) != 0 {
+		t.Fatalf("a short bump notified: %q", n.msgs)
+	}
+}

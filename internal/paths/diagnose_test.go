@@ -20,7 +20,11 @@ func scenario(t *testing.T, fail func(tk *Task) (state string, loss, lat int)) [
 		if st == "" {
 			st, loss, lat = OK, -1, -1
 		}
-		ev = append(ev, Evidence{Key: tk.Key(), Path: tk.Path, Verdict: Verdict{State: st, Loss: loss, Latency: lat}})
+		v := Verdict{State: st, Loss: loss, Latency: lat, Base: 10, Med: 10, Tol: 1}
+		if lat > 0 {
+			v.Med = 20
+		}
+		ev = append(ev, Evidence{Key: tk.Key(), Path: tk.Path, Verdict: v})
 	}
 	return Diagnose(ev)
 }

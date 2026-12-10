@@ -75,8 +75,13 @@ Per (check, probe) netmap keeps the recent results and a **normal level** learne
 - **down**: the last 2 results failed (1 for checks slower than every 2 min).
 - **loss**: windowed loss over the last 15 results ≥ 2 % above normal → degraded; < 0.5 % → normal; between = no
   vote (loss is too random to exonerate or blame on few samples).
-- **latency**: median of the last 5 results > normal × 1.3 + 3 ms (TCP + 5 ms, HTTP + 50 ms) → degraded;
-  < normal × 1.1 + 1 ms → normal; between = no vote.
+- **latency**: the median of the last 5 results against the normal level and its usual **spread** (robust
+  standard deviation of the per-period medians over 24 h). A **jump**: > normal × 1.3 + 3 ms (TCP + 5 ms, HTTP + 50 ms).
+  A **level shift**: > normal + max(floor, 4 × spread), floor 1.5 ms ping / 3 ms TCP / 30 ms HTTP – a steady 8 ms
+  path that moves to 13 ms is slow, a path that wanders ±2 ms is not. **Normal**: < normal + max(floor/2, 2 × spread);
+  between = no vote. That tolerance is also how small a shift the path can see.
+- Pings that end at a router (public addresses, router LAN addresses) don't vote on loss: routers drop echoes to
+  themselves under load.
 - **unproven**: a check that has never succeeded (a site whose public address never answers ping) carries no
   evidence until it has.
 - **silent**: a probe that hasn't reported for 3 minutes makes its checks unknown and adds a failed "probe → brain"
@@ -86,18 +91,25 @@ Per (check, probe) netmap keeps the recent results and a **normal level** learne
 
 Separately for **down**, **loss** and **latency**:
 
-1. `F` = paths in that state, `G` = paths that are clearly fine for it (for *down*: every path that got answers).
-2. Candidates = components on some `F` path that are on no `G` path.
+1. `F` = paths in that state, `G` = paths that are clearly fine for it (for *down*: every path that got answers;
+   the probe → brain report paths only vote on *down*).
+2. Candidates = components on some `F` path that are on no `G` path. For latency a `G` path rules a component out
+   only for `F` paths whose shift is bigger than its tolerance (an HTTP check blind to +5 ms clears nothing for a
+   +5 ms shift).
 3. Greedy minimal cover: pick the candidate covering most uncovered `F` paths; candidates covering exactly the same
    paths are one **suspect** with alternatives (e.g. "uplink or LAN of site X" when nothing in X can tell them apart).
 4. `F` paths no candidate explains become "unexplained" problems of their own (the check itself).
 
-Problems carry their evidence: the failing paths, the paths that cleared other components, peers NetBird shows
-offline in the suspect's site, route changes seen on the paths around the time.
+Problems carry their evidence: **route changes** on traceroutes through the suspect's components (or of its failing
+checks) from 15 min before it began – which hop changed, from what to what – then the failing paths and the peers
+NetBird shows offline in the suspect's site. Route changes alone never notify.
 
-A **problem** = suspect + kind. It opens when the same suspect is diagnosed for 2 minutes (down) or 10 minutes
-(loss/latency), notifies once, sends an update when its suspect is narrowed or widened, and closes after 5 minutes
-clear. Problems on `client` and `intermittent` hosts are shown, never notified (unless the host's rule says so);
+A **problem** = suspect + kind. It opens when the same suspect is diagnosed for 3 minutes (down), 10 minutes (loss,
+latency jumps, and level shifts that coincide with a route change) or 40 minutes (a level shift alone – a nightly
+backup run bumping the LAN for 20 minutes stays quiet). It notifies once, sends an update when its cause is narrowed
+or widened (not when only its size changes), and closes after 5 minutes clear: **resolved**, or – for a latency
+shift that is still there but has become the normal level (the 24 h median caught up) – **new normal**, said as such
+with the route change that caused it. Problems on `client` and `intermittent` hosts are shown, never notified (unless the host's rule says so);
 `off` guests are not checked.
 
 ## Brain watchdog

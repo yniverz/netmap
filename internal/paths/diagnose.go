@@ -30,22 +30,55 @@ type Suspect struct {
 }
 
 // Diagnose finds, per kind, the fewest components that explain every failing path without touching a path
-// that is fine.
+// that is fine. For latency a fine path rules a component out only for slow paths whose shift it could have
+// seen (its tolerance is smaller than their shift).
 func Diagnose(ev []Evidence) []Suspect {
 	var out []Suspect
 	for _, kind := range []string{PDown, PLoss, PLatency} {
 		bad := map[string][]string{}
-		cleared := map[string]bool{}
+		shift := map[string]float64{}
+		type fine struct {
+			path []string
+			tol  float64
+		}
+		var fines []fine
 		for _, e := range ev {
 			b, g := classify(kind, e.Verdict)
 			switch {
 			case b:
 				bad[e.Key] = e.Path
+				shift[e.Key] = e.Verdict.Med - e.Verdict.Base
 			case g:
-				for _, c := range e.Path {
-					cleared[c] = true
+				fines = append(fines, fine{e.Path, e.Verdict.Tol})
+			}
+		}
+		if len(bad) == 0 {
+			continue
+		}
+		var cleared func(c, k string) bool
+		if kind == PLatency {
+			byComp := map[string][]float64{} // component -> tolerances of the fine paths through it
+			for _, f := range fines {
+				for _, c := range f.path {
+					byComp[c] = append(byComp[c], f.tol)
 				}
 			}
+			cleared = func(c, k string) bool {
+				for _, tol := range byComp[c] {
+					if tol < shift[k] {
+						return true
+					}
+				}
+				return false
+			}
+		} else {
+			all := map[string]bool{}
+			for _, f := range fines {
+				for _, c := range f.path {
+					all[c] = true
+				}
+			}
+			cleared = func(c, _ string) bool { return all[c] }
 		}
 		out = append(out, cover(kind, bad, cleared)...)
 	}
@@ -70,14 +103,14 @@ func classify(kind string, v Verdict) (bad, good bool) {
 	}
 }
 
-func cover(kind string, bad map[string][]string, cleared map[string]bool) []Suspect {
+func cover(kind string, bad map[string][]string, cleared func(c, k string) bool) []Suspect {
 	if len(bad) == 0 {
 		return nil
 	}
 	covers := map[string]map[string]bool{} // component -> bad keys on paths through it
 	for k, path := range bad {
 		for _, c := range path {
-			if cleared[c] {
+			if cleared(c, k) {
 				continue
 			}
 			if covers[c] == nil {
