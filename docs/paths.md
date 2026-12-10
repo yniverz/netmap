@@ -161,6 +161,9 @@ reports it as silent.
 - **Site**: uplink → router → gateways / proxy instances / probes → hosts grouped by role, services hosted there.
 - **Path**: a check's component chain coloured by state, latency/loss chart, traceroute history.
 - **Services**: every service × probe site (end to end), its backend check, and the verdict (service / proxy / path).
+- **Routes / Hops** (buttons on the site map): the probes' latest traceroutes as one transit-map style graph (networks
+  or every router), sites at their `location`, coloured lanes per start site, bridges where links cross without
+  meeting; hover follows routes, a clicked site keeps its routes highlighted.
 - **Problems**: history. **Config**: the 0.x NetBird map (peers, groups, policies, …) unchanged.
 
 ## Settings

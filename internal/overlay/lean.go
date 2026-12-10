@@ -39,6 +39,8 @@ type LeanSite struct {
 	PublicName string `yaml:"public_name"` // DNS name the site is reached by from outside (see Box.PublicName)
 	// PublicCheck: how probes test the site's public address – "ping" (default) or "tcp <port>"
 	PublicCheck string `yaml:"public_check"`
+	// Location: where the site is ("52.52, 13.40"), for the route map
+	Location LatLon `yaml:"location"`
 }
 
 // LeanHost is something neither NetBird nor Proxmox knows. With an address inside a site's range it lands
@@ -70,6 +72,7 @@ type LeanExtend struct {
 	Hidden     bool     `yaml:"hidden"`
 	PublicName string   `yaml:"public_name"`   // DNS name the box is reached by from outside (see Box.PublicName)
 	Cluster    string   `yaml:"proxy_cluster"` // an instance of this NetBird proxy cluster runs here (see Box.ProxyCluster)
+	Location   LatLon   `yaml:"location"`      // with in_box: where that site is, for the route map
 }
 
 // LeanFlow: hops written as "from → to (kind)"; either side may be a list "[a, b]".
@@ -159,7 +162,7 @@ func parseLean(b []byte) (*Lean, error) {
 			l.Title = v.Value
 		case "sites":
 			return pairs(v, "sites", func(name string, sv *yaml.Node) error {
-				if err := strict(sv, "site "+name, "netbird_network", "note", "public_name", "public_check"); err != nil {
+				if err := strict(sv, "site "+name, "netbird_network", "note", "public_name", "public_check", "location"); err != nil {
 					return err
 				}
 				s := LeanSite{Name: name}
@@ -191,7 +194,7 @@ func parseLean(b []byte) (*Lean, error) {
 			})
 		case "add_to_known_boxes":
 			return pairs(v, "add_to_known_boxes", func(name string, ev *yaml.Node) error {
-				if err := strict(ev, "add_to_known_boxes "+name, "label", "subtitle", "note", "address", "in_box", "services_inside", "netbird_proxy", "peers_inside", "hidden", "public_name", "proxy_cluster"); err != nil {
+				if err := strict(ev, "add_to_known_boxes "+name, "label", "subtitle", "note", "address", "in_box", "services_inside", "netbird_proxy", "peers_inside", "hidden", "public_name", "proxy_cluster", "location"); err != nil {
 					return err
 				}
 				var e LeanExtend

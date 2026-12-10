@@ -113,6 +113,19 @@ button.small{border:1px solid var(--border2);background:transparent;color:var(--
 #sitemap .phop.shared circle{stroke:var(--text);stroke-width:2}
 #sitemap .plbl{fill:var(--text);font-size:10.5px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
 #sitemap .prtt{fill:var(--muted);font-size:9.5px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+/* route map (metro.js) */
+#sitemap .pdeck{fill:var(--panel);stroke:none}
+#sitemap .prail{fill:none;stroke:var(--muted);stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+#sitemap .msite{cursor:pointer}
+#sitemap .msite rect:first-child{fill:var(--host-fill);stroke:var(--border2)}
+#sitemap .msite.sel rect:first-child{stroke:var(--accent);stroke-width:2}
+#sitemap .manchor rect{fill:var(--panel);stroke:var(--border2);stroke-dasharray:4 3}
+#sitemap .mt1{fill:var(--text);font-size:15px;font-weight:600}
+#sitemap .mt2{fill:var(--muted);font-size:11px}
+#sitemap .mstop circle{fill:var(--panel);stroke:var(--text);stroke-width:2}
+#sitemap .mlbl{fill:var(--text);font-size:12px;paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
+#sitemap .mrtt{fill:var(--muted);font-size:11px;paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
+#sitemap.pdim .prail:not(.hi),#sitemap.phov .prail:not(.hov){opacity:.3}
 #sitemap.pdim .pe:not(.hi),#sitemap.phov .pe:not(.hov){opacity:.1}
 #sitemap.pdim .pn:not(.hi),#sitemap.phov .pn:not(.hov){opacity:.3}
 #sitemap.phov .pe.hov,#sitemap.pdim .pe.hi{opacity:1}

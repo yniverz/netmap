@@ -5,6 +5,7 @@ package overlay
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -79,6 +80,8 @@ type Box struct {
 	// PublicName: the DNS name this site / server is reached by from outside (e.g. a dynamic DNS name). netmap
 	// shows it and checks that it points at the public address NetBird sees the peers connect from.
 	PublicName string `yaml:"public_name"`
+	// Location: where this site is (latitude, longitude), for the route map
+	Location LatLon `yaml:"location"`
 	// ProxyCluster: an instance of this NetBird reverse-proxy cluster (its NB_PROXY_DOMAIN) runs on this box, so
 	// the cluster's L4 services (mode tcp/udp/tls) listen on the box's address. Several boxes may name the same
 	// cluster (redundant instances): each is checked.
@@ -234,5 +237,32 @@ func (o *Overlay) validate() error {
 			return fmt.Errorf("overlay: services.entry[%d] needs [from, to] or [from, to, style]", i)
 		}
 	}
+	return nil
+}
+
+// LatLon is a place on earth: latitude, longitude in degrees. Written "52.5200, 13.4050" or [52.5200, 13.4050].
+type LatLon []float64
+
+func (l *LatLon) UnmarshalYAML(n *yaml.Node) error {
+	var parts []string
+	switch n.Kind {
+	case yaml.ScalarNode:
+		parts = strings.Split(n.Value, ",")
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			parts = append(parts, c.Value)
+		}
+	default:
+		return fmt.Errorf("location: \"latitude, longitude\", e.g. \"52.52, 13.40\"")
+	}
+	if len(parts) != 2 {
+		return fmt.Errorf("location %q: \"latitude, longitude\", e.g. \"52.52, 13.40\"", n.Value)
+	}
+	lat, e1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	lon, e2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	if e1 != nil || e2 != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return fmt.Errorf("location %q: latitude -90…90, longitude -180…180", n.Value)
+	}
+	*l = LatLon{lat, lon}
 	return nil
 }

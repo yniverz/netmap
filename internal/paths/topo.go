@@ -23,11 +23,12 @@ const (
 
 // Site is a place with its own LAN and internet connection.
 type Site struct {
-	ID          string `json:"id"`
-	Label       string `json:"label"`
-	PublicIP    string `json:"public_ip,omitempty"`    // where NetBird sees its peers connect from
-	PublicName  string `json:"public_name,omitempty"`  // overlay public_name
-	PublicCheck string `json:"public_check,omitempty"` // how to test the public address: "ping" (default) or "tcp <port>"
+	ID          string    `json:"id"`
+	Label       string    `json:"label"`
+	PublicIP    string    `json:"public_ip,omitempty"`    // where NetBird sees its peers connect from
+	PublicName  string    `json:"public_name,omitempty"`  // overlay public_name
+	Location    []float64 `json:"location,omitempty"`     // latitude, longitude (overlay location), for the route map
+	PublicCheck string    `json:"public_check,omitempty"` // how to test the public address: "ping" (default) or "tcp <port>"
 	// PublicCheckSet: the overlay says how (otherwise the brain learns it)
 	PublicCheckSet bool     `json:"public_check_set,omitempty"`
 	Router         string   `json:"router,omitempty"`   // host id of its router box (kind router), if known
@@ -229,7 +230,7 @@ func BuildTopology(m *model.Model, ov *overlay.Overlay) *Topology {
 		if c.Kind != "site" || c.ID == "roaming" {
 			continue
 		}
-		s := &Site{ID: c.ID, Label: c.Label, PublicName: c.PublicName, PublicCheck: "ping", External: true}
+		s := &Site{ID: c.ID, Label: c.Label, PublicName: c.PublicName, PublicCheck: "ping", External: true, Location: c.Location}
 		if ls, ok := leanSites[strings.ToLower(c.Label)]; ok && ls.PublicCheck != "" {
 			s.PublicCheck, s.PublicCheckSet = ls.PublicCheck, true
 		}

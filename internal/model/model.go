@@ -70,6 +70,8 @@ type Container struct {
 	In    string `json:"in,omitempty"`
 	// PublicName: the DNS name this site is reached by from outside (overlay public_name)
 	PublicName string `json:"public_name,omitempty"`
+	// Location: latitude, longitude of the site (overlay location), for the route map
+	Location []float64 `json:"location,omitempty"`
 	Rect
 }
 
@@ -582,7 +584,7 @@ func (b *builder) box(x *overlay.Box, parent string) *layout.Item {
 		} else {
 			id = b.uniqueID("_box")
 		}
-		b.m.Containers = append(b.m.Containers, Container{ID: id, Kind: kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, PublicName: x.PublicName})
+		b.m.Containers = append(b.m.Containers, Container{ID: id, Kind: kind, Label: x.Label, Sub: x.Sub, Note: x.Note, In: parent, PublicName: x.PublicName, Location: x.Location})
 		b.register(x, id)
 		if x.ProxyCluster != "" {
 			b.m.ProxyInstances = append(b.m.ProxyInstances, ProxyInstance{Cluster: x.ProxyCluster, Box: id, Label: firstNonEmpty(x.Label, id), Address: normAddr(x.Address)})

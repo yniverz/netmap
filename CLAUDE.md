@@ -56,17 +56,23 @@ model + a no-build web UI.
   public address from Cloudflare's trace page, NetBird endpoints from a file a root job writes), `watchdog.go` (peer port `/peer`, probes of ≥ 2 sites report a missing brain once).
 - `internal/checks` (ping/TCP/HTTP/backend/DNS/traceroute, no root), `internal/tsdb` (round-robin series files),
   `internal/notify` (Telegram), `internal/server` (sync loop, `/api/model`, `/healthz/monitor`, mounts the brain's routes).
-- `web/static`: `index.html` + `sites.js` + `sites.css` = the Sites view (site map, Routes/Hops path diagram, matrix,
-  problems, checks, services); `config.html` + `app.js` + `app.css` = the configuration map; `charts.js` shared.
+- `web/static`: `index.html` + `sites.js` + `sites.css` = the Sites view (site map, matrix, problems, checks,
+  services); `metro.js` = the Routes/Hops route map (graph, metro layout, bridges, layout cache); `config.html` + `app.js` + `app.css` = the configuration map; `charts.js` shared.
 - `docs/paths.md` (monitoring design – keep it in step with the code), `docs/overlay.md` (overlay reference),
   `docs/roadmap.md` (0.x, superseded).
 
 ## UI conventions (owner feedback)
 
-- Route views are a **layered path diagram** (sources left, targets right, hops in columns; a site's way out next to
-  it, the way into a target next to it, transit merged in the middle). Keep crossings minimal: placeholder points for
-  links that skip columns, barycenter sweeps over all columns keeping the best, neighbour swaps. No crossing right at a
-  site box; nothing hidden under a box; a node must never look like a junction of lines it doesn't belong to.
+- Route views (Routes / Hops) are **one graph laid out like a transit map** (metro.js): every site, network/router and
+  internet target once; sites at their real coordinates (overlay `location`), a site's first hop beside it; lines only
+  horizontal / vertical / 45° on a 40 px grid; coloured lanes per start site side by side (never on top of each
+  other); placed by seeded simulated annealing + hill climb over a cost (crossings incl. on bends, lines through boxes,
+  shared tracks always worse than a crossing, lengths, labels); layout cached per graph, a changed graph starts from the
+  previous positions, computed in slices (the page never freezes). Where links cross without meeting: a **bridge** –
+  a deck in the card colour between two rails with flared ends, painted in order (after every line passing under it,
+  before its upper links), so lower lines end exactly at the rails at any angle; crossings close together share one.
+  No bridge at a station or under a box; a node must never look like a junction of lines it doesn't belong to. The
+  agreed prototype is kept outside the repo (site data).
 - Clicking a selected thing again unselects it. Lists of checks default to "not ok".
 - Routers inside a site's own LAN belong to the site (by its LAN ranges), never hardcode hosts.
 

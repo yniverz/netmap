@@ -68,7 +68,7 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 	var sites []*site
 	siteByName := map[string]*site{}
 	for _, ls := range l.Sites {
-		st := &site{name: ls.Name, box: &overlay.Box{ID: id(ls.Name), Label: ls.Name, Style: "site", Note: ls.Note, PublicName: ls.PublicName}}
+		st := &site{name: ls.Name, box: &overlay.Box{ID: id(ls.Name), Label: ls.Name, Style: "site", Note: ls.Note, PublicName: ls.PublicName, Location: ls.Location}}
 		for _, n := range s.Networks {
 			if !strings.EqualFold(n.Name, ls.Network) {
 				continue
@@ -290,6 +290,9 @@ func expandLean(l *overlay.Lean, s *netbird.Snapshot, pve []proxmox.Cluster) *ov
 		} else {
 			tb := topBox(e.Site)
 			tb.Children = append(tb.Children, group...)
+			if len(e.Location) == 2 {
+				tb.Location = e.Location
+			}
 		}
 	}
 	// NetBird host resources nothing else stands for (no listed host, no Proxmox guest or node, no extend

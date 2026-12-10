@@ -67,3 +67,22 @@ func TestLeanBackendCheckHint(t *testing.T) {
 		t.Fatalf("backend_check not read: %+v", h)
 	}
 }
+
+func TestLeanLocation(t *testing.T) {
+	ov, err := Parse([]byte("sites:\n  Alpha: { netbird_network: A0, location: \"52.5200, 13.4050\" }\n" +
+		"add_to_known_boxes:\n  vps: { in_box: Cloud, location: [48.1351, 11.5820] }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := ov.Lean.Sites[0].Location; len(l) != 2 || l[0] != 52.52 || l[1] != 13.405 {
+		t.Fatalf("site location: %v", l)
+	}
+	if l := ov.Lean.Extend[0].Location; len(l) != 2 || l[0] != 48.1351 {
+		t.Fatalf("box location: %v", l)
+	}
+	for _, bad := range []string{"\"48.9\"", "\"91, 9\"", "\"a, b\""} {
+		if _, err := Parse([]byte("sites:\n  Alpha: { netbird_network: A0, location: " + bad + " }\n")); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}
