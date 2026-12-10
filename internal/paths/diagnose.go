@@ -27,6 +27,9 @@ type Suspect struct {
 	Components  []string `json:"components"`
 	Explains    []string `json:"explains"`              // keys of the failing paths it explains
 	Unexplained bool     `json:"unexplained,omitempty"` // no component fits: the check itself
+	// Intermittent: slow at times – paths through it are slow while others through it are fine (latency only, see
+	// atTimes)
+	Intermittent bool `json:"intermittent,omitempty"`
 }
 
 // Diagnose finds, per kind, the fewest components that explain every failing path without touching a path
@@ -80,9 +83,55 @@ func Diagnose(ev []Evidence) []Suspect {
 			}
 			cleared = func(c, _ string) bool { return all[c] }
 		}
-		out = append(out, cover(kind, bad, cleared)...)
+		sus := cover(kind, bad, cleared)
+		if kind == PLatency {
+			sus = atTimes(sus, bad)
+		}
+		out = append(out, sus...)
 	}
 	return out
+}
+
+// atTimes groups slow paths left unexplained by a component they share although fine paths ruled it out: delay
+// that comes and goes (a busy line queueing in bursts) slows only the checks that probed during a burst, so other
+// checks through the same component stay fine. Without this every slow check would be a problem of its own. A
+// group needs at least 3 slow paths of at least 2 different checks; the rest stays one suspect per check.
+func atTimes(sus []Suspect, bad map[string][]string) []Suspect {
+	left := map[string][]string{}
+	var keep []Suspect
+	for _, s := range sus {
+		if !s.Unexplained {
+			keep = append(keep, s)
+			continue
+		}
+		for _, k := range s.Explains {
+			left[k] = bad[k]
+		}
+	}
+	if len(left) < 3 {
+		return sus
+	}
+	var grouped []Suspect
+	for _, s := range cover(PLatency, left, func(string, string) bool { return false }) {
+		ids := map[string]bool{}
+		for _, k := range s.Explains {
+			id, _, _ := strings.Cut(k, "|")
+			ids[id] = true
+		}
+		if s.Unexplained || len(s.Explains) < 3 || len(ids) < 2 {
+			continue // back to one suspect per check below
+		}
+		s.Intermittent = true
+		grouped = append(grouped, s)
+		for _, k := range s.Explains {
+			delete(left, k)
+		}
+	}
+	if len(grouped) == 0 {
+		return sus
+	}
+	rest := cover(PLatency, left, func(string, string) bool { return true }) // all per check
+	return append(append(keep, grouped...), rest...)
 }
 
 // classify says whether a verdict is bad or clearly fine for a kind.

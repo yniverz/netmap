@@ -610,6 +610,9 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 			}
 		}
 		p.Title = titleOf(s.Kind, s.Components, p.Labels, p.Detail)
+		if s.Intermittent { // some paths through it slow, others fine: delay that comes and goes
+			p.Title = strings.Replace(p.Title, "Slow: ", "Slow at times: ", 1)
+		}
 		p.openAfter = openAfter(s.Kind, s.Components, b.tasks, s.Explains)
 		if s.Kind == PLatency && !b.bigJump(s) && len(p.Routes) == 0 {
 			// a small level shift without a route change opens only when it stays (the morning backup run that
@@ -905,7 +908,7 @@ func (b *Brain) message(p *Problem, what string, now time.Time) string {
 	switch what {
 	case "closed":
 		if p.Outcome == "new normal" {
-			fmt.Fprintf(&sb, "🔵 New normal: %s\nthe higher latency since %s stayed – it is the normal level now", strings.TrimPrefix(p.Title, "Slow: "), p.FirstSeen.Local().Format("15:04"))
+			fmt.Fprintf(&sb, "🔵 New normal: %s\nthe higher latency since %s stayed – it is the normal level now", strings.TrimPrefix(strings.TrimPrefix(p.Title, "Slow at times: "), "Slow: "), p.FirstSeen.Local().Format("15:04"))
 			for _, r := range p.Routes {
 				sb.WriteString("\n· " + r)
 			}

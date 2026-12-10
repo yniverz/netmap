@@ -190,6 +190,44 @@ func TestLatencyOnRoute(t *testing.T) {
 	only(t, got, PLatency, "route:a~v")
 }
 
+// delay in bursts behind site b's uplink: some checks through it are slow, others (probed between the bursts) fine –
+// one suspect "slow at times" on the uplink instead of one per check
+func TestLatencyAtTimes(t *testing.T) {
+	n := 0
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "uplink:b") && tk.Kind != KAnchor && tk.Kind != KReport {
+			if n++; n%2 == 0 {
+				return Degraded, -1, 1
+			}
+		}
+		return "", 0, 0
+	})
+	only(t, got, PLatency, "uplink:b")
+	for _, s := range got {
+		if s.Kind == PLatency && !s.Intermittent {
+			t.Fatalf("want slow at times: %+v", s)
+		}
+	}
+}
+
+// two unrelated slow checks stay apart
+func TestLatencyAtTimesNeedsAGroup(t *testing.T) {
+	n := 0
+	got := scenario(t, func(tk *Task) (string, int, int) {
+		if through(tk, "uplink:b") && tk.Kind != KAnchor && tk.Kind != KReport {
+			if n++; n == 2 || n == 5 {
+				return Degraded, -1, 1
+			}
+		}
+		return "", 0, 0
+	})
+	for _, s := range got {
+		if s.Intermittent {
+			t.Fatalf("two slow paths are no group: %+v", s)
+		}
+	}
+}
+
 func TestNothingWrong(t *testing.T) {
 	if got := scenario(t, func(tk *Task) (string, int, int) { return "", 0, 0 }); len(got) != 0 {
 		t.Fatalf("want nothing, got %+v", got)

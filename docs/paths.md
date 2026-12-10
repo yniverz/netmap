@@ -131,7 +131,11 @@ Separately for **down**, **loss** and **latency**:
    +5 ms shift).
 3. Greedy minimal cover: pick the candidate covering most uncovered `F` paths; candidates covering exactly the same
    paths are one **suspect** with alternatives (e.g. "uplink or LAN of site X" when nothing in X can tell them apart).
-4. `F` paths no candidate explains become "unexplained" problems of their own (the check itself).
+4. Latency only, **slow at times**: delay that comes and goes (a busy line queueing in bursts) slows only the checks
+   that probed during a burst, so other paths through the same component stay fine and rule it out. Left-over slow
+   paths are therefore covered once more without that rule; a component explaining at least 3 of them from at least
+   2 different checks becomes one suspect titled "Slow at times: …" (e.g. "Slow at times: Site B uplink").
+5. `F` paths still unexplained become "unexplained" problems of their own (the check itself).
 
 Problems carry their evidence: **route changes** on traceroutes through the suspect's components (or of its failing
 checks) from 15 min before it began – which hop changed, from what to what – then the failing paths and the peers
