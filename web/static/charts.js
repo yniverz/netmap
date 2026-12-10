@@ -177,8 +177,9 @@ function lossSVG(d, W, H, o = {}) {
   if (!d || !d.points?.length) return '';
   const L = 38, B = 16, t1 = Date.now(), t0 = t1 - RANGE_H[o.range || '1d'] * 36e5;
   const x = t => L + (t - t0) / (t1 - t0) * (W - L), bw = Math.max(1, (W - L) * d.step * 1000 / (t1 - t0));
-  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, 100, '%') + markSVG(W, H, L, B, t0, t1, o.marks);
-  d.points.forEach(p => { if (p.loss <= 0) return; const xx = x(Date.parse(p.t)); if (xx < L) return; const h = p.loss * (H - B - 6); s += `<rect x="${xx}" y="${H - B - h}" width="${bw}" height="${h}" class="gloss"><title>${when(p.t)}: ${Math.round(p.loss * 100)}% loss</title></rect>`; });
+  const top = o.max || 1; // the scale's top as a share (o.max < 1 zooms in on small values)
+  let s = `<svg viewBox="0 0 ${W} ${H}">` + axes(W, H, L, B, t0, t1, top * 100, '%') + markSVG(W, H, L, B, t0, t1, o.marks);
+  d.points.forEach(p => { if (p.loss <= 0) return; const xx = x(Date.parse(p.t)); if (xx < L) return; const h = Math.min(1, p.loss / top) * (H - B - 6); s += `<rect x="${xx}" y="${H - B - h}" width="${bw}" height="${h}" class="gloss"><title>${when(p.t)}: ${Math.round(p.loss * 100)}% loss</title></rect>`; });
   return s + '</svg>';
 }
 // several paths' medians on top of each other (one line each), e.g. one target seen from every probe;

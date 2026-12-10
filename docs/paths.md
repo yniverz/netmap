@@ -163,9 +163,17 @@ reports it as silent.
 - **Sites** (start page): sites around the internet with their uplinks, the site × site path matrix (cell = worst
   of underlay / mesh / routed), open problems with evidence, probes and their last contact. The suspect of a
   problem is highlighted on the map, affected paths outlined.
-- **Site**: uplink → router → gateways / proxy instances / probes → hosts grouped by role, services hosted there.
+- **Site**: uplink → router → gateways / proxy instances / probes → hosts grouped by role, services hosted there, and
+  the site's **quality** (`/api/v1/site-quality?site=&scope=&range=`): every path that starts at the site, ends there
+  or passes its uplink / LAN (scopes all / from here / to here / inside; hosts that may be off left out) folded into
+  one SmokePing-style series. Per time slot: the smoke = 10th–90th percentile of the latency paths' (ping, TCP, DNS)
+  delay above their own normal (10th percentile of their medians over the range, at least 36 h), the line = the
+  median, coloured by the share of paths **not fine** – no answer, ≥ 10 % loss (except router pings), or a jump above
+  normal by the judge's coarse rule (a single minute scatters more than the levels the diagnosis compares). Quality =
+  share of path-slots that were fine, over the range and over the last 5 minutes. Problems at the site are bands.
 - **Path**: a check's component chain coloured by state, latency/loss chart, traceroute history.
-- **Services**: every service × probe site (end to end), its backend check, and the verdict (service / proxy / path).
+- **Checks / Services**: every target in a list (probes as dots, 24 h sparkline + uptime) and one in full – per probe
+  or all probes at once; services add their backend and the verdict (service / proxy / path).
 - **Routes / Hops** (buttons on the site map): the probes' latest traceroutes as one transit-map style graph (networks
   or every router), sites at their `location`, coloured lanes per start site, bridges where links cross without
   meeting, arrows in the direction the routes run (a lane used both ways gets arrows both ways); hover follows routes,

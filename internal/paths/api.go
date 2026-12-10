@@ -85,6 +85,19 @@ func (b *Brain) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *ht
 		writeJSON(w, c)
 	})
 	mux.HandleFunc("GET /api/v1/summary", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.Summaries(time.Now())) })
+	mux.HandleFunc("GET /api/v1/site-quality", func(w http.ResponseWriter, r *http.Request) {
+		d, ok := ranges[r.URL.Query().Get("range")]
+		if !ok {
+			d = 24 * time.Hour
+		}
+		scope := r.URL.Query().Get("scope")
+		switch scope {
+		case ScopeOut, ScopeIn, ScopeInside:
+		default:
+			scope = ScopeAll
+		}
+		writeJSON(w, b.SiteQuality(r.URL.Query().Get("site"), scope, d, time.Now()))
+	})
 	mux.HandleFunc("GET /api/v1/series", func(w http.ResponseWriter, r *http.Request) {
 		d, ok := ranges[r.URL.Query().Get("range")]
 		if !ok {

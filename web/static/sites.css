@@ -174,7 +174,7 @@ body.wide #lq{flex:1;min-width:0}
 .from{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:10px 0 4px}
 .from .muted{margin-right:4px}
 .fchip{font-size:12px;padding:2px 9px;border:1px solid var(--border2);border-radius:999px;color:var(--text);text-decoration:none;display:inline-flex;align-items:center;gap:2px}
-.fchip:hover{border-color:var(--accent)}
+.fchip{cursor:pointer}.fchip:hover{border-color:var(--accent)}
 .fchip.on{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
 .fchip .dot{width:7px;height:7px}
 .avail{display:flex;flex-wrap:wrap;gap:8px 22px;margin:12px 0 6px}

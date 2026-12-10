@@ -346,6 +346,33 @@ function checkRows(list, cols) {
 }
 const vState = c => `<span class="dot bg-${stCls(c.verdict?.state)}"></span>${esc(c.verdict?.state || 'unknown')}`;
 const vVal = c => c.verdict?.med ? esc(fmtMs(c.verdict.med)) + (c.verdict.loss_pct > 0.5 ? ' · ' + c.verdict.loss_pct.toFixed(1) + '%' : '') : (c.verdict?.err ? `<span class="muted">${esc(c.verdict.err.slice(0, 50))}</span>` : '');
+// a problem is about a site when one of its components is (uplink:x, lan:x, route:x~y, a box at the site …)
+const atSite = (p, id) => p.components.some(c => c.endsWith(':' + id) || c.includes(id + '~') || c.includes('~' + id) || host(c.split(':')[1])?.site === id);
+// site quality: every path from, to or through a site in one SmokePing-style chart (GET /api/v1/site-quality)
+let QSCOPE = 'all', QRANGE = '1d';
+const QHTML = {}, qkey = id => id + '|' + QSCOPE + '|' + QRANGE;
+const QSCOPES = [['all', 'all paths', 'every path that starts here, ends here or passes this site'], ['out', 'from here', "this site's probes to elsewhere"], ['in', 'to here', "other sites' probes to or through this site"], ['inside', 'inside', "this site's probes to its own hosts and services"]];
+async function drawQuality() {
+  const div = $('#squal'); if (!div) return;
+  const id = div.dataset.site, key = qkey(id), sc = QSCOPE, rg = QRANGE;
+  const [d, past] = await Promise.all([get(`api/v1/site-quality?site=${encodeURIComponent(id)}&scope=${sc}&range=${rg}`).catch(() => null), C.RANGE_H[rg] > 24 ? get('api/v1/problems?days=30').catch(() => []) : Promise.resolve([])]);
+  if (!div.isConnected || div.dataset.site !== id || key !== qkey(id)) return;
+  const W = Math.max(300, div.clientWidth);
+  const seen = new Set(), probs = [];
+  S.problems.concat(past || []).forEach(p => { p.components ||= []; if (!seen.has(p.id) && atSite(p, id)) { seen.add(p.id); probs.push(p); } });
+  const marks = probs.map(p => ({ t0: Date.parse(p.opened || p.first_seen), t1: p.closed ? Date.parse(p.closed) : Date.now(), open: p.state !== 'closed', kind: p.kind === 'down' ? 'down' : p.kind === 'loss' ? 'loss' : 'latency' }));
+  let h = `<div class="from">${QSCOPES.map(([v, l, t]) => `<a class="fchip${v === sc ? ' on' : ''}" data-qscope="${v}" title="${esc(t)}">${l}${d?.scopes?.[v] != null ? ` <span class="muted">${d.scopes[v]}</span>` : ''}</a>`).join('')}</div>` +
+    `<div class="ranges">${['3h', '1d', '7d', '30d', '180d', '1y', '5y'].map(x => `<button data-qrange="${x}" class="${x === rg ? 'on' : ''}">${x}</button>`).join('')}</div>`;
+  if (!d || !d.points?.length) { div.innerHTML = QHTML[key] = h + '<div class="muted">No data for this site and range.</div>'; return; }
+  const meds = d.points.filter(p => p.ok).map(p => p.med).sort((a, b) => a - b), tops = d.points.filter(p => p.ok).map(p => p.max).sort((a, b) => a - b);
+  const qp = v => v < 0 ? '–' : (v * 100).toFixed(v > 0.999 ? 1 : 2) + '%';
+  h += `<div class="avail"><div>quality now<b>${qp(d.now)}</b></div><div>quality ${rg}<b>${qp(d.quality)}</b></div><div>typical<b>+${fmtMs(meds[Math.floor(meds.length / 2)] || 0)}</b></div><div>worst paths<b>+${fmtMs(tops[Math.floor(tops.length * 0.95)] || 0)}</b></div></div>`;
+  h += `<div class="chart">${C.latencySVG(d, W, 170, { range: rg, marks })}</div>` +
+    `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>delay above normal, 10–90 % of the paths</span><span>median path, by share of paths not fine:</span>${C.LOSS_STEPS.map(([, col, l]) => `<span><i style="background:${col}"></i>${l}</span>`).join('')}${marks.length ? `<span><i class="gmark k-warn" style="height:9px"></i>problems</span>` : ''}</div>`;
+  h += `<div class="muted" style="margin-top:6px">paths not fine (no answer, loss, or a jump above their normal)</div><div class="chart">${C.lossSVG(d, W, 60, { range: rg, marks, max: Math.min(1, Math.max(0.05, Math.ceil(Math.max(...d.points.map(p => p.loss)) * 1.15 * 20) / 20)) }) || ''}</div>`;
+  h += `<div class="muted">${d.paths} paths · quality = share of path-minutes that answered, without loss and without a jump above their own normal</div>`;
+  div.innerHTML = QHTML[key] = h;
+}
 function sitePanel(id) {
   const s = site(id), sv = S.sites.find(x => x.id === id);
   if (!s) return `<div class="empty-note">Unknown site.</div>`;
@@ -353,7 +380,8 @@ function sitePanel(id) {
     (s.public_ip || s.public_name ? `<dt>public</dt><dd>${esc([s.public_ip, s.public_name].filter(Boolean).join(' · '))}</dd>` : '') +
     (s.router ? `<dt>router</dt><dd>${esc(hostLabel(s.router))}</dd>` : '') + (s.gateways?.length ? `<dt>gateways</dt><dd>${esc(s.gateways.map(hostLabel).join(', '))}</dd>` : '') +
     (s.ranges?.length ? `<dt>LAN</dt><dd>${esc(s.ranges.join(', '))}</dd>` : '') + `<dt>probes</dt><dd>${esc((sv?.probes || []).join(', ') || 'none')}</dd></dl>`;
-  const probs = S.problems.filter(p => p.state !== 'closed' && p.components.some(c => c.endsWith(':' + id) || c.includes(id + '~') || c.includes('~' + id) || host(c.split(':')[1])?.site === id));
+  h += `<h3>Quality</h3><div id="squal" data-site="${esc(id)}">${QHTML[qkey(id)] || '<div class="muted">loading…</div>'}</div>`;
+  const probs = S.problems.filter(p => p.state !== 'closed' && atSite(p, id));
   probs.sort(byProblem);
   if (probs.length) h += `<h3>Problems here</h3><div class="plist">${probs.map(problemCard).join('')}</div>`;
   const inet = S.internet[id];
@@ -430,8 +458,11 @@ async function drawRight(r) {
   const right = $('#right'), keep = right.dataset.key === location.hash ? right.scrollTop : 0;
   right.innerHTML = h; right.dataset.key = location.hash; right.scrollTop = keep;
   if (r.k === 'check') drawGraph();
+  if (r.k === 'site') drawQuality();
 }
 $('#right').addEventListener('click', async e => {
+  const qs = e.target.closest('[data-qscope]'), qr = e.target.closest('[data-qrange]');
+  if (qs || qr) { if (qs) QSCOPE = qs.dataset.qscope; else QRANGE = qr.dataset.qrange; const div = $('#squal'); if (div && QHTML[qkey(div.dataset.site)]) div.innerHTML = QHTML[qkey(div.dataset.site)]; drawQuality(); return; }
   if (e.target.closest('[data-back]')) { history.back(); return; }
   const rb = e.target.closest('[data-range]');
   if (rb) { range = rb.dataset.range; document.querySelectorAll('#right .ranges button').forEach(b => b.classList.toggle('on', b.dataset.range === range)); drawGraph(); return; }

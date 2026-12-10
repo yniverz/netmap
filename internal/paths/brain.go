@@ -137,6 +137,7 @@ type Brain struct {
 	sumMu    sync.Mutex // the check list's summaries, cached for a minute
 	sums     map[string]Summary
 	sumsAt   time.Time
+	qcache   map[string]qcached // site quality, per site|scope|range
 	notifyOK time.Time
 	notifyEr string
 	dirty    bool

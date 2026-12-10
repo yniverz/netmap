@@ -82,6 +82,8 @@ model + a no-build web UI.
   something is wrong; on the right the target in full – "seen from" chips (all = one median line per probe, or one
   probe = the SmokePing-style page: figures, 3h–5y, latency + jitter + loss, problems as bands, path, route).
   ↑/↓ steps through the list, ←/→ through the probes, Esc closes. Check lists inside panels default to "not ok".
+- A site's panel shows its quality chart (`sitequality.go`, docs/paths.md "UI"): scope chips, 3h–5y, figures (quality
+  now / in range, typical and worst delay above normal), the not-fine strip scaled to its data.
 - Routers inside a site's own LAN belong to the site (by its LAN ranges), never hardcode hosts.
 
 ## Checks before committing
