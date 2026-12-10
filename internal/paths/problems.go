@@ -17,16 +17,17 @@ const (
 
 // Problem is one cause over time.
 type Problem struct {
-	ID         int64     `json:"id"`
-	Kind       string    `json:"kind"` // down | loss | latency | cert
-	Components []string  `json:"components"`
-	Title      string    `json:"title"`
-	State      string    `json:"state"`
-	Explains   []string  `json:"explains"` // check|probe keys
-	From       []string  `json:"from"`     // sites whose probes see it
-	Detail     string    `json:"detail,omitempty"`
-	Evidence   []string  `json:"evidence,omitempty"`
-	FirstSeen  time.Time `json:"first_seen"`
+	ID         int64             `json:"id"`
+	Kind       string            `json:"kind"` // down | loss | latency | cert
+	Components []string          `json:"components"`
+	Title      string            `json:"title"`
+	State      string            `json:"state"`
+	Explains   []string          `json:"explains"` // check|probe keys
+	From       []string          `json:"from"`     // sites whose probes see it
+	Detail     string            `json:"detail,omitempty"`
+	Evidence   []string          `json:"evidence,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"` // component -> name
+	FirstSeen  time.Time         `json:"first_seen"`
 	// StableSince: since when the suspect has its current components (a problem opens only once that settles)
 	StableSince time.Time `json:"stable_since"`
 	Opened      time.Time `json:"opened,omitzero"`

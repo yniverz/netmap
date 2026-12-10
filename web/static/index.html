@@ -6,60 +6,42 @@
 <title>netmap</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="sites.css">
 </head>
-<body class="map" data-pane="map">
+<body class="sitesview">
 <header class="top">
   <a class="brand" href="./"><img src="favicon.svg" width="20" height="20" alt=""><span id="title">netmap</span></a>
   <nav class="views" aria-label="View">
-    <a href="./" class="on" aria-current="page"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l5 -1.5l5 2v8.5l-5 -2l-5 1.5z M8 2.5v8.5"/></svg>Map</a>
-    <a href="monitor"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8.5h3l2 -5l3 9l2 -4h3"/></svg>Monitoring</a>
+    <a href="./" class="on" aria-current="page"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8.5h3l2 -5l3 9l2 -4h3"/></svg>Sites</a>
+    <a href="config"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l5 -1.5l5 2v8.5l-5 -2l-5 1.5z M8 2.5v8.5"/></svg>Config</a>
+  </nav>
+  <nav class="subnav" id="subnav" aria-label="Section">
+    <a href="#" data-view="overview">Overview</a>
+    <a href="#view=services" data-view="services">Services</a>
+    <a href="#view=checks" data-view="checks">Checks</a>
+    <a href="#view=problems" data-view="problems">Problems</a>
   </nav>
   <span class="status" id="status">loading…</span>
-  <button class="ghost" id="syncBtn" title="Read NetBird now">Sync</button>
 </header>
-<main>
-  <aside>
-    <div class="tabs" id="tabs"></div>
-    <div class="tools"><input id="q" placeholder="Filter this list" autocomplete="off"><button class="ghost" id="clearTab">Clear</button></div>
-    <div class="list" id="list"></div>
-    <div class="hint" id="hint"></div>
-  </aside>
-  <div id="stage">
-    <div class="mapbar">
-      <div class="crumbs" id="crumbs"></div>
-      <button class="ghost optbtn" id="optBtn" aria-expanded="false">View</button>
-      <div class="toggles" id="toggles">
-        <label><input type="checkbox" id="optAnim" checked> animate</label>
-        <label><input type="checkbox" id="optFocusOnly"> focus paths only</label>
-        <label><input type="checkbox" id="optPhys" checked> underlay</label>
-        <button class="ghost" id="clearAll">Clear all</button>
+<div class="sv-main">
+  <section class="sv-left" id="left">
+    <div class="sv-card" id="mapCard">
+      <div class="sv-head"><h2>Sites</h2><span class="muted" id="mapNote"></span></div>
+      <svg id="sitemap" role="img" aria-label="Sites and the paths between them"></svg>
+      <div class="sv-legend">
+        <span><i class="sw st-ok"></i>normal</span><span><i class="sw st-degraded"></i>degraded</span><span><i class="sw st-down"></i>down</span><span><i class="sw st-unknown"></i>no data</span>
+        <span class="muted">lines: site ↔ internet = uplink, between sites = all paths between them (worst)</span>
       </div>
-      <div class="zoom"><button class="ghost" id="zIn" aria-label="Zoom in">+</button><button class="ghost" id="zOut" aria-label="Zoom out">−</button><button class="ghost" id="zFit">Fit</button><button class="ghost" id="zFull" title="Only the map (f) – Esc returns" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6v-3.5h3.5M10 2.5h3.5v3.5M13.5 10v3.5h-3.5M6 13.5h-3.5v-3.5"/></svg><span>Full</span></button></div>
-      <span class="fullstat" id="fullStat" hidden></span>
     </div>
-    <svg id="map" xmlns="http://www.w3.org/2000/svg">
-      <defs id="defs"></defs>
-      <g id="L-cont"></g><g id="L-under"></g><g id="L-nodes"></g><g id="L-rings"></g><g id="L-segs"></g>
-    </svg>
-    <div class="legend">
-      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2"/></svg>mesh</span>
-      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4"/></svg>LAN / local</span>
-      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="1 5" stroke-linecap="round"/></svg>public</span>
-      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="10 3 2 3"/></svg>tunnel</span>
-      <span><svg width="14" height="10"><rect x="1" y="1" width="12" height="8" rx="2" class="lg-peer"/></svg>NetBird peer</span>
-      <span><svg width="10" height="10"><circle cx="5" cy="5" r="4" class="dot-on"/></svg>online</span>
-      <span><svg width="14" height="10"><rect x="1" y="1" width="12" height="8" rx="2" fill="none" class="lg-focus"/></svg>focus</span>
+    <div class="sv-card" id="matrixCard">
+      <div class="sv-head"><h2>Paths between sites</h2><span class="muted">row = from, column = to · bars: public · mesh · gateways · routed LAN</span></div>
+      <div id="matrix"></div>
     </div>
-    <div class="empty" id="empty" hidden></div>
-  </div>
-  <section id="detail"></section>
-</main>
-<nav class="panes" id="panes" aria-label="Panels">
-  <button data-pane="list"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg><span id="paneListLabel">List</span></button>
-  <button data-pane="map"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4l5 -1.5l5 2v8.5l-5 -2l-5 1.5z M8 2.5v8.5"/></svg><span>Map</span><i id="paneSel"></i></button>
-  <button data-pane="detail"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v4M8 4.6v.2"/></svg><span>Details</span></button>
-</nav>
+    <div class="sv-card" id="listCard" hidden></div>
+  </section>
+  <aside class="sv-right" id="right"></aside>
+</div>
 <script src="charts.js"></script>
-<script src="app.js"></script>
+<script src="sites.js"></script>
 </body>
 </html>

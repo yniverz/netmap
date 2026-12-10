@@ -127,7 +127,6 @@ function buildTabs() {
     { id: 'physical', label: 'Physical', items: () => D.containers.filter(c => c.kind !== 'plain').map(c => ({ id: c.id, label: c.label, sub: c.kind + (c.sub ? ' · ' + c.sub : '') })) },
     { id: 'flows', label: 'Flows', items: () => D.flows.map(f => ({ id: f.name, label: f.name, sub: f.note || '' })) },
     { id: 'findings', label: 'Findings', items: () => D.findings.map((f, i) => ({ id: String(i), label: f.text, sub: f.level, level: f.level })) },
-    { id: 'status', label: 'Status', items: () => (MON?.checks || []).map(c => ({ id: c.id + '|' + c.by, label: c.name, sub: checkSub(c), level: c.state, lvClass: STATE_CLASS[c.state] })) },
   ];
   TAB = Object.fromEntries(TABS.map(t => [t.id, t]));
 }
@@ -764,8 +763,8 @@ let firstLoad = true, lastJSON = '';
 
 // ---------- monitoring ----------
 let MON = null;
-const STATE_COLOR = { up: 'var(--on)', degraded: 'var(--warn)', down: 'var(--bad)', offline: 'var(--off)', unknown: 'none' };
-const STATE_CLASS = { up: 'ok', degraded: 'warn', down: 'bad', offline: 'info', unknown: 'info' };
+const STATE_COLOR = { up: 'var(--on)', ok: 'var(--on)', degraded: 'var(--warn)', down: 'var(--bad)', offline: 'var(--off)', unknown: 'none', unproven: 'none' };
+const STATE_CLASS = { up: 'ok', ok: 'ok', degraded: 'warn', down: 'bad', offline: 'info', unknown: 'info', unproven: 'info' };
 const statusCheck = id => { const i = id.lastIndexOf('|'); return (MON?.checks || []).find(c => c.id === id.slice(0, i) && c.by === id.slice(i + 1)); };
 const fmtMs = v => v >= 100 ? Math.round(v) + ' ms' : v.toFixed(1) + ' ms';
 function checkSub(c) {
@@ -779,7 +778,7 @@ function applyStatus() {
   if (!D) return;
   for (const id in nodeEls) {
     const { dot } = nodeEls[id], n = nodes[id]; if (!dot) continue;
-    let st = MON?.nodes?.[id];
+    let st = MON?.hosts?.[id];
     if (!st && n.kind === 'peer' && !n.missing) st = n.connected ? 'up' : 'offline';
     dot.setAttribute('fill', STATE_COLOR[st] || 'none');
     dot.setAttribute('stroke', st === 'unknown' ? 'var(--off)' : 'none');
@@ -789,21 +788,14 @@ function applyStatus() {
 let graphRange = '1d';
 const graphCache = {};
 const C = window.NetmapCharts;
+// health from the path monitoring (seen from inside the host's site; services end to end) – details in the Sites view
 function monitorHtml(filter) {
-  // netmap's own view; what a mirror probe sees of the same check is noted next to it
-  const cs = (MON?.checks || []).filter(c => !c.mirror).filter(filter);
+  const items = [];
+  for (const [id, st] of Object.entries(MON?.hosts || {})) items.push({ node: id, state: st, href: './#host=' + encodeURIComponent(id), label: 'seen from its site' });
+  for (const sv of D.services || []) { const st = MON?.services?.[sv.domain]; if (st) items.push({ service: sv.id, state: st, href: './#service=' + encodeURIComponent(sv.domain), label: 'end to end' }); }
+  const cs = items.filter(filter);
   if (!cs.length) return '';
-  let h = `<div class="k">Monitoring</div><div class="chips">${C.RANGES.map(r => `<span class="chip${r === graphRange ? ' on' : ''}" data-range="${r}">${r}</span>`).join('')}</div>`;
-  h += `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:8px"></i>spread</span><span>median by loss ${C.LOSS_STEPS.slice(0, 4).map(([, c]) => `<i style="background:${c};width:8px;margin:0 1px"></i>`).join('')}…</span><span><i class="gmark k-warn" style="height:8px"></i>incidents</span></div>`;
-  cs.forEach(c => {
-    const twins = (MON?.checks || []).filter(x => x.mirror && x.id === c.id).map(x => ` <span class="muted" style="font-size:11px">· ${esc(x.by)}: <span class="lv ${STATE_CLASS[x.state]}">${esc(x.state)}</span></span>`).join('');
-    h += `<div class="rule"><span class="lv ${STATE_CLASS[c.state]}">${esc(c.state)}</span> <b>${esc(c.name)}</b>${twins} · ${esc(checkSub(c).split(' · ').slice(1).join(' · '))} <a class="mlink" href="monitor#checks/${encodeURIComponent(c.id + '|' + c.by)}">open in monitoring →</a>${c.state !== 'up' && c.reason ? `<div class="muted" style="font-size:12px">${esc(c.reason)}</div>` : ''}</div>`;
-    if (c.last?.cert_expiry) h += `<div class="rule">certificate valid until ${esc(c.last.cert_expiry.slice(0, 10))}</div>`;
-    if (c.link) h += `<div class="rule" style="font-size:12px">${c.link.status !== 'Connected' ? `NetBird: ${esc(c.link.status)} – no tunnel from netmap right now`
-      : `NetBird: ${c.link.type === 'Relayed' ? 'relayed via ' + esc(c.link.relay) : 'direct (P2P)'} to <span class="mono">${esc(c.link.remote || '?')}</span> – internet path in monitoring`}</div>`;
-    h += `<div class="graph" data-check="${esc(c.id)}" data-by="${esc(c.by)}"></div>`;
-  });
-  return h;
+  return `<div class="k">Health</div>` + cs.map(c => `<div class="rule"><span class="lv ${STATE_CLASS[c.state] || 'info'}">${esc(c.state)}</span> ${esc(c.label)} <a class="mlink" href="${c.href}">open in Sites →</a></div>`).join('');
 }
 function statusHtml(id) {
   const c = statusCheck(id); if (!c) return '';
@@ -852,14 +844,14 @@ function apply(resp) {
 async function load() {
   try { const r = await fetch('api/model', { cache: 'no-store' }); if (r.ok) apply(await r.json()); else { STATUS = { ok: false, error: 'HTTP ' + r.status }; renderStatus(); } }
   catch (e) { STATUS = { ok: false, error: String(e) }; renderStatus(); }
-  try { const r = await fetch('api/status', { cache: 'no-store' }); if (r.ok) { MON = await r.json(); applyStatus(); if (D) { renderTabs(); if (state.tab === 'status') renderList(focusPeers()); loadGraphs(); } } } catch (e) { }
+  try { const r = await fetch('api/v1/state', { cache: 'no-store' }); if (r.ok) { MON = await r.json(); applyStatus(); } } catch (e) { }
 }
 $('#syncBtn').addEventListener('click', async () => {
   const b = $('#syncBtn'); b.disabled = true; b.textContent = 'Syncing…';
   try { const r = await fetch('api/sync', { method: 'POST', headers: { 'X-Netmap': '1' } }); if (r.ok) apply(await r.json()); }
   finally { b.disabled = false; b.textContent = 'Sync'; }
 });
-TABS = []; ['peers', 'groups', 'policies', 'networks', 'routes', 'services', 'zones', 'physical', 'flows', 'findings', 'status'].forEach(t => state.sel[t] = []);
+TABS = []; ['peers', 'groups', 'policies', 'networks', 'routes', 'services', 'zones', 'physical', 'flows', 'findings'].forEach(t => state.sel[t] = []);
 load();
 setInterval(load, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

@@ -126,6 +126,7 @@ type Brain struct {
 	notifyEr string
 	dirty    bool
 	modelAt  time.Time
+	started  time.Time
 }
 
 // New loads the brain's state.
@@ -138,7 +139,7 @@ func New(cfg Config) (*Brain, error) {
 	}
 	b := &Brain{cfg: cfg, tasks: map[string]*Task{}, byProbe: map[string][]*Task{}, probes: map[string]*probeState{},
 		hist: map[string]*history{}, series: map[string]*tsdb.Series{}, routes: map[string][]RouteEntry{},
-		verdicts: map[string]Verdict{}, rules: map[string]Rule{}}
+		verdicts: map[string]Verdict{}, rules: map[string]Rule{}, started: time.Now()}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "series"), 0o700); err != nil {
 		return nil, err
 	}
@@ -540,6 +541,10 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 		p.Detail = b.detail(s)
 		p.Title = l.Title(s.Kind, s.Components, p.Detail)
 		p.Evidence = b.evidence(s, l)
+		p.Labels = map[string]string{}
+		for _, c := range s.Components {
+			p.Labels[c] = l.Label(c)
+		}
 		p.openAfter = openAfter(s.Kind, s.Components, b.tasks, s.Explains)
 		p.Silent = silentFor(s.Components, b.topo, b.tasks, s.Explains)
 		r := b.ruleFor(s.Components, s.Explains)
@@ -779,6 +784,9 @@ func (b *Brain) Health(now time.Time) []string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	var why []string
+	if now.Sub(b.started) < 3*time.Minute {
+		return nil // just started: nothing measured yet is no failure
+	}
 	if b.evalAt.IsZero() || now.Sub(b.evalAt) > 2*time.Minute {
 		why = append(why, "diagnosis not running")
 	}

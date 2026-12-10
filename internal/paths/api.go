@@ -215,11 +215,14 @@ func (b *Brain) State(now time.Time) StateView {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	v := StateView{Now: now, Version: b.cfg.Version, Matrix: map[string]map[string]Cell{}, Internet: map[string]Layer{},
+		Problems: []*Problem{}, Probes: []ProbeView{}, Sites: []SiteView{}, Entry: []string{},
 		Components: map[string]string{}, Hosts: map[string]string{}, Services: map[string]string{}, Health: health}
 	if b.topo == nil {
 		return v
 	}
-	v.Entry = b.topo.Entry
+	if b.topo.Entry != nil {
+		v.Entry = b.topo.Entry
+	}
 	// probes
 	for _, p := range b.probes {
 		if p.LastSeen.IsZero() && !p.Brain {
@@ -372,8 +375,9 @@ func mergeInside(cur, st string) string {
 // CheckView is one task with its verdict.
 type CheckView struct {
 	*Task
-	Key     string  `json:"key"`
-	Verdict Verdict `json:"verdict"`
+	CheckKind string  `json:"check_kind"` // ping | tcp | http | … (Task.Kind says what the check is for)
+	Key       string  `json:"key"`
+	Verdict   Verdict `json:"verdict"`
 }
 
 // Checks lists every task with its verdict.
@@ -385,7 +389,7 @@ func (b *Brain) Checks() []CheckView {
 		if tk.Trace {
 			continue
 		}
-		out = append(out, CheckView{Task: tk, Key: k, Verdict: b.verdicts[k]})
+		out = append(out, CheckView{Task: tk, CheckKind: tk.Spec.Kind, Key: k, Verdict: b.verdicts[k]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
@@ -410,7 +414,7 @@ func (b *Brain) Check(key string) (CheckDetail, bool) {
 		return CheckDetail{}, false
 	}
 	l := Labeler{T: b.topo}
-	d := CheckDetail{CheckView: CheckView{Task: tk, Key: key, Verdict: b.verdicts[key]}, Labels: map[string]string{}, States: map[string]string{}}
+	d := CheckDetail{CheckView: CheckView{Task: tk, CheckKind: tk.Spec.Kind, Key: key, Verdict: b.verdicts[key]}, Labels: map[string]string{}, States: map[string]string{}}
 	for _, c := range tk.Path {
 		d.Labels[c] = l.Label(c)
 	}
@@ -455,7 +459,7 @@ func (b *Brain) History(days int) []*Problem {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	cut := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
-	var out []*Problem
+	out := []*Problem{}
 	out = append(out, b.problems...)
 	for _, p := range b.recent {
 		if p.Closed.After(cut) {

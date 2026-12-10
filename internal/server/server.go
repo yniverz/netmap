@@ -180,7 +180,7 @@ func (s *Server) rebuild() {
 	ov := model.Expand(s.ov, s.snap, s.pve) // the lean format: expanded with the live data, for map and checks
 	m := model.Build(s.snap, ov, s.pve)
 	if s.cfg.Brain != nil {
-		s.cfg.Brain.SetModel(m, ov)
+		s.cfg.Brain.SetModel(m, s.ov) // the overlay as written: the lean format keeps the monitoring keys
 	}
 	if s.status.OverlayError != "" {
 		m.Findings = append([]model.Finding{{Level: "warn", Text: "Overlay file has an error, showing the last good version: " + s.status.OverlayError}}, m.Findings...)

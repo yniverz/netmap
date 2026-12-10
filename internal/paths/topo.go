@@ -221,26 +221,25 @@ func BuildTopology(m *model.Model, ov *overlay.Overlay) *Topology {
 		if c.Kind != "site" || c.ID == "roaming" {
 			continue
 		}
-		s := &Site{ID: c.ID, Label: c.Label, PublicName: c.PublicName, PublicCheck: "ping"}
-		if ls, ok := leanSites[strings.ToLower(c.Label)]; ok {
-			if ls.PublicCheck != "" {
-				s.PublicCheck = ls.PublicCheck
-			}
-			for i := range m.Networks {
-				if m.Networks[i].Name == ls.Network {
-					netOfSite[s.ID] = &m.Networks[i]
-				}
-			}
-		} else {
-			s.External = true
+		s := &Site{ID: c.ID, Label: c.Label, PublicName: c.PublicName, PublicCheck: "ping", External: true}
+		if ls, ok := leanSites[strings.ToLower(c.Label)]; ok && ls.PublicCheck != "" {
+			s.PublicCheck = ls.PublicCheck
 		}
 		t.Sites = append(t.Sites, s)
 		t.site[s.ID] = s
 	}
-	for id, nw := range netOfSite {
+	// a site's NetBird network: the one whose subnet resources sit in it (the map places them there)
+	for i := range m.Networks {
+		nw := &m.Networks[i]
 		for _, r := range nw.Resources {
-			if r.Type == "subnet" {
-				t.site[id].Ranges = append(t.site[id].Ranges, r.Address)
+			if r.Type != "subnet" {
+				continue
+			}
+			sid := siteOf(r.Node)
+			if s := t.site[sid]; s != nil {
+				s.Ranges = append(s.Ranges, r.Address)
+				s.External = false
+				netOfSite[sid] = nw
 			}
 		}
 	}

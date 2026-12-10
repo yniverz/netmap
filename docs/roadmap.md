@@ -1,5 +1,7 @@
 # Roadmap
 
+> **Superseded in 1.0** by path-oriented monitoring – see [paths.md](paths.md). Kept for the history of 0.x.
+
 **Done in 0.3.0:** checks derived from the map, SmokePing-style ping bursts, TCP and HTTPS checks, round-robin
 storage (1 min / 5 min / 1 h / 1 day), status dots, graphs, the Status view, and probe mode. **Done in 0.4.0:** traceroute + route history,
 alerts (down/up, latency jumps, loss, route changes, certificates, peers offline) with an event log and Telegram, and

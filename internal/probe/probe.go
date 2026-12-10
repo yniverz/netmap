@@ -254,7 +254,11 @@ func (p *Probe) Run(ctx context.Context) {
 	var lastRefresh, lastFlush time.Time
 	for {
 		now := time.Now()
-		if now.Sub(lastRefresh) >= 60*time.Second {
+		p.mu.Lock()
+		empty := len(p.tasks) == 0
+		p.mu.Unlock()
+		// every minute; every 10 s while there is nothing to do yet (the brain may still be starting)
+		if now.Sub(lastRefresh) >= 60*time.Second || empty && now.Sub(lastRefresh) >= 10*time.Second {
 			if err := p.refresh(ctx); err != nil {
 				p.Log.Warn("fetching tasks failed", "err", err)
 			}
