@@ -394,7 +394,8 @@ func (b *Brain) baselines() {
 	b.mu.RLock()
 	keys := make([]string, 0, len(b.hist))
 	for k, h := range b.hist {
-		if time.Since(h.BaseAt) > time.Hour {
+		// hourly; at once for a normal level without its spread (learned by an older version)
+		if time.Since(h.BaseAt) > time.Hour || h.Base > 0 && h.Spread == 0 {
 			keys = append(keys, k)
 		}
 	}
@@ -420,11 +421,10 @@ func (b *Brain) baselines() {
 		}
 		base, spread, loss, ok := baseline(meds, losses)
 		b.mu.Lock()
-		if h := b.hist[k]; h != nil {
+		if h := b.hist[k]; h != nil && ok {
+			// not enough history yet (< 60 periods): BaseAt stays, so the next round (15 min) tries again
 			h.BaseAt = now
-			if ok {
-				h.Base, h.Spread, h.BaseLoss = base, spread, loss
-			}
+			h.Base, h.Spread, h.BaseLoss = base, max(spread, 0.01), loss
 		}
 		b.mu.Unlock()
 	}
