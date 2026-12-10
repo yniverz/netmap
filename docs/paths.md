@@ -25,7 +25,7 @@ Built from the map model (NetBird networks → sites, Proxmox, overlay):
 | Hosts | boxes with an address in the site; role `infra` (default), `intermittent` (may be off), `client` (never judged) |
 | Gateways | routing peers of the site's NetBird network |
 | Router | overlay `hosts_outside_netbird` (`kind: router`), else learned: the default gateway the site's probes share |
-| Public address | what the site's probes see as their own address, else where NetBird sees the site's peers connect from, else `public_name` |
+| Public address | where NetBird sees the site's peers connect from (notices a reconnect within seconds), else what the site's probes see (every 3 min), else `public_name` |
 | Proxy clusters | reverse-proxy services' `cluster` + boxes marked `netbird_proxy` / `proxy_cluster` |
 | Services | reverse-proxy services; targets → backend host + port → its site; a detour target's `X-Detour-Target` header = where it continues to |
 | Public entry | overlay `public_entry.path`, else learned: internet → the peer the service names resolve to → the NetBird proxy's box |
@@ -50,8 +50,10 @@ wherever the overlay is silent:
   their name resolves to;
 * **mail checks**: a service zone's MX that resolves to a site's public address gets SMTP (and SMTPS / submission /
   IMAPS when open) checks from the other sites;
-* **the provider's first router** per site: the first public hop of the traceroutes to the anchors, pinged by the
-  site's probes (component `isp:<site>`);
+* **the provider's first router** per site: the first public hop of the traceroutes to the anchors that answers pings
+  (only the first three public hops, never the destination), pinged by the site's probes (component `isp:<site>`); it
+  votes only together with the internet paths – a router that stops answering while the internet works from the same
+  probe ignores pings, it is not down;
 * **the HTTPS port of entry hosts** inside a site (component `entry:<host>`);
 * **how to test a public address**: ping first; ten unanswered tries from every probe → TCP 443 → TCP 80; a way
   that worked once is kept;
@@ -59,7 +61,7 @@ wherever the overlay is silent:
   end to end is dropped (shown in `/api/v1/learned`).
 
 A check that measures the same thing under a new id (an overlay entry replaced by a derived one) keeps its history;
-one whose kind or port changes starts afresh. `GET /api/v1/learned` shows the facts, the derived entries and the
+one that keeps its id but gets another kind, port or target starts afresh. `GET /api/v1/learned` shows the facts, the derived entries and the
 DNS answers they rest on.
 
 ## Components and paths

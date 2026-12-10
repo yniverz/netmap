@@ -42,7 +42,7 @@ func (g *Gatherer) Report(ctx context.Context, lan []string) *facts.Report {
 		g.sweepAt = time.Now()
 		go sweep(lan)
 	}
-	if time.Since(g.pubAt) > 10*time.Minute {
+	if time.Since(g.pubAt) > 3*time.Minute {
 		g.pubAt = time.Now()
 		go g.fetchPublic(ctx)
 	}

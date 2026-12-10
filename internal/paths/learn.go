@@ -108,8 +108,8 @@ func (b *Brain) Learned() facts.Learned {
 
 // enrich adds what the brain learned to a freshly built topology (lock held).
 func (b *Brain) enrich(t *Topology) {
-	// public addresses: what the site's probes see beats where NetBird sees its peers connect from (a site whose
-	// gateways reach management over the LAN has no address there at all)
+	// public addresses: where NetBird sees the site's peers connect from (it notices a reconnect within seconds);
+	// what the site's probes see only where NetBird has none (a site whose gateways reach management over the LAN)
 	pubs := map[string][]string{}
 	for _, p := range b.probes {
 		if p.Facts != nil && p.Facts.PublicIP != "" {
@@ -117,18 +117,25 @@ func (b *Brain) enrich(t *Topology) {
 		}
 	}
 	for _, s := range t.Sites {
-		if ip := facts.Majority(pubs[s.ID]); ip != "" {
+		if ip := facts.Majority(pubs[s.ID]); ip != "" && s.PublicIP == "" {
 			s.PublicIP = ip
 		}
 	}
-	// the ISP's first router: the first public hop of the site's traceroutes to the internet anchors
-	t.ISP = map[string]string{}
+	t.ISP = b.providerRouters(t)
+}
+
+// providerRouters: per site, the provider's first router – the first public hop of the site's latest traceroutes to
+// the internet anchors that answers pings. Only the first three public hops count (further on it isn't the
+// provider any more), never the trace's destination.
+func (b *Brain) providerRouters(t *Topology) map[string]string {
+	out := map[string]string{}
 	hops := map[string][]string{}
 	for key, list := range b.routes {
 		if !strings.HasPrefix(key, "tr:anchor:") || len(list) == 0 {
 			continue
 		}
-		_, probe, _ := strings.Cut(key, "|")
+		id, probe, _ := strings.Cut(key, "|")
+		dest := strings.TrimPrefix(id, "tr:anchor:")
 		p := b.probes[probe]
 		if p == nil {
 			continue
@@ -137,23 +144,29 @@ func (b *Brain) enrich(t *Topology) {
 		if time.Since(last.Last) > 24*time.Hour {
 			continue
 		}
+		public := 0
 		for _, h := range last.Hops {
 			a, err := netip.ParseAddr(h.IP)
-			if err != nil {
+			if err != nil || private(h.IP) || a.IsLoopback() {
 				continue
 			}
-			if private(h.IP) || a.IsLoopback() || b.noEcho[h.IP] {
-				continue // routers that answer traceroutes but not pings: the next one
+			if public++; public > 3 || h.IP == dest {
+				break
 			}
-			hops[b.siteOfProbe(t, p)] = append(hops[b.siteOfProbe(t, p)], h.IP)
+			if b.noEcho[h.IP] {
+				continue // answers traceroutes but not pings: the next one
+			}
+			site := b.siteOfProbe(t, p)
+			hops[site] = append(hops[site], h.IP)
 			break
 		}
 	}
 	for site, v := range hops {
 		if site != "" && t.Site(site) != nil {
-			t.ISP[site] = facts.Majority(v)
+			out[site] = facts.Majority(v)
 		}
 	}
+	return out
 }
 
 // applyLearned: the ways of testing public addresses and the dropped checks (lock held).
@@ -189,16 +202,8 @@ func sig(tk *Task) string {
 	return tk.Probe + "|" + tk.Spec.Kind + "|" + strconv.Itoa(tk.Spec.Port) + "|" + tk.Spec.Target + "|" + tk.Spec.Host
 }
 
-// kindPort: the part of a signature that makes old results meaningless when it changes (ping → tcp, port).
-func kindPort(s string) string {
-	f := strings.SplitN(s, "|", 4)
-	if len(f) < 3 {
-		return s
-	}
-	return f[1] + "|" + f[2]
-}
-
-// carry moves history to renamed checks and drops it where a check now measures something else (lock held).
+// carry moves history to renamed checks and drops it where a check keeps its id but measures something else –
+// another kind, port or target (lock held).
 func (b *Brain) carry(tasks []*Task) {
 	live := map[string]bool{}
 	for _, tk := range tasks {
@@ -220,7 +225,7 @@ func (b *Brain) carry(tasks []*Task) {
 			continue
 		}
 		key, s := tk.Key(), sig(tk)
-		if old, ok := b.sigs[key]; ok && old != s && kindPort(old) != kindPort(s) && b.hist[key] != nil {
+		if old, ok := b.sigs[key]; ok && old != s && b.hist[key] != nil {
 			b.cfg.Log.Info("check measures something else now, history restarts", "check", key, "was", old, "now", s)
 			delete(b.hist, key)
 		}

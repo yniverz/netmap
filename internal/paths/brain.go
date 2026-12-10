@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -486,9 +487,25 @@ func (b *Brain) Evaluate(ctx context.Context, now time.Time) {
 		ev = append(ev, Evidence{Key: key, Path: tk.Path, Verdict: v})
 	}
 	sort.Slice(ev, func(i, j int) bool { return ev[i].Key < ev[j].Key })
+	// a provider router that doesn't answer while the internet works from the same probe only stopped answering
+	// pings (routers do that) – no vote; together with the internet paths it tells the provider from the uplink
+	for i, e := range ev {
+		tk := b.tasks[e.Key]
+		if tk == nil || tk.Kind != KISP || e.Verdict.State != Down {
+			continue
+		}
+		for k, v := range verdicts {
+			if strings.HasPrefix(k, "anchor:") && strings.HasSuffix(k, "|"+tk.Probe) && v.State == OK {
+				ev[i].Verdict = Verdict{State: Unknown, Err: "no reply while the internet works – the router only ignores pings", Last: e.Verdict.Last}
+				verdicts[e.Key] = ev[i].Verdict
+				break
+			}
+		}
+	}
 	sus := append(Diagnose(ev), dedupeCerts(certs)...)
 	b.verdicts, b.suspects, b.evalAt = verdicts, sus, now
-	if a, c, d := b.publicModes(), b.backendSkips(verdicts), b.silentRouters(); a || c || d {
+	isp := b.providerRouters(b.topo)
+	if a, c, d := b.publicModes(), b.backendSkips(verdicts), b.silentRouters(); a || c || d || !maps.Equal(isp, b.topo.ISP) {
 		b.replan()
 	}
 	msgs := b.advance(sus, now)
@@ -995,7 +1012,7 @@ type stateFile struct {
 	Sigs     map[string]string       `json:"sigs,omitempty"`
 	PubModes map[string]string       `json:"public_modes,omitempty"`
 	Skipped  map[string]string       `json:"skipped,omitempty"`
-	NoEcho   map[string]bool         `json:"no_echo,omitempty"`
+	NoEcho   map[string]bool         `json:"no_echo_v2,omitempty"` // v2: the rc.15–rc.18 list was wrong (a cascade)
 }
 
 func (b *Brain) statePath() string { return filepath.Join(b.cfg.DataDir, "paths-state.json") }

@@ -154,3 +154,62 @@ func TestExtraUnreachableFromOneProbe(t *testing.T) {
 		t.Fatalf("want it dropped for v1 only: %v", b.skip)
 	}
 }
+
+// the provider router comes from the first three public hops only, skips silent ones, never the destination
+func TestProviderRouterChoice(t *testing.T) {
+	b, _ := testBrain(t)
+	hops := []checks.Hop{{IP: "10.20.0.1"}, {IP: "198.51.100.9"}, {IP: "198.51.100.10"}, {IP: "198.51.100.11"}, {IP: "198.51.100.12"}, {IP: "192.0.2.1"}}
+	b.routes["tr:anchor:192.0.2.1|b1"] = []RouteEntry{{First: time.Now(), Last: time.Now(), Hops: hops}}
+	if got := b.providerRouters(b.topo)["b"]; got != "198.51.100.9" {
+		t.Fatalf("first public hop: got %q", got)
+	}
+	b.noEcho["198.51.100.9"] = true
+	if got := b.providerRouters(b.topo)["b"]; got != "198.51.100.10" {
+		t.Fatalf("next hop: got %q", got)
+	}
+	b.noEcho["198.51.100.10"], b.noEcho["198.51.100.11"] = true, true
+	if got, ok := b.providerRouters(b.topo)["b"]; ok {
+		t.Fatalf("beyond three public hops is not the provider: got %q", got)
+	}
+}
+
+// a check that keeps its id but gets another target starts afresh (no cascade through a route's routers)
+func TestChangedTargetRestartsHistory(t *testing.T) {
+	b, _ := testBrain(t)
+	b.topo.ISP = map[string]string{"b": "198.51.100.9"}
+	b.mu.Lock()
+	b.replan()
+	b.mu.Unlock()
+	b.Results("b1", []checks.Result{{Check: "isp:b", Time: time.Now(), Sent: 5, Error: "no reply"}})
+	b.topo.ISP = map[string]string{"b": "198.51.100.10"}
+	b.mu.Lock()
+	b.replan()
+	b.mu.Unlock()
+	if b.hist["isp:b|b1"] != nil {
+		t.Fatal("results of another router kept")
+	}
+}
+
+// a provider router that stops answering while the internet works raises nothing
+func TestSilentProviderRouterWhileInternetWorks(t *testing.T) {
+	b, n := testBrain(t)
+	b.topo.ISP = map[string]string{"b": "198.51.100.9"}
+	b.mu.Lock()
+	b.replan()
+	b.mu.Unlock()
+	now := time.Now()
+	for i := 0; i < 5; i++ {
+		feed(b, now.Add(time.Duration(i)*time.Minute), func(*Task) bool { return false })
+	}
+	for i := 5; i < 20; i++ {
+		at := now.Add(time.Duration(i) * time.Minute)
+		feed(b, at, func(tk *Task) bool { return tk.Kind == KISP })
+		b.Evaluate(t.Context(), at.Add(10*time.Second))
+	}
+	if v := b.verdicts["isp:b|b1"]; v.State != Unknown {
+		t.Fatalf("want no vote, got %+v", v)
+	}
+	if len(b.problems) != 0 || len(n.msgs) != 0 {
+		t.Fatalf("no problem expected: %v %v", b.problems, n.msgs)
+	}
+}
