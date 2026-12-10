@@ -102,3 +102,17 @@ button.small{border:1px solid var(--border2);background:transparent;color:var(--
 #sitemap .rnode.anchor circle{fill:var(--bg);stroke:var(--accent)}
 #sitemap .rlbl{fill:var(--muted);font-size:10px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
 #sitemap .rlbl.strong{fill:var(--text)}
+/* path diagram (Routes / Hops) */
+#mapScroll{overflow-x:auto}
+#sitemap.paths{min-width:100%}
+#sitemap .pe{fill:none;stroke-linecap:round;opacity:.75;transition:opacity .12s}
+#sitemap .pn rect{fill:var(--host-fill);stroke:var(--border2)}
+#sitemap .psrc{cursor:pointer}
+#sitemap .psrc.sel rect:first-child{stroke:var(--accent);stroke-width:2}
+#sitemap .phop circle{fill:var(--panel);stroke:var(--border2);stroke-width:1.5}
+#sitemap .phop.shared circle{stroke:var(--text);stroke-width:2}
+#sitemap .plbl{fill:var(--text);font-size:10.5px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+#sitemap .prtt{fill:var(--muted);font-size:9.5px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+#sitemap.pdim .pe:not(.hi),#sitemap.phov .pe:not(.hov){opacity:.1}
+#sitemap.pdim .pn:not(.hi),#sitemap.phov .pn:not(.hov){opacity:.3}
+#sitemap.phov .pe.hov,#sitemap.pdim .pe.hi{opacity:1}

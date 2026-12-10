@@ -91,15 +91,15 @@ function drawMap() {
   const detail = MODE !== 'sites' && ROUTES;
   const W = 860, H = detail ? 640 : Math.max(380, 140 + sites.length * 40), cx = W / 2, cy = H / 2, rx = W / 2 - 100, ry = H / 2 - 50;
   document.querySelectorAll('#mapMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
+  if (detail) { drawPaths(svg, route().k === 'site' ? route().v : ''); return; }
+  svg.style.width = ''; svg.classList.remove('paths');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const pos = {};
   sites.forEach((s, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / sites.length; pos[s.id] = { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }; });
   let g = '';
   const selSite = route().k === 'site' ? route().v : '';
   const probed = sites.filter(s => s.probes?.length);
-  if (detail) {
-    g += routeLayer(pos, cx, cy, selSite);
-  } else {
+  {
   // links between sites with probes on both ends (curved away from the centre)
   for (let i = 0; i < probed.length; i++) for (let j = i + 1; j < probed.length; j++) {
     const a = pos[probed[i].id], b = pos[probed[j].id], p = pairState(probed[i].id, probed[j].id);
@@ -178,220 +178,162 @@ function routeSeq(r) {
 // of its routes begins with; between two sites = what is left of their route once both ways out are taken away
 // (the transit in between), one corridor per pair. Drawn: site → way out → internet, and corridors between the
 // ends of two sites' ways out.
-// where a line from a site's centre in direction (dx, dy) leaves its box (170 × 64) – plus a little air
-function boxEdge(c, dx, dy, air = 6) {
-  const d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
-  const t = Math.min(Math.abs(ux) > 1e-6 ? (85 + air) / Math.abs(ux) : Infinity, Math.abs(uy) > 1e-6 ? (32 + air) / Math.abs(uy) : Infinity);
-  return { x: c.x + ux * t, y: c.y + uy * t };
-}
-const distSeg = (p, a, b) => {
-  const vx = b.x - a.x, vy = b.y - a.y, l = vx * vx + vy * vy || 1, t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / l));
-  return Math.hypot(p.x - a.x - vx * t, p.y - a.y - vy * t);
-};
-const distPoly = (p, pts) => { let m = Infinity; for (let i = 0; i + 1 < pts.length; i++) m = Math.min(m, distSeg(p, pts[i], pts[i + 1])); return m; };
-const routeDefs = '<defs><marker id="rarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>';
-// a line with an outline in the background colour under it: where two lines cross, one passes over the other
-const haloLine = (a, b, w, cls = '', extra = '') => `<line class="rhalo" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${(+w + 5).toFixed(1)}"/><line class="redge${cls}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${w}"${extra}/>`;
-
-function routeOverview(pos, cx, cy) {
-  const bySite = {};
-  for (const r of ROUTES) if (pos[r.from]) (bySite[r.from] ||= []).push({ r, seq: routeSeq(r) });
-  const exit = {};
-  for (const [s, list] of Object.entries(bySite)) {
-    let pre = list[0].seq.map(e => e.key);
-    for (const { seq } of list) { let i = 0; while (i < pre.length && i < seq.length && seq[i].key === pre[i]) i++; pre = pre.slice(0, i); }
-    exit[s] = pre;
-  }
-  const info = new Map();
-  const note = (id, label, hops, rid) => {
-    let n = info.get(id);
-    if (!n) { n = { label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set() }; info.set(id, n); }
-    hops.forEach(h => { n.ips.add(h.ip); if (h.name) n.names.add(h.name); if (h.rtt) n.rtt = Math.min(n.rtt, h.rtt); });
-    n.routes.add(rid);
+// The path diagram (Routes / Hops): the layered drawing traceroute tools use. Where routes start (the probe sites)
+// on the left, where they end (sites, internet anchors) on the right, the hops in columns between them by their
+// distance; routes that share a router (Hops) or a network (Routes) share its node. Nodes in a column are ordered by
+// the average position of their neighbours (barycenter), which keeps crossings few. Links are curves, thicker the
+// more routes share them, coloured by their source site; hover highlights the routes through anything, a selected
+// site keeps its routes highlighted.
+const SRC_COLORS = ['#5B9BD5', '#5DCAA5', '#EF9F27', '#D4537E', '#9B8CF0', '#97C459', '#F0997B'];
+function drawPaths(svg, selSite) {
+  const order = S.sites.map(s => s.id);
+  const srcSites = [...new Set(ROUTES.map(r => r.from))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const color = Object.fromEntries(srcSites.map((s, i) => [s, SRC_COLORS[i % SRC_COLORS.length]]));
+  const nodes = new Map(), edges = new Map(), chains = [];
+  const node = (key, kind, label) => {
+    let n = nodes.get(key);
+    if (!n) { n = { key, kind, label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set(), col: 0, preds: new Set(), succs: new Set() }; nodes.set(key, n); }
+    return n;
   };
-  const lines = []; // {owner, pts} – every drawn line, to keep other nodes off it
-  const N = []; // nodes: {id, owner, place(t) → point, t, lo, hi}
-  const clear = (p, owner, self) => {
-    for (const l of lines) if (l.owner !== owner && distPoly(p, l.pts) < 13) return false;
-    for (const n of N) if (n !== self && n.p && Math.hypot(n.p.x - p.x, n.p.y - p.y) < 22) return false;
-    return Math.hypot(p.x - cx, p.y - cy) > 54;
-  };
-  // ways out: from the box edge toward the internet hub
-  const exitLine = {};
-  for (const [s, keys] of Object.entries(exit)) {
-    const o = pos[s], S = boxEdge(o, cx - o.x, cy - o.y), d = Math.hypot(cx - S.x, cy - S.y) || 1;
-    const H = { x: cx + (S.x - cx) * 48 / d, y: cy + (S.y - cy) * 48 / d };
-    exitLine[s] = { S, H };
-    lines.push({ owner: 'x:' + s, pts: [S, H] });
-    keys.forEach((k, i) => {
-      const id = 'x:' + s + ':' + k;
-      for (const { r, seq } of bySite[s]) { const e = seq[i]; if (e) note(id, e.label, e.hops, `${r.probe} → ${r.anchor || siteLabel(r.to)}`); }
-      N.push({ id, owner: 'x:' + s, site: s, idx: i, place: t => ({ x: S.x + (H.x - S.x) * t, y: S.y + (H.y - S.y) * t }), t: 0.75 * (i + 1) / (keys.length + 1) });
-    });
-  }
-  // a node slides along its own line to the nearest spot clear of other lines and nodes (keeping its order)
-  const settle = list => {
-    for (const n of list) {
-      const prev = N.find(m => m.owner === n.owner && m.idx === n.idx - 1), next = N.find(m => m.owner === n.owner && m.idx === n.idx + 1);
-      const lo = Math.max(0.06, prev ? prev.t + 0.05 : 0), hi = Math.min(n.hi ?? 0.85, next ? next.t - 0.05 : 1);
-      let best = n.t;
-      for (let k = 0; k <= 16; k++) {
-        const cand = [n.t + k * 0.02, n.t - k * 0.02].filter(t => t >= lo && t <= hi);
-        const ok = cand.find(t => clear(n.place(t), n.owner, n));
-        if (ok != null) { best = ok; break; }
-      }
-      n.t = best; n.p = n.place(best);
-    }
-  };
-  N.forEach(n => { n.p = n.place(n.t); });
-  settle(N);
-  const exitEnd = s => { const xs = N.filter(n => n.site === s && n.owner === 'x:' + s); return xs.length ? xs[xs.length - 1].p : exitLine[s].S; };
-  // corridors between sites: a curve bowing away from the centre, the bow chosen so it misses other nodes
-  const sites = Object.keys(bySite).sort();
-  const corridors = [];
-  for (let i = 0; i < sites.length; i++) for (let j = i + 1; j < sites.length; j++) {
-    const a = sites[i], b = sites[j];
-    const middle = (from, to) => {
-      const x = bySite[from].find(e => e.r.to === to);
-      if (!x) return null;
-      let seq = x.seq.slice(exit[from].length);
-      const back = new Set(exit[to]);
-      while (seq.length && back.has(seq[seq.length - 1].key)) seq = seq.slice(0, -1);
-      return { seq, r: x.r };
-    };
-    const ab = middle(a, b), ba = middle(b, a);
-    const m = ab || (ba && { seq: ba.seq.slice().reverse(), r: ba.r });
-    if (!m) continue;
-    const same = ab && ba && ab.seq.map(e => e.key).join() === ba.seq.map(e => e.key).reverse().join();
-    const A = exitEnd(a), B = exitEnd(b), mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
-    let nx = mx - cx, ny = my - cy, nd = Math.hypot(nx, ny);
-    if (nd < 40) { nx = -(B.y - A.y); ny = B.x - A.x; nd = Math.hypot(nx, ny) || 1; }
-    const curve = bow => {
-      const C = { x: mx + nx / nd * bow, y: my + ny / nd * bow };
-      const at = t => ({ x: (1 - t) * (1 - t) * A.x + 2 * (1 - t) * t * C.x + t * t * B.x, y: (1 - t) * (1 - t) * A.y + 2 * (1 - t) * t * C.y + t * t * B.y });
-      const pts = Array.from({ length: 41 }, (_, k) => at(k / 40));
-      return { C, at, pts };
-    };
-    let cv = null;
-    for (const bow of [140, 110, 175, 85, 210, 60, 250]) {
-      const c = curve(bow);
-      const hits = N.filter(n => n.p && n.p !== A && n.p !== B && distPoly(n.p, c.pts) < 13).length + (c.pts.some(p => Math.hypot(p.x - cx, p.y - cy) < 50) ? 1 : 0);
-      if (!cv || hits < cv.hits) cv = { ...c, hits };
-      if (hits === 0) break;
-    }
-    const owner = 'c:' + a + ':' + b;
-    lines.push({ owner, pts: cv.pts, ends: [A, B] });
-    corridors.push({ a, b, A, B, cv, empty: !m.seq.length });
-    m.seq.forEach((e, k) => {
-      const id = owner + ':' + e.key;
-      note(id, e.label, e.hops, `${siteLabel(a)} ↔ ${siteLabel(b)}${ab && ba ? (same ? ' (both directions)' : ' (the way back differs)') : ' (one direction measured)'}`);
-      const t = (k + 1) / (m.seq.length + 1);
-      N.push({ id, owner, idx: k, place: cv.at, t, p: cv.at(t), hi: 0.94 });
-    });
-  }
-  const cnodes = N.filter(n => n.owner.startsWith('c:'));
-  cnodes.forEach(n => { n.p = n.place(n.t); });
-  settle(cnodes);
-  // a way-out node a corridor now runs over slides along its own line too (its last node anchors corridors: stays)
-  settle(N.filter(n => n.owner.startsWith('x:') && N.some(m => m.owner === n.owner && m.idx === n.idx + 1)));
-  // draw: lines (each with its outline), then nodes
-  let g = routeDefs;
-  for (const s of Object.keys(exitLine)) {
-    const { S, H } = exitLine[s];
-    g += haloLine(S, H, 2.5, '', ' marker-end="url(#rarrow)"');
-  }
-  for (const c of corridors) {
-    const d = `M${c.A.x.toFixed(1)} ${c.A.y.toFixed(1)} Q${c.cv.C.x.toFixed(1)} ${c.cv.C.y.toFixed(1)} ${c.B.x.toFixed(1)} ${c.B.y.toFixed(1)}`;
-    g += `<path class="rhalo" d="${d}" stroke-width="6.6"/><path class="redge" d="${d}" stroke-width="1.6"><title>${esc(siteLabel(c.a))} ↔ ${esc(siteLabel(c.b))}${c.empty ? ': their ways out meet directly' : ''}</title></path>`;
-  }
-  for (const n of N) {
-    const v = info.get(n.id); if (!v || !n.p) continue;
-    const corridor = n.owner.startsWith('c:'), p = n.p;
-    const tip = [v.label + (corridor ? ' (between sites)' : ' (way out)'), [...v.ips].slice(0, 6).join(', '), [...v.names].slice(0, 3).join(', '),
-      v.rtt < Infinity ? 'fastest answer ' + fmtMs(v.rtt) : '', [...v.routes].slice(0, 6).join('; ') + (v.routes.size > 6 ? ' …' : '')].filter(Boolean).join('\n');
-    g += `<g class="rnode${corridor ? '' : ' shared'}"><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5"><title>${esc(tip)}</title></circle>` +
-      `<text class="rlbl${corridor ? '' : ' strong'}" x="${p.x.toFixed(1)}" y="${(p.y - 9).toFixed(1)}" text-anchor="middle">${esc(v.label.slice(0, 22))}</text></g>`;
-  }
-  g += `<g class="inet"><circle cx="${cx}" cy="${cy}" r="44"/><text x="${cx}" y="${cy + 4}" text-anchor="middle" class="t2">internet</text></g>`;
-  return g;
-}
-
-function routeLayer(pos, cx, cy, onlySite) {
-  if (!onlySite) return routeOverview(pos, cx, cy);
-  const anchors = [...new Set(ROUTES.filter(r => r.anchor).map(r => r.anchor))].sort();
-  const apos = {};
-  anchors.forEach((a, i) => { const ang = -Math.PI / 2 + i * 2 * Math.PI / Math.max(1, anchors.length); apos[a] = { x: cx + 40 * Math.cos(ang), y: cy + 40 * Math.sin(ang) }; });
-  const nodes = new Map(), edges = new Map();
-  const labelAll = !!onlySite; // all sites at once: only branch points named (hover tells the rest)
-  for (const r of ROUTES) {
-    if (onlySite && r.from !== onlySite) continue;
-    const src = pos[r.from], dst = r.anchor ? apos[r.anchor] : pos[r.to];
-    if (!src || !dst) continue;
-    const rid = `${r.probe} → ${r.anchor || siteLabel(r.to)}`;
-    const seq = routeSeq(r);
-    // insert into the site's tree: a node is identified by its site and the keys leading to it
-    let parent = 'site:' + r.from, path = r.from;
+  // a site's way out = what all its routes begin with (its access networks / routers); the same nodes at the end
+  // of another site's route are that site's way in. Both stay per site, next to its box; only the transit between
+  // them is merged across routes – that is where the common points show.
+  const seqs = ROUTES.map(r => routeSeq(r)), exit = {};
+  ROUTES.forEach((r, ri) => {
+    const keys = seqs[ri].map(e => e.key);
+    exit[r.from] = exit[r.from] === undefined ? keys : exit[r.from].slice(0, (() => { let i = 0; while (i < exit[r.from].length && i < keys.length && exit[r.from][i] === keys[i]) i++; return i; })());
+  });
+  ROUTES.forEach((r, ri) => {
+    if (!pos0(r.from)) return;
+    const chain = [node('s:' + r.from, 'src', siteLabel(r.from))];
+    const seq = seqs[ri], out = exit[r.from] || [], inn = r.to ? exit[r.to] || [] : [];
+    let end = seq.length;
+    while (end > out.length && inn.includes(seq[end - 1].key)) end--;
     seq.forEach((e, i) => {
-      path += '\u0000' + e.key;
-      let n = nodes.get(path);
-      if (!n) { n = { id: path, label: e.label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set(), src, fsum: 0, dx: 0, dy: 0, k: 0, kids: new Set() }; nodes.set(path, n); }
+      const role = i < out.length ? 'out' : i >= end ? 'in' : 'hop';
+      const key = role === 'out' ? 'o:' + r.from + ':' + e.key : role === 'in' ? 'i:' + r.to + ':' + e.key : 'h:' + e.key;
+      const n = node(key, role, e.label);
+      if (role === 'in') n.dist = inn.indexOf(e.key) + 1; // its place counted from the target
       e.hops.forEach(h => { n.ips.add(h.ip); if (h.name) n.names.add(h.name); if (h.rtt) n.rtt = Math.min(n.rtt, h.rtt); });
-      n.routes.add(rid); n.fsum += (i + 1) / (seq.length + 1); n.dx += dst.x; n.dy += dst.y; n.k++;
-      const pn = nodes.get(parent); if (pn) pn.kids.add(path);
-      const ek = parent + '\u0001' + path, ed = edges.get(ek) || { a: parent, b: path, n: 0, end: false };
-      ed.n++; edges.set(ek, ed);
-      parent = path;
+      if (chain[chain.length - 1] !== n && !chain.includes(n)) chain.push(n); // a loop in a trace: keep the first visit
     });
-    const end = r.anchor ? 'anchor:' + r.anchor : 'site:' + r.to;
-    const ek = parent + '\u0001' + end, ed = edges.get(ek) || { a: parent, b: end, n: 0, end: true };
-    ed.n++; edges.set(ek, ed);
-  }
-  for (const n of nodes.values()) {
-    const f = n.fsum / n.k, tx = n.dx / n.k, ty = n.dy / n.k, d = Math.hypot(tx - n.src.x, ty - n.src.y) || 1;
-    // from where the line leaves the site's box (not its centre: the first hops would hide under it)
-    const S = boxEdge(n.src, tx - n.src.x, ty - n.src.y, 10), vx = tx - S.x, vy = ty - S.y;
-    // right of the direction of travel (two lanes: A → B and B → A don't lie on each other); labels further right
-    n.px = -(ty - n.src.y) / d; n.py = (tx - n.src.x) / d;
-    n.x = S.x + vx * f * 0.92 + n.px * 7; n.y = S.y + vy * f * 0.92 + n.py * 7;
-  }
-  const at = id => id.startsWith('site:') ? pos[id.slice(5)] : id.startsWith('anchor:') ? apos[id.slice(7)] : nodes.get(id);
-  let g = routeDefs;
-  for (const e of edges.values()) {
-    let a = at(e.a), b = at(e.b); if (!a || !b) continue;
-    if (e.a.startsWith('site:')) a = boxEdge(a, b.x - a.x, b.y - a.y, 0); // leave the box at its edge
-    if (e.end) { // stop at the target's box edge, or short of an anchor, so the arrow shows
-      if (e.b.startsWith('site:')) b = boxEdge(b, a.x - b.x, a.y - b.y, 2);
-      else { const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1; b = { x: b.x - dx / d * 9, y: b.y - dy / d * 9 }; }
+    chain.push(r.anchor ? node('a:' + r.anchor, 'dst', r.anchor) : node('t:' + r.to, 'dst', siteLabel(r.to)));
+    chain.forEach(n => n.routes.add(ri));
+    for (let i = 0; i + 1 < chain.length; i++) {
+      const k = chain[i].key + '>' + chain[i + 1].key;
+      const e = edges.get(k) || { a: chain[i], b: chain[i + 1], routes: new Set(), srcs: new Set() };
+      e.routes.add(ri); e.srcs.add(r.from); edges.set(k, e);
+      chain[i].succs.add(chain[i + 1]); chain[i + 1].preds.add(chain[i]);
     }
-    g += haloLine(a, b, (1 + Math.log2(e.n)).toFixed(1), onlySite ? ' mine' : '', e.end ? ' marker-end="url(#rarrow)"' : '');
-  }
-  for (const a of anchors) {
-    const p = apos[a];
-    g += `<g class="rnode anchor"><circle cx="${p.x}" cy="${p.y}" r="6"><title>${esc(a)} (internet anchor)</title></circle><text class="rlbl strong" x="${p.x}" y="${p.y + 17}" text-anchor="middle">${esc(a)}</text></g>`;
-  }
-  const placed = []; // label boxes drawn so far: a label that would overlap one tries the other side, else stays hidden
-  const fits = (x, y, w, anchor) => {
-    const x0 = anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x, box = { x0, x1: x0 + w, y0: y - 10, y1: y + 2 };
-    if (placed.some(b => box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0)) return false;
-    placed.push(box);
-    return true;
+    chains.push(chain);
+  });
+  // columns: longest distance from a source over the links, after breaking cycles (two routes can meet the same
+  // networks in different order): a depth-first walk from the sources marks links back into its own path, those
+  // don't count for the columns
+  const back = new Set(), state = new Map();
+  const walk = start => {
+    const stack = [[start, [...start.succs]]];
+    state.set(start, 1);
+    while (stack.length) {
+      const [n, rest] = stack[stack.length - 1];
+      if (!rest.length) { state.set(n, 2); stack.pop(); continue; }
+      const m = rest.shift();
+      if (state.get(m) === 1) back.add(n.key + '>' + m.key);
+      else if (!state.has(m)) { state.set(m, 1); stack.push([m, [...m.succs]]); }
+    }
   };
-  for (const n of [...nodes.values()].sort((a, b) => b.kids.size - a.kids.size || b.routes.size - a.routes.size)) {
-    const branch = n.kids.size > 1, tip = [n.label, [...n.ips].slice(0, 6).join(', ') + (n.ips.size > 6 ? ' …' : ''), [...n.names].slice(0, 3).join(', '),
-      n.rtt < Infinity ? 'fastest answer ' + fmtMs(n.rtt) : '', 'on ' + n.routes.size + ' route' + (n.routes.size > 1 ? 's' : '') + ': ' + [...n.routes].slice(0, 8).join('; ') + (n.routes.size > 8 ? ' …' : '')].filter(Boolean).join('\n');
-    g += `<g class="rnode${branch ? ' shared' : ''}"><circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${MODE === 'hops' ? 4 : 5}"><title>${esc(tip)}</title></circle>`;
-    if (labelAll || branch) {
-      const text = n.label.slice(0, 24), w = text.length * 5.6;
-      for (const side of [1, -1]) {
-        const px = n.px * side, py = n.py * side, anchor = Math.abs(px) < 0.35 ? 'middle' : px > 0 ? 'start' : 'end';
-        const lx = n.x + px * 9, ly = n.y + py * 9 + 3.5 + (anchor === 'middle' ? py * 4 : 0);
-        if (fits(lx, ly, w, anchor)) { g += `<text class="rlbl${branch ? ' strong' : ''}" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}">${esc(text)}</text>`; break; }
-      }
+  for (const n of nodes.values()) if (n.kind === 'src') walk(n);
+  const fwd = n => [...n.succs].filter(m => !back.has(n.key + '>' + m.key));
+  const indeg = new Map([...nodes.values()].map(n => [n, 0]));
+  for (const n of nodes.values()) for (const m of fwd(n)) indeg.set(m, indeg.get(m) + 1);
+  const queue = [...nodes.values()].filter(n => indeg.get(n) === 0);
+  while (queue.length) {
+    const n = queue.shift();
+    for (const m of fwd(n)) {
+      if (m.kind !== 'dst') m.col = Math.max(m.col, n.col + 1);
+      indeg.set(m, indeg.get(m) - 1);
+      if (indeg.get(m) === 0) queue.push(m);
     }
-    g += `</g>`;
   }
-  return g;
+  // ways in sit right before their target, in their own order
+  let mid = 0, inMax = 0;
+  for (const n of nodes.values()) {
+    if (n.kind === 'hop' || n.kind === 'out') mid = Math.max(mid, n.col);
+    if (n.kind === 'in') inMax = Math.max(inMax, n.dist);
+  }
+  const last = mid + inMax + 1;
+  for (const n of nodes.values()) {
+    if (n.kind === 'dst') n.col = last;
+    if (n.kind === 'in') n.col = last - n.dist;
+  }
+  const cols = Array.from({ length: last + 1 }, () => []);
+  for (const n of nodes.values()) cols[n.col].push(n);
+  // first order: sources and site targets in site order, anchors after them, hops as met; then barycenter sweeps
+  const rank = n => n.kind === 'src' || n.key.startsWith('t:') ? order.indexOf(n.key.slice(2)) : n.kind === 'dst' ? 100 + n.label.localeCompare('') : 0;
+  cols[0].sort((a, b) => rank(a) - rank(b));
+  cols[last].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label));
+  const idx = () => cols.forEach(c => c.forEach((n, i) => { n.i = i; }));
+  idx();
+  const bary = (n, nb) => { const xs = [...nb].map(m => m.i / Math.max(1, cols[m.col].length - 1)); return xs.length ? xs.reduce((a, b) => a + b) / xs.length : n.i / Math.max(1, cols[n.col].length - 1); };
+  for (let sweep = 0; sweep < 6; sweep++) {
+    const down = sweep % 2 === 0;
+    const range = down ? cols.map((_, c) => c).slice(1, last) : cols.map((_, c) => c).slice(1, last).reverse();
+    for (const c of range) { cols[c].forEach(n => { n.b = bary(n, down ? n.preds : n.succs); }); cols[c].sort((a, b) => a.b - b.b); idx(); }
+  }
+  // geometry
+  // columns as wide as the card allows (between 78 and 170 px); narrower than that the diagram scrolls sideways
+  const avail = Math.max(600, ($('#mapScroll').clientWidth || 860) - 4);
+  const rowH = MODE === 'hops' ? 36 : 44, boxW = 118, padY = 24;
+  const colW = Math.max(MODE === 'hops' ? 100 : 78, Math.min(170, (avail - 2 * boxW - 70) / Math.max(1, last - 1)));
+  const rows = Math.max(...cols.map(c => c.length));
+  const W = boxW + 30 + (last - 1) * colW + 30 + boxW + 10, H = padY * 2 + rows * rowH;
+  const x = c => c === 0 ? boxW : c === last ? W - boxW - 10 : boxW + 30 + (c - 1) * colW + colW / 2;
+  for (const c of cols) { const top = padY + (rows - c.length) * rowH / 2; c.forEach((n, i) => { n.x = x(n.col); n.y = top + i * rowH + rowH / 2; }); }
+  svg.classList.add('paths');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.style.width = W > 860 ? W + 'px' : '';
+  let g = '';
+  // links: one curve per link; coloured by its source when only one site's routes use it
+  for (const e of edges.values()) {
+    const x1 = e.a.x + (e.a.kind === 'src' ? 0 : 5), x2 = e.b.x - (e.b.kind === 'dst' ? 0 : 5), dx = (x2 - x1) / 2;
+    const col = e.srcs.size === 1 ? color[[...e.srcs][0]] : 'var(--muted)';
+    const sel = selSite && e.srcs.has(selSite) ? ' hi' : '';
+    g += `<path class="pe${sel}" data-r="${[...e.routes].join(' ')}" d="M${x1.toFixed(1)} ${e.a.y.toFixed(1)} C${(x1 + dx).toFixed(1)} ${e.a.y.toFixed(1)} ${(x2 - dx).toFixed(1)} ${e.b.y.toFixed(1)} ${x2.toFixed(1)} ${e.b.y.toFixed(1)}" stroke="${col}" stroke-width="${(1.4 + 1.2 * Math.log2(e.routes.size)).toFixed(1)}"/>`;
+  }
+  const lab = (t, max) => t.length > max ? t.slice(0, max - 1) + '…' : t;
+  for (const n of nodes.values()) {
+    const r = [...n.routes].join(' '), hi = selSite && [...n.routes].some(ri => ROUTES[ri].from === selSite) ? ' hi' : '';
+    if (n.kind === 'src') {
+      const site = n.key.slice(2);
+      g += `<g class="pn psrc${hi}${selSite === site ? ' sel' : ''}" data-r="${r}" data-href="#site=${esc(site)}"><rect x="${n.x - boxW}" y="${n.y - 15}" width="${boxW}" height="30" rx="7"/><rect x="${n.x - boxW}" y="${n.y - 15}" width="5" height="30" rx="2" fill="${color[site]}" stroke="none"/>` +
+        `<text class="t1" x="${n.x - boxW / 2 + 2}" y="${n.y + 4}" text-anchor="middle">${esc(lab(n.label, 16))}</text><title>${esc(n.label)}: ${n.routes.size} routes (click to keep them highlighted)</title></g>`;
+    } else if (n.kind === 'dst') {
+      const anchor = n.key.startsWith('a:');
+      g += `<g class="pn pdst${hi}" data-r="${r}"><rect x="${n.x}" y="${n.y - 15}" width="${boxW}" height="30" rx="7"${anchor ? ' stroke-dasharray="3 3"' : ''}/>` +
+        `<text class="t1" x="${n.x + boxW / 2}" y="${n.y + (anchor ? 0 : 4)}" text-anchor="middle">${esc(lab(n.label, 16))}</text>${anchor ? `<text class="t2" x="${n.x + boxW / 2}" y="${n.y + 11}" text-anchor="middle">internet</text>` : ''}<title>${esc(n.label)}: reached by ${n.routes.size} routes</title></g>`;
+    } else {
+      const shared = n.kind === 'hop' && new Set([...n.routes].map(ri => ROUTES[ri].from)).size > 1;
+      const tip = [n.label + ' (' + (n.kind === 'out' ? `${siteLabel(n.key.split(':')[1])}'s way out` : n.kind === 'in' ? `way in to ${siteLabel(n.key.split(':')[1])}` : 'transit') + ')', [...n.ips].slice(0, 6).join(', ') + (n.ips.size > 6 ? ' …' : ''), [...n.names].slice(0, 3).join(', '), n.rtt < Infinity ? 'fastest answer ' + fmtMs(n.rtt) : '',
+        'on ' + n.routes.size + ' route' + (n.routes.size > 1 ? 's' : '') + ': ' + [...n.routes].slice(0, 8).map(ri => `${ROUTES[ri].probe} → ${ROUTES[ri].anchor || siteLabel(ROUTES[ri].to)}`).join('; ')].filter(Boolean).join('\n');
+      g += `<g class="pn phop${shared ? ' shared' : ''}${hi}" data-r="${r}"><circle cx="${n.x}" cy="${n.y}" r="5"${n.kind === 'out' ? ` style="stroke:${color[n.key.split(':')[1]] || ''}"` : ''}/>` +
+        `<text class="plbl" x="${n.x}" y="${n.y - 9}" text-anchor="middle">${esc(lab(n.label, Math.max(6, Math.floor((colW - 8) / 5.8))))}</text>` +
+        (n.rtt < Infinity ? `<text class="prtt" x="${n.x}" y="${n.y + 16}" text-anchor="middle">${esc(fmtMs(n.rtt))}</text>` : '') + `<title>${esc(tip)}</title></g>`;
+    }
+  }
+  svg.innerHTML = g;
+  svg.classList.toggle('pdim', !!selSite);
+  $('#mapNote').textContent = 'probable routes from the probes\' traceroutes (outbound; a relayed NetBird tunnel goes via the relay) · left: where they start, right: where they end · hover to follow, click a site to keep its routes highlighted';
 }
+const pos0 = id => S.sites.some(s => s.id === id);
+// hover: highlight the routes through what the pointer is on
+$('#sitemap').addEventListener('mouseover', e => {
+  const svg = $('#sitemap'); if (!svg.classList.contains('paths')) return;
+  const t = e.target.closest('[data-r]'); if (!t) return;
+  const set = new Set(t.dataset.r.split(' '));
+  svg.querySelectorAll('[data-r]').forEach(el => el.classList.toggle('hov', el.dataset.r.split(' ').some(r => set.has(r))));
+  svg.classList.add('phov');
+});
+$('#sitemap').addEventListener('mouseleave', () => { const svg = $('#sitemap'); svg.classList.remove('phov'); svg.querySelectorAll('.hov').forEach(el => el.classList.remove('hov')); });
 $('#mapMode').addEventListener('click', e => {
   const b = e.target.closest('[data-mode]'); if (!b) return;
   MODE = b.dataset.mode;
