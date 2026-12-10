@@ -124,12 +124,14 @@ func (b *Brain) enrich(t *Topology) {
 	t.ISP = b.providerRouters(t)
 }
 
-// providerRouters: per site, the provider's first router – the first public hop of the site's latest traceroutes to
-// the internet anchors that answers pings. Only the first three public hops count (further on it isn't the
-// provider any more), never the trace's destination.
+// providerRouters: per site, the provider's first router – a public hop that every one of the site's latest
+// traceroutes to the internet anchors passes (the part of the way out all routes share) and that answers pings.
+// Only the first three public hops count (further on it isn't the provider any more), never a trace's destination.
+// A hop seen on one route only is a backbone router toward that destination, not the site's provider router; a
+// provider whose shared routers answer traceroutes but no pings (common for access routers) gets no such check.
 func (b *Brain) providerRouters(t *Topology) map[string]string {
 	out := map[string]string{}
-	hops := map[string][]string{}
+	traces := map[string][][]string{} // site → per trace its first public hops, in order
 	for key, list := range b.routes {
 		if !strings.HasPrefix(key, "tr:anchor:") || len(list) == 0 {
 			continue
@@ -144,26 +146,38 @@ func (b *Brain) providerRouters(t *Topology) map[string]string {
 		if time.Since(last.Last) > 24*time.Hour {
 			continue
 		}
-		public := 0
+		var first []string
 		for _, h := range last.Hops {
 			a, err := netip.ParseAddr(h.IP)
 			if err != nil || private(h.IP) || a.IsLoopback() {
 				continue
 			}
-			if public++; public > 3 || h.IP == dest {
+			if len(first) == 3 || h.IP == dest {
 				break
 			}
-			if b.noEcho[h.IP] {
-				continue // answers traceroutes but not pings: the next one
-			}
+			first = append(first, h.IP)
+		}
+		if len(first) > 0 {
 			site := b.siteOfProbe(t, p)
-			hops[site] = append(hops[site], h.IP)
-			break
+			traces[site] = append(traces[site], first)
 		}
 	}
-	for site, v := range hops {
-		if site != "" && t.Site(site) != nil {
-			out[site] = facts.Majority(v)
+	for site, tr := range traces {
+		if site == "" || t.Site(site) == nil {
+			continue
+		}
+		in := func(l []string, ip string) bool { return slices.Contains(l, ip) }
+		// candidates in the order of the shortest trace (all start at the same uplink), shared by all traces
+		sort.Slice(tr, func(i, j int) bool { return len(tr[i]) < len(tr[j]) || len(tr[i]) == len(tr[j]) && strings.Join(tr[i], ",") < strings.Join(tr[j], ",") })
+		for _, ip := range tr[0] {
+			shared := true
+			for _, l := range tr[1:] {
+				shared = shared && in(l, ip)
+			}
+			if shared && !b.noEcho[ip] { // answers traceroutes but not pings: try the next shared one
+				out[site] = ip
+				break
+			}
 		}
 	}
 	return out

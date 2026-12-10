@@ -487,6 +487,12 @@
         `<text class="mlbl" x="${cx}" y="${best.r.y1 + 12}" text-anchor="middle">${esc(n.label)}</text>` +
         (sub ? `<text class="mrtt" x="${cx}" y="${best.r.y1 + 26}" text-anchor="middle">${esc(sub)}</text>` : '') + `<title>${esc(tip)}</title></g>`;
     }
+    // what was drawn, so the view frames the drawing (a stop may sit outside the planned canvas)
+    const bb = [Infinity, Infinity, -Infinity, -Infinity], grow = (x1, y1, x2, y2) => { bb[0] = Math.min(bb[0], x1); bb[1] = Math.min(bb[1], y1); bb[2] = Math.max(bb[2], x2); bb[3] = Math.max(bb[3], y2); };
+    for (const n of list) { const b = n.kind === 'site' || n.kind === 'anchor' ? box(n) : { w: 2 * dotR.get(n), h: 2 * dotR.get(n) }; grow(n.x - b.w / 2, n.y - b.h / 2, n.x + b.w / 2, n.y + b.h / 2); }
+    for (const { r } of lbl.values()) grow(r.x1, r.y1, r.x2, r.y2);
+    for (const e of E) for (const q of centre(e)) { const w = e.srcs.size * LANE / 2 + 3; grow(q[0] - w, q[1] - w, q[0] + w, q[1] + w); }
+    g.bounds = { x: bb[0] - 24, y: bb[1] - 24, w: bb[2] - bb[0] + 48, h: bb[3] - bb[1] + 48 };
     return s;
   }
 
@@ -494,11 +500,11 @@
   // once when the layout of this graph is known; otherwise computes it in the background (note() tells) and draws then
   const jobs = {};
   function drawNow(svg, g, o) {
-    const [W, H] = sizeOf(g);
     svg.classList.add('paths');
-    svg.style.aspectRatio = `${W} / ${H}`;
-    panZoom(svg, W, H, o.mode);
     svg.innerHTML = render(g, o);
+    const B = g.bounds;
+    svg.style.aspectRatio = `${Math.round(B.w)} / ${Math.round(B.h)}`;
+    panZoom(svg, B, o.mode);
     o.after?.(svg);
   }
 
@@ -506,18 +512,18 @@
   // pinch or ctrl + scroll zooms at the pointer, scroll moves a zoomed-in map, drag moves it, + / − / fit buttons;
   // the view is kept per mode across redraws, a drag never counts as a click
   const views = {};
-  function panZoom(svg, W, H, mode) {
-    const old = views[mode];
+  function panZoom(svg, B, mode) { // B: the drawing's extent
+    const old = views[mode], same = old && ['X0', 'Y0', 'W', 'H'].every((k, i) => Math.abs(old[k] - [B.x, B.y, B.w, B.h][i]) < 0.5);
     const pz = svg.__pz ||= setupPanZoom(svg);
-    pz.mode = mode; pz.W = W; pz.H = H;
-    pz.set(old && old.W === W && old.H === H ? old : { x: 0, y: 0, w: W });
+    pz.mode = mode; pz.X0 = B.x; pz.Y0 = B.y; pz.W = B.w; pz.H = B.h;
+    pz.set(same ? old : { x: B.x, y: B.y, w: B.w });
   }
   function setupPanZoom(svg) {
     const pz = {};
     pz.set = v => {
-      const { W, H } = pz, w = Math.max(W / 16, Math.min(W, v.w)), h = w * H / W;
-      const x = Math.max(0, Math.min(W - w, v.x)), y = Math.max(0, Math.min(H - h, v.y));
-      pz.v = views[pz.mode] = { x, y, w, W, H };
+      const { X0, Y0, W, H } = pz, w = Math.max(W / 16, Math.min(W, v.w)), h = w * H / W;
+      const x = Math.max(X0, Math.min(X0 + W - w, v.x)), y = Math.max(Y0, Math.min(Y0 + H - h, v.y));
+      pz.v = views[pz.mode] = { x, y, w, X0, Y0, W, H };
       svg.setAttribute('viewBox', `${x.toFixed(1)} ${y.toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`);
       svg.classList.toggle('pzoomed', w < W - 0.5);
     };
@@ -557,7 +563,7 @@
     bar.innerHTML = '<button data-z="in" title="Zoom in (or pinch / ctrl + scroll)">+</button><button data-z="out" title="Zoom out">−</button><button data-z="fit" title="Whole map">fit</button>';
     bar.addEventListener('click', e => { const z = e.target.closest('[data-z]')?.dataset.z; if (!z) return;
       const r = svg.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-      if (z === 'fit') pz.set({ x: 0, y: 0, w: pz.W }); else zoomAt(cx, cy, z === 'in' ? 1 / 1.5 : 1.5); });
+      if (z === 'fit') pz.set({ x: pz.X0, y: pz.Y0, w: pz.W }); else zoomAt(cx, cy, z === 'in' ? 1 / 1.5 : 1.5); });
     svg.parentElement.appendChild(bar);
     return pz;
   }

@@ -50,8 +50,9 @@ wherever the overlay is silent:
   their name resolves to;
 * **mail checks**: a service zone's MX that resolves to a site's public address gets SMTP (and SMTPS / submission /
   IMAPS when open) checks from the other sites;
-* **the provider's first router** per site: the first public hop of the traceroutes to the anchors that answers pings
-  (only the first three public hops, never the destination), pinged by the site's probes (component `isp:<site>`); it
+* **the provider's first router** per site: the first public hop that **all** of the site's traceroutes to the anchors
+  pass (a hop on one route only is a backbone router toward that destination) and that answers pings (only the first
+  three public hops, never the destination; none of them answering pings = no such check), pinged by the site's probes (component `isp:<site>`); it
   votes only together with the internet paths – a router that stops answering while the internet works from the same
   probe ignores pings, it is not down;
 * **the HTTPS port of entry hosts** inside a site (component `entry:<host>`);

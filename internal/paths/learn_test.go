@@ -173,6 +173,26 @@ func TestProviderRouterChoice(t *testing.T) {
 	}
 }
 
+// the provider router is on every route out: a hop on one route only is a backbone router toward that destination;
+// when the shared ones don't answer pings there is no provider-router check
+func TestProviderRouterShared(t *testing.T) {
+	b, _ := testBrain(t)
+	now := time.Now()
+	b.routes["tr:anchor:192.0.2.1|b1"] = []RouteEntry{{First: now, Last: now, Hops: []checks.Hop{{IP: "10.20.0.1"}, {IP: "198.51.100.9"}, {IP: "198.51.100.20"}, {IP: "192.0.2.1"}}}}
+	b.routes["tr:anchor:192.0.2.2|b1"] = []RouteEntry{{First: now, Last: now, Hops: []checks.Hop{{IP: "10.20.0.1"}, {IP: "198.51.100.9"}, {IP: "198.51.100.30"}, {IP: "192.0.2.2"}}}}
+	if got := b.providerRouters(b.topo)["b"]; got != "198.51.100.9" {
+		t.Fatalf("shared first hop: got %q", got)
+	}
+	b.noEcho["198.51.100.9"] = true
+	if got, ok := b.providerRouters(b.topo)["b"]; ok {
+		t.Fatalf("hops on one route only are no provider router: got %q", got)
+	}
+	b.routes["tr:anchor:192.0.2.2|b1"] = []RouteEntry{{First: now, Last: now, Hops: []checks.Hop{{IP: "10.20.0.1"}, {IP: "198.51.100.9"}, {IP: "198.51.100.20"}, {IP: "198.51.100.40"}, {IP: "192.0.2.2"}}}}
+	if got := b.providerRouters(b.topo)["b"]; got != "198.51.100.20" {
+		t.Fatalf("next shared hop: got %q", got)
+	}
+}
+
 // a check that keeps its id but gets another target starts afresh (no cascade through a route's routers)
 func TestChangedTargetRestartsHistory(t *testing.T) {
 	b, _ := testBrain(t)
