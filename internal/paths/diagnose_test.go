@@ -230,3 +230,14 @@ func TestPlanShape(t *testing.T) {
 		t.Fatalf("partner probes on the same slot %d", a.Slot)
 	}
 }
+
+func TestRouterPingsDontVoteLoss(t *testing.T) {
+	topo, probes := fixture()
+	for _, tk := range Plan(topo, probes, "a") {
+		last := tk.Path[len(tk.Path)-1]
+		router := strings.HasSuffix(last, "-router") && strings.HasPrefix(last, "box:") && tk.Spec.Kind == "ping"
+		if (tk.Kind == KPublic || router) != tk.NoLoss {
+			t.Errorf("%s: NoLoss=%v", tk.Key(), tk.NoLoss)
+		}
+	}
+}

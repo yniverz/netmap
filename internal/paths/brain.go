@@ -451,6 +451,12 @@ func (b *Brain) Evaluate(ctx context.Context, now time.Time) {
 			v = Verdict{State: Unknown, Err: "probe silent"} // its last results say nothing about now
 		} else if h := b.hist[key]; h != nil {
 			v = h.judge(tk.Spec.Kind, tk.Interval, now)
+			if tk.NoLoss && v.Loss > 0 {
+				v.Loss = 0
+				if v.Latency <= 0 {
+					v.State = OK
+				}
+			}
 			if !h.Cert.IsZero() && h.Cert.Sub(now) < 14*24*time.Hour && v.State != Unknown {
 				certs = append(certs, Suspect{Kind: "cert", Components: []string{"svc:" + tk.Subject}, Explains: []string{key}})
 			}

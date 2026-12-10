@@ -49,8 +49,11 @@ type Task struct {
 	To      string   `json:"to,omitempty"`      // target site ("" = internet)
 	Subject string   `json:"subject,omitempty"` // host id, domain or anchor this is about
 	// OpenAfter: minutes a failure of this check alone must last before it becomes a problem (0 = default)
-	OpenAfter int  `json:"open_after,omitempty"`
-	Trace     bool `json:"trace,omitempty"` // a traceroute (route history, not judged)
+	OpenAfter int `json:"open_after,omitempty"`
+	// NoLoss: the target is a router answering pings to itself – routers drop such echoes under load, so loss here
+	// says nothing about the path (outages and latency still count)
+	NoLoss bool `json:"no_loss,omitempty"`
+	Trace  bool `json:"trace,omitempty"` // a traceroute (route history, not judged)
 }
 
 // Key is how results are stored: check + probe.
@@ -143,6 +146,13 @@ func (pl *planner) add(p Probe, tk *Task) {
 		}
 	}
 	tk.Path = path
+	if tk.Kind == KPublic {
+		tk.NoLoss = true
+	} else if last := path[len(path)-1]; strings.HasPrefix(last, "box:") && tk.Spec.Kind == checks.Ping {
+		if h := pl.t.Hosts[last[4:]]; h != nil && h.Kind == "router" {
+			tk.NoLoss = true
+		}
+	}
 	pl.out = append(pl.out, tk)
 	if tk.Kind == KAnchor || tk.Kind == KPublic {
 		tr := *tk
