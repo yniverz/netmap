@@ -4,7 +4,8 @@
 'use strict';
 const C = window.NetmapCharts, esc = C.esc, fmtMs = C.fmtMs;
 const $ = s => document.querySelector(s);
-let S = null, T = null, CHECKS = null, checksAt = 0, range = '1d';
+let S = null, T = null, CHECKS = null, checksAt = 0, range = '1d', ROUTES = null, routesAt = 0;
+let MODE = (() => { try { return localStorage.getItem('netmap.mapmode') || 'sites'; } catch (e) { return 'sites'; } })();
 const LAYERS = [['public', 'public'], ['mesh', 'mesh'], ['gateway', 'gateways'], ['routed', 'routed LAN']];
 const ago = t => { if (!t) return '–'; const s = (Date.now() - Date.parse(t)) / 1000; return s < 90 ? Math.round(s) + ' s ago' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
 const time = t => t ? new Date(t).toLocaleString([], { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
@@ -27,6 +28,7 @@ async function load(force) {
     for (const k of ['components', 'hosts', 'services', 'matrix', 'internet']) S[k] ||= {};
     S.problems.forEach(p => { p.explains ||= []; p.components ||= []; });
     if (force || needChecks() || Date.now() - checksAt > 60000) { CHECKS = await get('api/v1/checks'); checksAt = Date.now(); }
+    if (MODE !== 'sites' && (force || !ROUTES || Date.now() - routesAt > 60000)) { ROUTES = await get('api/v1/routes'); routesAt = Date.now(); }
     renderStatus(); render();
   } catch (e) { $('#status').textContent = String(e.message || e); $('#status').classList.add('bad'); }
 }
@@ -86,13 +88,19 @@ function pairState(a, b) {
 }
 function drawMap() {
   const svg = $('#sitemap'), sites = S.sites.filter(s => s.probes?.length || !s.external || s.services);
-  const W = 860, H = Math.max(380, 140 + sites.length * 40), cx = W / 2, cy = H / 2, rx = W / 2 - 110, ry = H / 2 - 60;
+  const detail = MODE !== 'sites' && ROUTES;
+  const W = 860, H = detail ? 640 : Math.max(380, 140 + sites.length * 40), cx = W / 2, cy = H / 2, rx = W / 2 - 100, ry = H / 2 - 50;
+  document.querySelectorAll('#mapMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const pos = {};
   sites.forEach((s, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / sites.length; pos[s.id] = { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }; });
   let g = '';
-  // links between sites with probes on both ends (curved away from the centre)
+  const selSite = route().k === 'site' ? route().v : '';
   const probed = sites.filter(s => s.probes?.length);
+  if (detail) {
+    g += routeLayer(pos, cx, cy, selSite);
+  } else {
+  // links between sites with probes on both ends (curved away from the centre)
   for (let i = 0; i < probed.length; i++) for (let j = i + 1; j < probed.length; j++) {
     const a = pos[probed[i].id], b = pos[probed[j].id], p = pairState(probed[i].id, probed[j].id);
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, dx = mx - cx, dy = my - cy, d = Math.hypot(dx, dy) || 1, bow = 55;
@@ -111,7 +119,7 @@ function drawMap() {
   }
   const anyInet = Object.values(S.internet).map(l => l.state).reduce(worst, '');
   g += `<g class="inet st-${anyInet}"><circle cx="${cx}" cy="${cy}" r="44"/><text x="${cx}" y="${cy + 4}" text-anchor="middle" class="t2">internet</text></g>`;
-  const selSite = route().k === 'site' ? route().v : '';
+  }
   for (const s of sites) {
     const p = pos[s.id], w = 170, h = 64, st = s.probes?.length ? siteState(s.id) : 'ok';
     const sub1 = s.probes?.length ? `${s.probes.length} probe${s.probes.length > 1 ? 's' : ''}${s.hosts_all ? ` · ${s.hosts_up}/${s.hosts_all} hosts` : ''}` : 'no probe';
@@ -121,8 +129,98 @@ function drawMap() {
       `<text class="t2" x="${p.x}" y="${p.y + 22}" text-anchor="middle">${esc(sub2.slice(0, 34))}</text></g>`;
   }
   svg.innerHTML = g;
-  $('#mapNote').textContent = 'click a site, a line or a matrix cell';
+  $('#mapNote').textContent = detail ? 'probable routes from the probes\' traceroutes (outbound; a relayed NetBird tunnel goes via the relay instead) · click a site to see only its routes'
+    : MODE !== 'sites' ? 'loading routes…' : 'click a site, a line or a matrix cell';
 }
+
+// ---------- probable routes (traceroutes of the probes) ----------
+const isPriv = ip => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.)/.test(ip || '');
+function provider(h) { // registrable domain of a hop's reverse-DNS name ("core-backbone.net"), '' without one
+  if (!h.name) return '';
+  const p = h.name.toLowerCase().replace(/\.$/, '').split('.');
+  if (p.length < 2) return '';
+  const two = p[p.length - 1].length === 2 && ['co', 'com', 'net', 'org', 'ac', 'gv', 'or', 'ne'].includes(p[p.length - 2]);
+  return p.slice(two ? -3 : -2).join('.');
+}
+function routeLayer(pos, cx, cy, onlySite) {
+  const anchors = [...new Set(ROUTES.filter(r => r.anchor).map(r => r.anchor))].sort();
+  const apos = {};
+  anchors.forEach((a, i) => { const ang = -Math.PI / 2 + i * 2 * Math.PI / Math.max(1, anchors.length); apos[a] = { x: cx + 34 * Math.cos(ang), y: cy + 34 * Math.sin(ang) }; });
+  const nodes = new Map(), edges = new Map();
+  const node = (key, label) => { let n = nodes.get(key); if (!n) { n = { key, label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set(), sx: 0, sy: 0, k: 0, sites: new Set() }; nodes.set(key, n); } return n; };
+  for (const r of ROUTES) {
+    if (onlySite && r.from !== onlySite) continue;
+    const src = pos[r.from], dst = r.anchor ? apos[r.anchor] : pos[r.to];
+    if (!src || !dst) continue;
+    const rid = `${r.probe} → ${r.anchor || siteLabel(r.to)}`;
+    const seq = [];
+    let prov = '';
+    const hops = r.hops.filter(h => h.ip);
+    hops.forEach((h, i) => {
+      if (r.reached && i === hops.length - 1) return; // the target itself is the end node
+      let key, label;
+      if (MODE === 'hops') { key = 'ip:' + h.ip; label = h.name ? h.name.split('.')[0] : h.ip; }
+      else {
+        if (isPriv(h.ip)) return; // a site LAN or a provider's inside: belongs to the networks around it
+        const pv = provider(h);
+        if (pv) prov = pv; else if (!prov) prov = h.ip; // unnamed routers belong to the network before them
+        key = 'p:' + prov; label = prov;
+      }
+      const n = node(key, label);
+      n.ips.add(h.ip); if (h.name) n.names.add(h.name); if (h.rtt) n.rtt = Math.min(n.rtt, h.rtt); n.routes.add(rid); n.sites.add(r.from);
+      if (seq[seq.length - 1] !== n) seq.push(n);
+    });
+    const ends = ['site:' + r.from].concat(seq.map(n => n.key), [r.anchor ? 'anchor:' + r.anchor : 'site:' + r.to]);
+    seq.forEach((n, i) => { const f = (i + 1) / (seq.length + 1); n.sx += src.x + (dst.x - src.x) * f; n.sy += src.y + (dst.y - src.y) * f; n.k++; });
+    for (let i = 0; i + 1 < ends.length; i++) {
+      const k = ends[i] + '|' + ends[i + 1];
+      const e = edges.get(k) || { a: ends[i], b: ends[i + 1], n: 0, mine: false };
+      e.n++; e.mine = e.mine || r.from === onlySite; edges.set(k, e);
+    }
+  }
+  // place: the mean of where its routes would put it, then push overlapping nodes (and nodes on site boxes) apart
+  const free = [...nodes.values()];
+  free.forEach(n => { n.x = n.sx / n.k; n.y = n.sy / n.k; });
+  const fixed = Object.values(pos).concat(Object.values(apos));
+  for (let it = 0; it < 80; it++) {
+    for (let i = 0; i < free.length; i++) {
+      const a = free[i];
+      for (let j = i + 1; j < free.length; j++) {
+        const b = free[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01;
+        if (d < 46) { const f = (46 - d) / 2 / d; a.x -= dx * f; a.y -= dy * f; b.x += dx * f; b.y += dy * f; }
+      }
+      for (const p of fixed) {
+        const dx = a.x - p.x, dy = a.y - p.y;
+        if (Math.abs(dx) < 100 && Math.abs(dy) < 44) { const d = Math.hypot(dx, dy) || 0.01; a.x += dx / d * 4; a.y += dy / d * 4; }
+      }
+      a.x = Math.max(20, Math.min(840, a.x)); a.y = Math.max(16, Math.min(624, a.y));
+    }
+  }
+  const at = key => key.startsWith('site:') ? pos[key.slice(5)] : key.startsWith('anchor:') ? apos[key.slice(7)] : nodes.get(key);
+  let g = '';
+  for (const e of edges.values()) {
+    const a = at(e.a), b = at(e.b); if (!a || !b) continue;
+    g += `<line class="redge${e.mine ? ' mine' : ''}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke-width="${(1 + Math.log2(e.n)).toFixed(1)}"/>`;
+  }
+  for (const a of anchors) {
+    const p = apos[a];
+    g += `<g class="rnode anchor"><circle cx="${p.x}" cy="${p.y}" r="6"><title>${esc(a)} (internet anchor)</title></circle><text class="rlbl strong" x="${p.x}" y="${p.y + 17}" text-anchor="middle">${esc(a)}</text></g>`;
+  }
+  for (const n of free) {
+    const shared = n.sites.size > 1, tip = [n.label, [...n.ips].slice(0, 6).join(', ') + (n.ips.size > 6 ? ' …' : ''), [...n.names].slice(0, 3).join(', '),
+      n.rtt < Infinity ? 'fastest answer ' + fmtMs(n.rtt) : '', 'on ' + n.routes.size + ' route' + (n.routes.size > 1 ? 's' : '') + ': ' + [...n.routes].slice(0, 8).join('; ') + (n.routes.size > 8 ? ' …' : '')].filter(Boolean).join('\n');
+    g += `<g class="rnode${shared ? ' shared' : ''}"><circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${MODE === 'hops' ? 4 : 6}"><title>${esc(tip)}</title></circle>`;
+    if (MODE === 'routes' || shared || n.routes.size > 2) g += `<text class="rlbl${shared ? ' strong' : ''}" x="${n.x.toFixed(1)}" y="${(n.y - 9).toFixed(1)}" text-anchor="middle">${esc(n.label.slice(0, 26))}</text>`;
+    g += `</g>`;
+  }
+  return g;
+}
+$('#mapMode').addEventListener('click', e => {
+  const b = e.target.closest('[data-mode]'); if (!b) return;
+  MODE = b.dataset.mode;
+  try { localStorage.setItem('netmap.mapmode', MODE); } catch (err) { }
+  if (MODE !== 'sites' && !ROUTES) load(); else drawMap();
+});
 $('#sitemap').addEventListener('click', e => { const g = e.target.closest('[data-href]'); if (g) location.hash = g.dataset.href; });
 
 // ---------- matrix ----------

@@ -100,6 +100,7 @@ func (b *Brain) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *ht
 		days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 		writeJSON(w, b.History(max(days, 1)))
 	})
+	mux.HandleFunc("GET /api/v1/routes", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.RouteViews()) })
 	mux.HandleFunc("GET /api/v1/topology", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.RLock()
 		defer b.mu.RUnlock()
@@ -468,5 +469,46 @@ func (b *Brain) History(days int) []*Problem {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].FirstSeen.After(out[j].FirstSeen) })
+	return out
+}
+
+// RouteView is the latest traceroute of one path: from a probe to an anchor or to another site's public address.
+type RouteView struct {
+	Probe   string       `json:"probe"`
+	From    string       `json:"from"`
+	To      string       `json:"to,omitempty"`     // target site (public address)
+	Anchor  string       `json:"anchor,omitempty"` // target anchor (internet)
+	Target  string       `json:"target"`
+	Hops    []checks.Hop `json:"hops"`
+	Reached bool         `json:"reached"`
+	Since   time.Time    `json:"since"` // since when this route is seen unchanged
+	Changes int          `json:"changes"`
+}
+
+// RouteViews lists the latest route of every traced path.
+func (b *Brain) RouteViews() []RouteView {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	out := []RouteView{}
+	for k, tk := range b.tasks {
+		list := b.routes[k]
+		if !tk.Trace || len(list) == 0 {
+			continue
+		}
+		last := list[len(list)-1]
+		rv := RouteView{Probe: tk.Probe, From: tk.From, Target: tk.Target, Hops: last.Hops, Reached: last.Reach, Since: last.First, Changes: len(list) - 1}
+		if tk.Kind == KAnchor {
+			rv.Anchor = tk.Subject
+		} else {
+			rv.To = tk.To
+		}
+		out = append(out, rv)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Probe != out[j].Probe {
+			return out[i].Probe < out[j].Probe
+		}
+		return out[i].Target < out[j].Target
+	})
 	return out
 }

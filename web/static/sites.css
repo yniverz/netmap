@@ -93,3 +93,11 @@ button.small{border:1px solid var(--border2);background:transparent;color:var(--
   table.mx td.cell{width:auto;min-width:70px}
   #matrix{overflow-x:auto}
 }
+/* route modes of the site map */
+#sitemap .redge{fill:none;stroke:var(--line);stroke-linecap:round;opacity:.75}
+#sitemap .redge.mine{stroke:var(--accent);opacity:.9}
+#sitemap .rnode circle{fill:var(--panel);stroke:var(--border2);stroke-width:1.5}
+#sitemap .rnode.shared circle{stroke:var(--text)}
+#sitemap .rnode.anchor circle{fill:var(--bg);stroke:var(--accent)}
+#sitemap .rlbl{fill:var(--muted);font-size:10px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
+#sitemap .rlbl.strong{fill:var(--text)}
