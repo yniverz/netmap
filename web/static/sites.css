@@ -94,7 +94,8 @@ button.small{border:1px solid var(--border2);background:transparent;color:var(--
   #matrix{overflow-x:auto}
 }
 /* route modes of the site map */
-#sitemap .redge{fill:none;stroke:var(--line);stroke-linecap:round;opacity:.75}
+#sitemap .redge{fill:none;stroke:var(--line);stroke-linecap:round;opacity:.85}
+#sitemap .rhalo{fill:none;stroke:var(--panel);stroke-linecap:round}
 #sitemap .redge.mine{stroke:var(--accent);opacity:.9}
 #sitemap .rnode circle{fill:var(--panel);stroke:var(--border2);stroke-width:1.5}
 #sitemap .rnode.shared circle{stroke:var(--text)}

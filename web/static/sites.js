@@ -146,11 +146,18 @@ function provider(h) { // registrable domain of a hop's reverse-DNS name ("core-
 // sits on the straight line from its site toward the targets of the routes through it, at the share of the way
 // its routes have come – so chains run straight and branch where routes part. Trees of different sites are kept
 // apart (a router two sites share appears in both; hover tells).
-// routeSeq: a route as a list of nodes – networks (Routes) or routers (Hops) – without the target itself.
+const ip4 = a => a.split('.').reduce((n, o) => n * 256 + (+o), 0);
+function inRanges(ip, ranges) {
+  if (!ip || !/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return false;
+  return (ranges || []).some(c => { const [net, bits] = c.split('/'); const m = bits == null ? 32 : +bits; const span = 2 ** (32 - m); return Math.floor(ip4(ip) / span) === Math.floor(ip4(net) / span); });
+}
+// routeSeq: a route as a list of nodes – networks (Routes) or routers (Hops) – without the target itself; routers
+// inside the source's or the target's own LAN (their routers) belong to the site box.
 function routeSeq(r) {
   const seq = [];
   let prov = '';
-  const hops = r.hops.filter(h => h.ip);
+  const own = (site(r.from)?.ranges || []).concat(r.to ? site(r.to)?.ranges || [] : []);
+  const hops = r.hops.filter(h => h.ip && !inRanges(h.ip, own));
   hops.forEach((h, i) => {
     if (r.reached && i === hops.length - 1) return; // the target itself is the end node
     let key, label;
@@ -171,6 +178,21 @@ function routeSeq(r) {
 // of its routes begins with; between two sites = what is left of their route once both ways out are taken away
 // (the transit in between), one corridor per pair. Drawn: site → way out → internet, and corridors between the
 // ends of two sites' ways out.
+// where a line from a site's centre in direction (dx, dy) leaves its box (170 × 64) – plus a little air
+function boxEdge(c, dx, dy, air = 6) {
+  const d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+  const t = Math.min(Math.abs(ux) > 1e-6 ? (85 + air) / Math.abs(ux) : Infinity, Math.abs(uy) > 1e-6 ? (32 + air) / Math.abs(uy) : Infinity);
+  return { x: c.x + ux * t, y: c.y + uy * t };
+}
+const distSeg = (p, a, b) => {
+  const vx = b.x - a.x, vy = b.y - a.y, l = vx * vx + vy * vy || 1, t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / l));
+  return Math.hypot(p.x - a.x - vx * t, p.y - a.y - vy * t);
+};
+const distPoly = (p, pts) => { let m = Infinity; for (let i = 0; i + 1 < pts.length; i++) m = Math.min(m, distSeg(p, pts[i], pts[i + 1])); return m; };
+const routeDefs = '<defs><marker id="rarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>';
+// a line with an outline in the background colour under it: where two lines cross, one passes over the other
+const haloLine = (a, b, w, cls = '', extra = '') => `<line class="rhalo" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${(+w + 5).toFixed(1)}"/><line class="redge${cls}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${w}"${extra}/>`;
+
 function routeOverview(pos, cx, cy) {
   const bySite = {};
   for (const r of ROUTES) if (pos[r.from]) (bySite[r.from] ||= []).push({ r, seq: routeSeq(r) });
@@ -180,33 +202,53 @@ function routeOverview(pos, cx, cy) {
     for (const { seq } of list) { let i = 0; while (i < pre.length && i < seq.length && seq[i].key === pre[i]) i++; pre = pre.slice(0, i); }
     exit[s] = pre;
   }
-  const info = new Map(); // node id -> {label, ips, names, rtt, routes}
+  const info = new Map();
   const note = (id, label, hops, rid) => {
     let n = info.get(id);
     if (!n) { n = { label, ips: new Set(), names: new Set(), rtt: Infinity, routes: new Set() }; info.set(id, n); }
     hops.forEach(h => { n.ips.add(h.ip); if (h.name) n.names.add(h.name); if (h.rtt) n.rtt = Math.min(n.rtt, h.rtt); });
     n.routes.add(rid);
   };
-  const P = {}; // node id -> position
-  let g = '<defs><marker id="rarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>';
-  const line = (a, b, w, extra = '') => `<line class="redge" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${w}"${extra}/>`;
-  // ways out: on the line from the site toward the internet, up to 60 % of the way
-  const exitEnd = {};
+  const lines = []; // {owner, pts} – every drawn line, to keep other nodes off it
+  const N = []; // nodes: {id, owner, place(t) → point, t, lo, hi}
+  const clear = (p, owner, self) => {
+    for (const l of lines) if (l.owner !== owner && distPoly(p, l.pts) < 13) return false;
+    for (const n of N) if (n !== self && n.p && Math.hypot(n.p.x - p.x, n.p.y - p.y) < 22) return false;
+    return Math.hypot(p.x - cx, p.y - cy) > 54;
+  };
+  // ways out: from the box edge toward the internet hub
+  const exitLine = {};
   for (const [s, keys] of Object.entries(exit)) {
-    const o = pos[s];
-    let prev = o;
+    const o = pos[s], S = boxEdge(o, cx - o.x, cy - o.y), d = Math.hypot(cx - S.x, cy - S.y) || 1;
+    const H = { x: cx + (S.x - cx) * 48 / d, y: cy + (S.y - cy) * 48 / d };
+    exitLine[s] = { S, H };
+    lines.push({ owner: 'x:' + s, pts: [S, H] });
     keys.forEach((k, i) => {
-      const f = 0.6 * (i + 1) / (keys.length + 1), id = 'x:' + s + ':' + k;
-      P[id] = { x: o.x + (cx - o.x) * f, y: o.y + (cy - o.y) * f };
+      const id = 'x:' + s + ':' + k;
       for (const { r, seq } of bySite[s]) { const e = seq[i]; if (e) note(id, e.label, e.hops, `${r.probe} → ${r.anchor || siteLabel(r.to)}`); }
-      g += line(prev, P[id], 2.5);
-      prev = P[id];
+      N.push({ id, owner: 'x:' + s, site: s, idx: i, place: t => ({ x: S.x + (H.x - S.x) * t, y: S.y + (H.y - S.y) * t }), t: 0.75 * (i + 1) / (keys.length + 1) });
     });
-    exitEnd[s] = prev;
-    g += line(prev, { x: cx + (prev.x - cx) * 44 / (Math.hypot(prev.x - cx, prev.y - cy) || 1), y: cy + (prev.y - cy) * 44 / (Math.hypot(prev.x - cx, prev.y - cy) || 1) }, 2.5, ' marker-end="url(#rarrow)"');
   }
-  // corridors between sites
+  // a node slides along its own line to the nearest spot clear of other lines and nodes (keeping its order)
+  const settle = list => {
+    for (const n of list) {
+      const prev = N.find(m => m.owner === n.owner && m.idx === n.idx - 1), next = N.find(m => m.owner === n.owner && m.idx === n.idx + 1);
+      const lo = Math.max(0.06, prev ? prev.t + 0.05 : 0), hi = Math.min(n.hi ?? 0.85, next ? next.t - 0.05 : 1);
+      let best = n.t;
+      for (let k = 0; k <= 16; k++) {
+        const cand = [n.t + k * 0.02, n.t - k * 0.02].filter(t => t >= lo && t <= hi);
+        const ok = cand.find(t => clear(n.place(t), n.owner, n));
+        if (ok != null) { best = ok; break; }
+      }
+      n.t = best; n.p = n.place(best);
+    }
+  };
+  N.forEach(n => { n.p = n.place(n.t); });
+  settle(N);
+  const exitEnd = s => { const xs = N.filter(n => n.site === s && n.owner === 'x:' + s); return xs.length ? xs[xs.length - 1].p : exitLine[s].S; };
+  // corridors between sites: a curve bowing away from the centre, the bow chosen so it misses other nodes
   const sites = Object.keys(bySite).sort();
+  const corridors = [];
   for (let i = 0; i < sites.length; i++) for (let j = i + 1; j < sites.length; j++) {
     const a = sites[i], b = sites[j];
     const middle = (from, to) => {
@@ -221,27 +263,54 @@ function routeOverview(pos, cx, cy) {
     const m = ab || (ba && { seq: ba.seq.slice().reverse(), r: ba.r });
     if (!m) continue;
     const same = ab && ba && ab.seq.map(e => e.key).join() === ba.seq.map(e => e.key).reverse().join();
-    const A = exitEnd[a], B = exitEnd[b];
-    // a curve bowing away from the centre (also when nothing lies between: two ways out that meet directly)
-    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
+    const A = exitEnd(a), B = exitEnd(b), mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
     let nx = mx - cx, ny = my - cy, nd = Math.hypot(nx, ny);
-    if (nd < 40) { nx = -(B.y - A.y); ny = B.x - A.x; nd = Math.hypot(nx, ny) || 1; } // through the middle: bow sideways
-    const C = { x: mx + nx / nd * 140, y: my + ny / nd * 140 };
-    const at = t => ({ x: (1 - t) * (1 - t) * A.x + 2 * (1 - t) * t * C.x + t * t * B.x, y: (1 - t) * (1 - t) * A.y + 2 * (1 - t) * t * C.y + t * t * B.y });
-    g += `<path class="redge" d="M${A.x.toFixed(1)} ${A.y.toFixed(1)} Q${C.x.toFixed(1)} ${C.y.toFixed(1)} ${B.x.toFixed(1)} ${B.y.toFixed(1)}" stroke-width="1.6"><title>${esc(siteLabel(a))} ↔ ${esc(siteLabel(b))}${m.seq.length ? '' : ': their ways out meet directly'}</title></path>`;
+    if (nd < 40) { nx = -(B.y - A.y); ny = B.x - A.x; nd = Math.hypot(nx, ny) || 1; }
+    const curve = bow => {
+      const C = { x: mx + nx / nd * bow, y: my + ny / nd * bow };
+      const at = t => ({ x: (1 - t) * (1 - t) * A.x + 2 * (1 - t) * t * C.x + t * t * B.x, y: (1 - t) * (1 - t) * A.y + 2 * (1 - t) * t * C.y + t * t * B.y });
+      const pts = Array.from({ length: 41 }, (_, k) => at(k / 40));
+      return { C, at, pts };
+    };
+    let cv = null;
+    for (const bow of [140, 110, 175, 85, 210, 60, 250]) {
+      const c = curve(bow);
+      const hits = N.filter(n => n.p && n.p !== A && n.p !== B && distPoly(n.p, c.pts) < 13).length + (c.pts.some(p => Math.hypot(p.x - cx, p.y - cy) < 50) ? 1 : 0);
+      if (!cv || hits < cv.hits) cv = { ...c, hits };
+      if (hits === 0) break;
+    }
+    const owner = 'c:' + a + ':' + b;
+    lines.push({ owner, pts: cv.pts, ends: [A, B] });
+    corridors.push({ a, b, A, B, cv, empty: !m.seq.length });
     m.seq.forEach((e, k) => {
-      const id = 'c:' + a + ':' + b + ':' + e.key;
-      P[id] = at((k + 1) / (m.seq.length + 1));
+      const id = owner + ':' + e.key;
       note(id, e.label, e.hops, `${siteLabel(a)} ↔ ${siteLabel(b)}${ab && ba ? (same ? ' (both directions)' : ' (the way back differs)') : ' (one direction measured)'}`);
+      const t = (k + 1) / (m.seq.length + 1);
+      N.push({ id, owner, idx: k, place: cv.at, t, p: cv.at(t), hi: 0.94 });
     });
   }
-  for (const [id, p] of Object.entries(P)) {
-    const n = info.get(id); if (!n) continue;
-    const corridor = id.startsWith('c:');
-    const tip = [n.label + (corridor ? ' (between sites)' : ' (way out)'), [...n.ips].slice(0, 6).join(', '), [...n.names].slice(0, 3).join(', '),
-      n.rtt < Infinity ? 'fastest answer ' + fmtMs(n.rtt) : '', [...n.routes].slice(0, 6).join('; ') + (n.routes.size > 6 ? ' …' : '')].filter(Boolean).join('\n');
+  const cnodes = N.filter(n => n.owner.startsWith('c:'));
+  cnodes.forEach(n => { n.p = n.place(n.t); });
+  settle(cnodes);
+  // a way-out node a corridor now runs over slides along its own line too (its last node anchors corridors: stays)
+  settle(N.filter(n => n.owner.startsWith('x:') && N.some(m => m.owner === n.owner && m.idx === n.idx + 1)));
+  // draw: lines (each with its outline), then nodes
+  let g = routeDefs;
+  for (const s of Object.keys(exitLine)) {
+    const { S, H } = exitLine[s];
+    g += haloLine(S, H, 2.5, '', ' marker-end="url(#rarrow)"');
+  }
+  for (const c of corridors) {
+    const d = `M${c.A.x.toFixed(1)} ${c.A.y.toFixed(1)} Q${c.cv.C.x.toFixed(1)} ${c.cv.C.y.toFixed(1)} ${c.B.x.toFixed(1)} ${c.B.y.toFixed(1)}`;
+    g += `<path class="rhalo" d="${d}" stroke-width="6.6"/><path class="redge" d="${d}" stroke-width="1.6"><title>${esc(siteLabel(c.a))} ↔ ${esc(siteLabel(c.b))}${c.empty ? ': their ways out meet directly' : ''}</title></path>`;
+  }
+  for (const n of N) {
+    const v = info.get(n.id); if (!v || !n.p) continue;
+    const corridor = n.owner.startsWith('c:'), p = n.p;
+    const tip = [v.label + (corridor ? ' (between sites)' : ' (way out)'), [...v.ips].slice(0, 6).join(', '), [...v.names].slice(0, 3).join(', '),
+      v.rtt < Infinity ? 'fastest answer ' + fmtMs(v.rtt) : '', [...v.routes].slice(0, 6).join('; ') + (v.routes.size > 6 ? ' …' : '')].filter(Boolean).join('\n');
     g += `<g class="rnode${corridor ? '' : ' shared'}"><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5"><title>${esc(tip)}</title></circle>` +
-      `<text class="rlbl${corridor ? '' : ' strong'}" x="${p.x.toFixed(1)}" y="${(p.y - 9).toFixed(1)}" text-anchor="middle">${esc(n.label.slice(0, 22))}</text></g>`;
+      `<text class="rlbl${corridor ? '' : ' strong'}" x="${p.x.toFixed(1)}" y="${(p.y - 9).toFixed(1)}" text-anchor="middle">${esc(v.label.slice(0, 22))}</text></g>`;
   }
   g += `<g class="inet"><circle cx="${cx}" cy="${cy}" r="44"/><text x="${cx}" y="${cy + 4}" text-anchor="middle" class="t2">internet</text></g>`;
   return g;
@@ -278,32 +347,46 @@ function routeLayer(pos, cx, cy, onlySite) {
     ed.n++; edges.set(ek, ed);
   }
   for (const n of nodes.values()) {
-    const f = n.fsum / n.k, tx = n.dx / n.k, ty = n.dy / n.k, vx = tx - n.src.x, vy = ty - n.src.y, d = Math.hypot(vx, vy) || 1;
+    const f = n.fsum / n.k, tx = n.dx / n.k, ty = n.dy / n.k, d = Math.hypot(tx - n.src.x, ty - n.src.y) || 1;
+    // from where the line leaves the site's box (not its centre: the first hops would hide under it)
+    const S = boxEdge(n.src, tx - n.src.x, ty - n.src.y, 10), vx = tx - S.x, vy = ty - S.y;
     // right of the direction of travel (two lanes: A → B and B → A don't lie on each other); labels further right
-    n.px = -vy / d; n.py = vx / d;
-    n.x = n.src.x + vx * f + n.px * 7; n.y = n.src.y + vy * f + n.py * 7;
+    n.px = -(ty - n.src.y) / d; n.py = (tx - n.src.x) / d;
+    n.x = S.x + vx * f * 0.92 + n.px * 7; n.y = S.y + vy * f * 0.92 + n.py * 7;
   }
   const at = id => id.startsWith('site:') ? pos[id.slice(5)] : id.startsWith('anchor:') ? apos[id.slice(7)] : nodes.get(id);
-  let g = '<defs><marker id="rarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1L9 5L1 9" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker></defs>';
+  let g = routeDefs;
   for (const e of edges.values()) {
     let a = at(e.a), b = at(e.b); if (!a || !b) continue;
-    if (e.end) { // stop short of the target so the arrow shows
-      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, cut = e.b.startsWith('site:') ? 0 : 9;
-      b = { x: b.x - dx / d * cut, y: b.y - dy / d * cut };
+    if (e.a.startsWith('site:')) a = boxEdge(a, b.x - a.x, b.y - a.y, 0); // leave the box at its edge
+    if (e.end) { // stop at the target's box edge, or short of an anchor, so the arrow shows
+      if (e.b.startsWith('site:')) b = boxEdge(b, a.x - b.x, a.y - b.y, 2);
+      else { const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1; b = { x: b.x - dx / d * 9, y: b.y - dy / d * 9 }; }
     }
-    g += `<line class="redge${onlySite ? ' mine' : ''}" x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke-width="${(1 + Math.log2(e.n)).toFixed(1)}"${e.end ? ' marker-end="url(#rarrow)"' : ''}/>`;
+    g += haloLine(a, b, (1 + Math.log2(e.n)).toFixed(1), onlySite ? ' mine' : '', e.end ? ' marker-end="url(#rarrow)"' : '');
   }
   for (const a of anchors) {
     const p = apos[a];
     g += `<g class="rnode anchor"><circle cx="${p.x}" cy="${p.y}" r="6"><title>${esc(a)} (internet anchor)</title></circle><text class="rlbl strong" x="${p.x}" y="${p.y + 17}" text-anchor="middle">${esc(a)}</text></g>`;
   }
-  for (const n of nodes.values()) {
+  const placed = []; // label boxes drawn so far: a label that would overlap one tries the other side, else stays hidden
+  const fits = (x, y, w, anchor) => {
+    const x0 = anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x, box = { x0, x1: x0 + w, y0: y - 10, y1: y + 2 };
+    if (placed.some(b => box.x0 < b.x1 && box.x1 > b.x0 && box.y0 < b.y1 && box.y1 > b.y0)) return false;
+    placed.push(box);
+    return true;
+  };
+  for (const n of [...nodes.values()].sort((a, b) => b.kids.size - a.kids.size || b.routes.size - a.routes.size)) {
     const branch = n.kids.size > 1, tip = [n.label, [...n.ips].slice(0, 6).join(', ') + (n.ips.size > 6 ? ' …' : ''), [...n.names].slice(0, 3).join(', '),
       n.rtt < Infinity ? 'fastest answer ' + fmtMs(n.rtt) : '', 'on ' + n.routes.size + ' route' + (n.routes.size > 1 ? 's' : '') + ': ' + [...n.routes].slice(0, 8).join('; ') + (n.routes.size > 8 ? ' …' : '')].filter(Boolean).join('\n');
     g += `<g class="rnode${branch ? ' shared' : ''}"><circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${MODE === 'hops' ? 4 : 5}"><title>${esc(tip)}</title></circle>`;
     if (labelAll || branch) {
-      const lx = n.x + n.px * 9, ly = n.y + n.py * 9 + 3.5, anchor = Math.abs(n.px) < 0.35 ? 'middle' : n.px > 0 ? 'start' : 'end';
-      g += `<text class="rlbl${branch ? ' strong' : ''}" x="${lx.toFixed(1)}" y="${(ly + (anchor === 'middle' ? n.py * 4 : 0)).toFixed(1)}" text-anchor="${anchor}">${esc(n.label.slice(0, 24))}</text>`;
+      const text = n.label.slice(0, 24), w = text.length * 5.6;
+      for (const side of [1, -1]) {
+        const px = n.px * side, py = n.py * side, anchor = Math.abs(px) < 0.35 ? 'middle' : px > 0 ? 'start' : 'end';
+        const lx = n.x + px * 9, ly = n.y + py * 9 + 3.5 + (anchor === 'middle' ? py * 4 : 0);
+        if (fits(lx, ly, w, anchor)) { g += `<text class="rlbl${branch ? ' strong' : ''}" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}">${esc(text)}</text>`; break; }
+      }
     }
     g += `</g>`;
   }
