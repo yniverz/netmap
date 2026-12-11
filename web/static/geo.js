@@ -7,7 +7,7 @@
 // Zoom is semantic: the map scales, stops and labels keep their size, so zooming in pulls bunched stops apart;
 // a city whose routers fit around it at the current zoom opens into a ring of its routers, and the lanes then run
 // router to router. Clicking a city or a bundle zooms to it (and pins its routes, as on the other route maps);
-// pinch / ctrl + scroll zooms, drag or scroll moves, the buttons zoom or fit the whole map.
+// scroll or pinch zooms, Shift + scroll or drag moves, the buttons zoom or fit the whole map.
 (function () {
   'use strict';
   const LANE = 4.2, FAR = 2500; // km from the sites beyond which a stop is pinned to the map's edge
@@ -262,9 +262,12 @@
   }
   let frameReq = 0;
   function redraw(svg) { if (frameReq) return; frameReq = requestAnimationFrame(() => { frameReq = 0; const st = svg.__geo; if (!st || !svg.classList.contains('geo')) return; render(svg, st); st.o.after?.(svg); }); }
+  const MAXZ = 150; // deepest zoom, times the whole-map view
   function setView(svg, v) {
-    const st = svg.__geo, f = fit(st), k = Math.max(f.k * 0.8, Math.min(f.k * 400, v.k));
-    st.k = k; st.tx = v.tx; st.ty = v.ty; ST.view = { k: k / f.k, cx: (st.W / 2 - st.tx) / k, cy: (st.H / 2 - st.ty) / k };
+    // clamp the zoom around the view's centre (clamping k alone would move the view far away)
+    const st = svg.__geo, f = fit(st), k = Math.max(f.k * 0.8, Math.min(f.k * MAXZ, v.k));
+    const cx = (st.W / 2 - v.tx) / v.k, cy = (st.H / 2 - v.ty) / v.k;
+    st.k = k; st.tx = st.W / 2 - cx * k; st.ty = st.H / 2 - cy * k; ST.view = { k: k / f.k, cx: (st.W / 2 - st.tx) / k, cy: (st.H / 2 - st.ty) / k };
     svg.classList.toggle('pzoomed', k > f.k * 1.02);
     redraw(svg);
   }
@@ -284,23 +287,33 @@
     if (id.startsWith('C:')) {
       const n = m.nodes.get(id); if (!n) return;
       const near = Math.min(Infinity, ...[...m.nodes.values()].filter(q => q.mx != null && blocks(n, q)).map(q => Math.hypot(q.mx - n.mx, q.my - n.my)));
-      const k = Math.max(st.k * 1.5, near < Infinity ? (2.2 * ring(n) + 60) / near : st.k * 4); // ring sizes are in px: only the distances grow
+      // just deep enough that its ring of routers fits (ring sizes are in px: only the distances grow); already
+      // there: only centre it
+      let k = near < Infinity ? (2.2 * ring(n) + 60) / near * 1.2 : f.k * 4; // with room to spare (markers shift a little)
+      if (k <= st.k * 1.05) k = st.k;
+      k = Math.min(k, f.k * MAXZ);
       animate(svg, { k, tx: st.W / 2 - n.mx * k, ty: st.H / 2 - n.my * k });
     } else if (id.startsWith('E:')) {
       const [a, b] = id.slice(2).split('~').map(x => m.nodes.get(x)); if (!a || !b) return;
       if (a === b) return zoomTo(svg, a.id);
-      const w = Math.abs(a.mx - b.mx), h = Math.abs(a.my - b.my), k = Math.max(st.k * 1.3, Math.min((st.W * 0.55) / (w || 0.01), (st.H * 0.55) / (h || 0.01)));
-      animate(svg, { k: Math.min(k, f.k * 400), tx: st.W / 2 - (a.mx + b.mx) / 2 * k, ty: st.H / 2 - (a.my + b.my) / 2 * k });
+      if (a.kind === 'anchor' || b.kind === 'anchor') { const c = a.kind === 'anchor' ? b : a; return c.kind === 'city' ? zoomTo(svg, c.id) : undefined; } // a target sits on its stop
+      // both ends in view, the bundle filling about half of it
+      // (two stops a few km apart – a VPS beside its city – would mean a huge zoom: at most 12 × the whole map)
+      const w = Math.abs(a.mx - b.mx), h = Math.abs(a.my - b.my), k = Math.min(f.k * 12, Math.max(f.k, Math.min((st.W * 0.55) / (w || 0.01), (st.H * 0.55) / (h || 0.01))));
+      animate(svg, { k, tx: st.W / 2 - (a.mx + b.mx) / 2 * k, ty: st.H / 2 - (a.my + b.my) / 2 * k });
     }
   }
   function setup(svg) {
     const toSvg = (cx, cy) => { const r = svg.getBoundingClientRect(), st = svg.__geo; return [(cx - r.left) * st.W / r.width, (cy - r.top) * st.H / r.height]; };
     const zoomAt = (cx, cy, f) => { const st = svg.__geo, [px, py] = toSvg(cx, cy), k = st.k * f; setView(svg, { k, tx: px - (px - st.tx) * k / st.k, ty: py - (py - st.ty) * k / st.k }); };
     const panBy = (dx, dy) => { const st = svg.__geo, r = svg.getBoundingClientRect(); setView(svg, { k: st.k, tx: st.tx + dx * st.W / r.width, ty: st.ty + dy * st.H / r.height }); };
+    // scroll (or pinch) zooms at the pointer, Shift + scroll moves the map, drag moves it too
     svg.addEventListener('wheel', e => {
       if (!svg.classList.contains('geo')) return;
-      if (e.ctrlKey) { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) * 0.012)); }
-      else if (svg.classList.contains('pzoomed')) { e.preventDefault(); panBy(-e.deltaX, -e.deltaY); }
+      e.preventDefault();
+      if (e.shiftKey) { panBy(-e.deltaX, -e.deltaY); return; }
+      const d = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY; // lines → px (Firefox)
+      zoomAt(e.clientX, e.clientY, Math.exp(-Math.max(-60, Math.min(60, d)) * (e.ctrlKey ? 0.012 : 0.004)));
     }, { passive: false });
     const pts = new Map(); let start = null, moved = false;
     svg.addEventListener('pointerdown', e => { if (!svg.classList.contains('geo') || e.button) return; pts.set(e.pointerId, [e.clientX, e.clientY]); moved = false; start = pts.size === 2 ? { pinch: [...pts.values()] } : { at: [e.clientX, e.clientY] }; });
@@ -320,7 +333,7 @@
     svg.addEventListener('click', e => { if (!svg.classList.contains('geo')) return; const z = e.target.closest('[data-zoom]'); if (z) zoomTo(svg, z.dataset.zoom); });
     const bar = document.createElement('div');
     bar.className = 'gzoom';
-    bar.innerHTML = '<button data-z="in" title="Zoom in (or pinch / ctrl + scroll)">+</button><button data-z="out" title="Zoom out">−</button><button data-z="fit" title="Whole map">fit</button>';
+    bar.innerHTML = '<button data-z="in" title="Zoom in (or scroll / pinch; Shift + scroll moves)">+</button><button data-z="out" title="Zoom out">−</button><button data-z="fit" title="Whole map">fit</button>';
     bar.addEventListener('click', e => { const z = e.target.closest('[data-z]')?.dataset.z; if (!z) return; const r = svg.getBoundingClientRect();
       if (z === 'fit') animate(svg, fit(svg.__geo)); else zoomAt(r.left + r.width / 2, r.top + r.height / 2, z === 'in' ? 1.6 : 1 / 1.6); });
     svg.parentElement.appendChild(bar);
