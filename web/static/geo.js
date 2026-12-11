@@ -119,6 +119,26 @@
   // data centre), which moves to the ring's edge instead
   const blocks = (n, q) => q !== n && (q.kind === 'city' || (q.kind === 'site' && km(n, q) > 30));
 
+  // where each router of a city sits on its ring (angle per address), computed once per city and set of routers
+  const ringMemo = new Map();
+  function ringAngles(m, n, rs) {
+    const key = n.id + '|' + rs.map(x => x.ip).sort().join(',');
+    if (ringMemo.has(key)) return ringMemo.get(key);
+    const want = rs.map(x => { let vx = 0, vy = 0;
+      for (const ri of x.routes) { const sp = m.paths[ri], i = sp.findIndex(s => s.id === n.id);
+        for (const j of [i - 1, i + 1]) { const q = sp[j] && m.nodes.get(sp[j].id); if (q && q !== n && q.mx != null) { const d = Math.hypot(q.mx - n.mx, q.my - n.my) || 1; vx += (q.mx - n.mx) / d; vy += (q.my - n.my) / d; } } }
+      return Math.atan2(vy, vx); });
+    const ord = rs.map((_, i) => i).sort((a, b) => want[a] - want[b] || rs[a].ip.localeCompare(rs[b].ip)), step = 2 * Math.PI / rs.length;
+    let best = 0, bc = Infinity;
+    for (let s = 0; s < 24; s++) { const off = s * step / 24 * rs.length; let c = 0;
+      ord.forEach((ix, j) => { c += Math.abs(((off + j * step - want[ix]) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI); });
+      if (c < bc - 1e-9) { bc = c; best = off; } }
+    const out = new Map(); ord.forEach((ix, j) => out.set(rs[ix].ip, best + j * step));
+    if (ringMemo.size > 200) ringMemo.clear();
+    ringMemo.set(key, out);
+    return out;
+  }
+
   // ---------- one drawing at the current zoom ----------
   function render(svg, st) {
     const { m, o, W, H } = st, k = st.k, P = n => [n.mx * k + st.tx, n.my * k + st.ty];
@@ -158,17 +178,12 @@
         if (!best || c < best.c) best = { x, y, c };
       }
       n.x = best.x; n.y = best.y; pills.push([n.x, n.y, w]); }
-    // routers of an open city on its ring, each toward the stops it links to
+    // routers of an open city on its ring, each toward the stops it links to – the order comes from the true map
+    // directions (they don't change with zoom) and is kept per city, so the ring never reshuffles while zooming
     const rpos = new Map();
     for (const id of open) {
-      const n = m.nodes.get(id), rs = [...n.routers.values()], R = ring(n);
-      const want = rs.map(x => { let vx = 0, vy = 0;
-        for (const ri of x.routes) { const sp = m.paths[ri], i = sp.findIndex(s => s.id === id); for (const j of [i - 1, i + 1]) { const q = sp[j] && m.nodes.get(sp[j].id); if (q && q !== n) { const d = Math.hypot(q.x - n.x, q.y - n.y) || 1; vx += (q.x - n.x) / d; vy += (q.y - n.y) / d; } } }
-        return Math.atan2(vy, vx); });
-      const ord = rs.map((_, i) => i).sort((a, b) => want[a] - want[b]), step = 2 * Math.PI / rs.length;
-      let best = 0, bc = Infinity;
-      for (let s = 0; s < 24; s++) { const off = s * step / 24 * rs.length; let c = 0; ord.forEach((ix, j) => { const d = Math.abs(((off + j * step - want[ix]) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI); c += d; }); if (c < bc) { bc = c; best = off; } }
-      ord.forEach((ix, j) => { const a = best + j * step; rpos.set(rs[ix].ip, { x: n.x + Math.cos(a) * R, y: n.y + Math.sin(a) * R, city: id, r: rs[ix] }); });
+      const n = m.nodes.get(id), rs = [...n.routers.values()], R = ring(n), angles = ringAngles(m, n, rs);
+      rs.forEach(x => { const a = angles.get(x.ip); rpos.set(x.ip, { x: n.x + Math.cos(a) * R, y: n.y + Math.sin(a) * R, city: id, r: x }); });
     }
     // links at this zoom: node to node, or router to router inside / out of an open city
     const end = (s, first) => { if (!open.has(s.id) || !s.routers.length) return s.id; const r = first ? s.routers[0] : s.routers[s.routers.length - 1]; return 'R:' + r.h.ip; };
