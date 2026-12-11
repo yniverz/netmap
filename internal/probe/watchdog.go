@@ -19,31 +19,41 @@ import (
 	"github.com/yniverz/netmap/internal/paths"
 )
 
-// LostAfter: how long without the brain before probes compare notes.
+// LostAfter: how long without the core before probes compare notes.
 const LostAfter = 3 * time.Minute
 
 // PeerStatus is what a probe answers on GET /peer.
 type PeerStatus struct {
-	Name      string    `json:"name"`
-	Site      string    `json:"site"`
-	BrainOKAt time.Time `json:"brain_ok_at,omitzero"`
-	Version   string    `json:"version"`
+	Name     string    `json:"name"`
+	Site     string    `json:"site"`
+	CoreOKAt time.Time `json:"core_ok_at,omitzero"`
+	Version  string    `json:"version"`
+	// OldOKAt: what probes before 1.1 send (the core was called the brain then); read, never written
+	OldOKAt time.Time `json:"brain_ok_at,omitzero"`
 }
 
-// Watchdog keeps the brain's last answer and, when it is gone, asks the other probes; probes of at least
+// okAt is when the probe last heard from the core, whatever version answered.
+func (p PeerStatus) okAt() time.Time {
+	if p.OldOKAt.After(p.CoreOKAt) {
+		return p.OldOKAt
+	}
+	return p.CoreOKAt
+}
+
+// Watchdog keeps the core's last answer and, when it is gone, asks the other probes; probes of at least
 // two sites agreeing = one of them notifies.
 type Watchdog struct {
 	Name     string
 	Version  string
 	StateDir string
 	Log      *slog.Logger
-	// Notifier builds the sender from the settings the brain handed out (nil = Telegram)
+	// Notifier builds the sender from the settings the core handed out (nil = Telegram)
 	Notifier func(*paths.NotifyShare) notify.Notifier
 	HTTP     *http.Client
 
 	mu       sync.Mutex
 	resp     paths.TaskResponse
-	brainOK  time.Time
+	coreOK   time.Time
 	alerted  bool
 	lostFrom time.Time
 }
@@ -51,12 +61,13 @@ type Watchdog struct {
 type wdState struct {
 	Resp    paths.TaskResponse `json:"resp"`
 	Alerted bool               `json:"alerted"`
-	BrainOK time.Time          `json:"brain_ok"`
+	CoreOK  time.Time          `json:"core_ok"`
+	OldOK   time.Time          `json:"brain_ok,omitzero"` // state saved before 1.1; read once
 }
 
 func (w *Watchdog) path() string { return filepath.Join(w.StateDir, "watchdog.json") }
 
-// Load restores the last brain answer (peers, key, notifier) from disk.
+// Load restores the last core answer (peers, key, notifier) from disk.
 func (w *Watchdog) Load() {
 	if w.StateDir == "" {
 		return
@@ -68,7 +79,10 @@ func (w *Watchdog) Load() {
 	var st wdState
 	if json.Unmarshal(raw, &st) == nil {
 		w.mu.Lock()
-		w.resp, w.alerted, w.brainOK = st.Resp, st.Alerted, st.BrainOK
+		w.resp, w.alerted, w.coreOK = st.Resp, st.Alerted, st.CoreOK
+		if st.OldOK.After(w.coreOK) {
+			w.coreOK = st.OldOK
+		}
 		w.mu.Unlock()
 	}
 }
@@ -77,14 +91,14 @@ func (w *Watchdog) saveLocked() {
 	if w.StateDir == "" {
 		return
 	}
-	raw, _ := json.Marshal(wdState{Resp: w.resp, Alerted: w.alerted, BrainOK: w.brainOK})
+	raw, _ := json.Marshal(wdState{Resp: w.resp, Alerted: w.alerted, CoreOK: w.coreOK})
 	tmp := w.path() + ".tmp"
 	if os.WriteFile(tmp, raw, 0o600) == nil {
 		os.Rename(tmp, w.path())
 	}
 }
 
-// OnTasks keeps the latest answer of the brain.
+// OnTasks keeps the latest answer of the core.
 func (w *Watchdog) OnTasks(r paths.TaskResponse) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -96,7 +110,7 @@ func (w *Watchdog) OnTasks(r paths.TaskResponse) {
 	}
 }
 
-// OnContact records whether the brain answered.
+// OnContact records whether the core answered.
 func (w *Watchdog) OnContact(ok bool) {
 	if !ok {
 		return
@@ -104,11 +118,11 @@ func (w *Watchdog) OnContact(ok bool) {
 	w.mu.Lock()
 	was := w.alerted
 	lost := w.lostFrom
-	w.brainOK, w.alerted, w.lostFrom = time.Now(), false, time.Time{}
+	w.coreOK, w.alerted, w.lostFrom = time.Now(), false, time.Time{}
 	w.saveLocked()
 	w.mu.Unlock()
 	if was {
-		msg := "🟢 netmap brain reachable again"
+		msg := "🟢 netmap core reachable again"
 		if !lost.IsZero() {
 			msg += fmt.Sprintf(" (unreachable for %d min)", int(time.Since(lost).Minutes()+0.5))
 		}
@@ -122,7 +136,7 @@ func (w *Watchdog) Handler() http.Handler {
 	mux.HandleFunc("GET /peer", func(rw http.ResponseWriter, r *http.Request) {
 		w.mu.Lock()
 		key := w.resp.PeerKey
-		st := PeerStatus{Name: w.Name, Site: w.resp.Site, BrainOKAt: w.brainOK, Version: w.Version}
+		st := PeerStatus{Name: w.Name, Site: w.resp.Site, CoreOKAt: w.coreOK, Version: w.Version}
 		w.mu.Unlock()
 		if key == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Netmap-Peer")), []byte(key)) != 1 {
 			http.Error(rw, "forbidden", http.StatusForbidden)
@@ -134,7 +148,7 @@ func (w *Watchdog) Handler() http.Handler {
 	return mux
 }
 
-// PeerHandler is the brain's answer on the peer port: it is always in contact with itself.
+// PeerHandler is the core's answer on the peer port: it is always in contact with itself.
 func PeerHandler(name, site string, key func() string, version string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /peer", func(rw http.ResponseWriter, r *http.Request) {
@@ -143,7 +157,7 @@ func PeerHandler(name, site string, key func() string, version string) http.Hand
 			return
 		}
 		rw.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(rw).Encode(PeerStatus{Name: name, Site: site, BrainOKAt: time.Now(), Version: version})
+		json.NewEncoder(rw).Encode(PeerStatus{Name: name, Site: site, CoreOKAt: time.Now(), Version: version})
 	})
 	return mux
 }
@@ -170,7 +184,7 @@ func (w *Watchdog) ask(ctx context.Context, p paths.Peer, key string) (PeerStatu
 	return st, err
 }
 
-// Run checks every 30 s whether the brain is gone, and if so whether this probe should say so.
+// Run checks every 30 s whether the core is gone, and if so whether this probe should say so.
 func (w *Watchdog) Run(ctx context.Context) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
@@ -186,7 +200,7 @@ func (w *Watchdog) Run(ctx context.Context) {
 
 func (w *Watchdog) check(ctx context.Context, now time.Time) {
 	w.mu.Lock()
-	resp, ok, alerted := w.resp, w.brainOK, w.alerted
+	resp, ok, alerted := w.resp, w.coreOK, w.alerted
 	w.mu.Unlock()
 	if ok.IsZero() || now.Sub(ok) < LostAfter || alerted || resp.PeerKey == "" {
 		return
@@ -211,37 +225,37 @@ func (w *Watchdog) check(ctx context.Context, now time.Time) {
 			unreach = append(unreach, label)
 			continue
 		}
-		if s.peer.Name == resp.Brain {
-			// the brain answers its peer port: it runs, only our way to it is broken
+		if s.peer.Name == resp.Core {
+			// the core answers its peer port: it runs, only our way to it is broken
 			return
 		}
 		reach = append(reach, label)
 		siteLabel[s.peer.Site] = s.st.Site
-		if s.st.BrainOKAt.IsZero() || now.Sub(s.st.BrainOKAt) >= LostAfter {
+		if at := s.st.okAt(); at.IsZero() || now.Sub(at) >= LostAfter {
 			agree = append(agree, s.peer.Name)
 			sites[s.peer.Site] = true
 		}
 	}
 	if len(sites) < 2 {
-		return // nobody in another site misses the brain: our own site's problem, the brain reports it
+		return // nobody in another site misses the core: our own site's problem, the core reports it
 	}
 	sort.Strings(agree)
 	if agree[0] != w.Name {
 		return // another probe sends it
 	}
-	// is the brain's whole site gone, or just the brain?
-	brainSiteGone := true
+	// is the core's whole site gone, or just the core?
+	coreSiteGone := true
 	for _, s := range all {
-		if s.peer.Site == resp.BrainSite && s.err == nil {
-			brainSiteGone = false
+		if s.peer.Site == resp.CoreSite && s.err == nil {
+			coreSiteGone = false
 		}
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "🔴 netmap brain unreachable since %s\nseen from probes %s", ok.Local().Format("15:04"), strings.Join(agree, ", "))
-	if brainSiteGone {
-		fmt.Fprintf(&sb, "\nprobably site %s (no probe there answers either)", resp.BrainSite)
+	fmt.Fprintf(&sb, "🔴 netmap core unreachable since %s\nseen from probes %s", ok.Local().Format("15:04"), strings.Join(agree, ", "))
+	if coreSiteGone {
+		fmt.Fprintf(&sb, "\nprobably site %s (no probe there answers either)", resp.CoreSite)
 	} else {
-		sb.WriteString("\nprobably the brain itself (other probes in its site still answer)")
+		sb.WriteString("\nprobably the core itself (other probes in its site still answer)")
 	}
 	if len(unreach) > 0 {
 		sb.WriteString("\nnot answering: " + strings.Join(unreach, ", "))
@@ -268,7 +282,7 @@ func (w *Watchdog) send(ctx context.Context, msg string) {
 	}
 	if n == nil {
 		if w.Log != nil {
-			w.Log.Warn("no notifier from the brain yet", "msg", msg)
+			w.Log.Warn("no notifier from the core yet", "msg", msg)
 		}
 		return
 	}

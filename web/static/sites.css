@@ -17,6 +17,7 @@ body.sitesview{display:flex;flex-direction:column;min-height:100%;height:auto}
 #sitemap .site.sel rect{stroke:var(--accent);stroke-width:2}
 #sitemap .site.st-down rect{stroke:var(--bad);stroke-width:2.5}
 #sitemap .site.st-degraded rect{stroke:var(--warn);stroke-width:2}
+#sitemap .site.st-pending rect{stroke:var(--warn);stroke-width:1.5;stroke-dasharray:4 3;stroke-opacity:.55}
 #sitemap text{fill:var(--text);font:12px var(--sans)}
 #sitemap text.t1{font-weight:600;font-size:13px}
 #sitemap text.t2{fill:var(--muted);font-size:11px}
@@ -26,13 +27,13 @@ body.sitesview{display:flex;flex-direction:column;min-height:100%;height:auto}
 #sitemap .link.thin{stroke-width:1.5}
 #sitemap .linkhit{fill:none;stroke:transparent;stroke-width:14;cursor:pointer}
 #sitemap .lbl{fill:var(--muted);font-size:10.5px;paint-order:stroke;stroke:var(--panel);stroke-width:3px}
-.c-ok{stroke:var(--on)}.c-degraded{stroke:var(--warn)}.c-down{stroke:var(--bad)}.c-unknown,.c-unproven,.c-{stroke:var(--off)}
+.c-ok{stroke:var(--on)}.c-pending{stroke:var(--warn);stroke-opacity:.4;stroke-dasharray:3 4}.c-degraded{stroke:var(--warn)}.c-down{stroke:var(--bad)}.c-unknown,.c-unproven,.c-{stroke:var(--off)}
 .c-down{stroke-dasharray:6 4}
 @media (prefers-reduced-motion:no-preference){.c-down{animation:svdash 1s linear infinite}}
 @keyframes svdash{to{stroke-dashoffset:-20}}
 .sv-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin-top:6px;align-items:center}
 i.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:5px}
-.st-ok.sw,.bg-ok{background:var(--on)}.st-degraded.sw,.bg-degraded{background:var(--warn)}.st-down.sw,.bg-down{background:var(--bad)}
+.st-ok.sw,.bg-ok{background:var(--on)}.st-degraded.sw,.bg-degraded{background:var(--warn)}.st-pending.sw{background:var(--warn);opacity:.4}.st-down.sw,.bg-down{background:var(--bad)}
 .st-unknown.sw,.bg-unknown,.bg-unproven,.bg-{background:var(--off)}
 /* matrix */
 table.mx{border-collapse:separate;border-spacing:4px;font-size:12px}
@@ -193,3 +194,35 @@ body.wide #lq{flex:1;min-width:0}
   .crow .spark{width:72px}
   .avail{gap:6px 16px}.avail b{font-size:16px}
 }
+/* Geo route map (geo.js) */
+#sitemap.geo{max-height:80vh;touch-action:none;user-select:none;-webkit-user-select:none;background:var(--bg);border-radius:8px}
+#sitemap.geo.pzoomed{cursor:grab}
+#sitemap.geo.pdrag{cursor:grabbing}
+#mapScroll .gzoom{display:none;position:absolute;right:8px;top:8px;gap:4px}
+#mapScroll:has(#sitemap.geo) .gzoom{display:flex}
+#mapScroll .gzoom button{min-width:30px;height:28px;padding:0 8px;border:1px solid var(--border2);border-radius:7px;background:var(--panel);color:var(--text);font:13px var(--sans);cursor:pointer}
+#mapScroll .gzoom button:hover{border-color:var(--accent)}
+#sitemap .gbase path{fill:var(--panel);stroke:var(--border2);stroke-width:.8;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+#sitemap .gthread{stroke:var(--faint);stroke-width:1;stroke-dasharray:2 2}
+#sitemap .gtrue{fill:var(--faint)}
+#sitemap .gring{fill:none;stroke:var(--border2);stroke-dasharray:3 3}
+#sitemap .gedge{fill:none;stroke:transparent;stroke-width:12;cursor:zoom-in}
+#sitemap .pe.gunk{stroke-dasharray:5 4}
+#sitemap .gsite{cursor:pointer}
+#sitemap .gsite rect{fill:var(--accent);stroke:var(--panel);stroke-width:2}
+#sitemap .gcl.big{font-size:12.5px;font-weight:600}
+#sitemap .ganchor rect{fill:var(--panel);stroke:var(--border2);stroke-dasharray:3 2}
+#sitemap .ganchor text{font-size:10.5px;fill:var(--muted)}
+#sitemap .gcity circle{fill:var(--panel);stroke:var(--text);stroke-width:1.8}
+#sitemap .gcity[data-zoom]{cursor:zoom-in}
+#sitemap .gcl{font-size:11.5px;paint-order:stroke;stroke:var(--bg);stroke-width:3.5px;stroke-linejoin:round}
+#sitemap .gcn{font-size:9.5px;fill:var(--muted)}
+#sitemap .grouter circle{fill:var(--panel);stroke:var(--text);stroke-width:1.5}
+#sitemap .grouter text{font-size:10.5px;paint-order:stroke;stroke:var(--bg);stroke-width:3.5px;stroke-linejoin:round}
+#sitemap .gsite.pin rect,#sitemap .ganchor.pin rect{stroke:var(--accent);stroke-width:2}
+#sitemap .gcity.pin circle,#sitemap .grouter.pin circle{stroke:var(--accent);stroke-width:3}
+#sitemap.phov .gbase,#sitemap.phov .gring,#sitemap.phov .gthread{opacity:1}
+#geoInfo[hidden]{display:none}
+#geoInfo{margin-top:8px;font-size:12.5px;display:flex;flex-direction:column;gap:3px}
+#geoInfo .gi-h{font-weight:600;margin-top:6px}
+#geoInfo .gi-row .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:0}

@@ -9,7 +9,7 @@ import (
 // a steady half hour, then every path through site B's uplink 50 ms slower: B's quality series shows the delay
 // above normal and the share of paths not fine; other sites stay clean
 func TestSiteQuality(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	now := time.Now().Truncate(time.Minute)
 	slow := func(tk *Task) bool { return slices.Contains(tk.Path, "uplink:b") }
 	for i := 40; i >= 1; i-- {

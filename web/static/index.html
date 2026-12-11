@@ -26,10 +26,11 @@
 <div class="sv-main">
   <section class="sv-left" id="left">
     <div class="sv-card" id="mapCard">
-      <div class="sv-head"><h2>Sites</h2><div class="ranges" id="mapMode" role="group" aria-label="Map detail"><button data-mode="sites">Sites</button><button data-mode="routes" title="Probable routes from the probes' traceroutes, by network">Routes</button><button data-mode="hops" title="Probable routes, every router">Hops</button></div><span class="muted" id="mapNote"></span></div>
+      <div class="sv-head"><h2>Sites</h2><div class="ranges" id="mapMode" role="group" aria-label="Map detail"><button data-mode="sites">Sites</button><button data-mode="geo" title="Probable routes on a real map, routers placed by city">Geo</button><button data-mode="routes" title="Probable routes from the probes' traceroutes, by network">Routes</button><button data-mode="hops" title="Probable routes, every router">Hops</button></div><span class="muted" id="mapNote"></span></div>
       <div id="mapScroll"><svg id="sitemap" role="img" aria-label="Sites and the paths between them"></svg></div>
+      <div id="geoInfo" hidden></div>
       <div class="sv-legend">
-        <span><i class="sw st-ok"></i>normal</span><span><i class="sw st-degraded"></i>degraded</span><span><i class="sw st-down"></i>down</span><span><i class="sw st-unknown"></i>no data</span>
+        <span><i class="sw st-ok"></i>normal</span><span><i class="sw st-pending"></i>pending</span><span><i class="sw st-degraded"></i>degraded</span><span><i class="sw st-down"></i>down</span><span><i class="sw st-unknown"></i>no data</span>
         <span class="muted">lines: site ↔ internet = uplink, between sites = all paths between them (worst)</span>
       </div>
     </div>
@@ -43,6 +44,8 @@
 </div>
 <script src="charts.js"></script>
 <script src="metro.js"></script>
+<script src="basemap.js"></script>
+<script src="geo.js"></script>
 <script src="sites.js"></script>
 </body>
 </html>

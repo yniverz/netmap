@@ -1,6 +1,6 @@
-// Package probe is `netmap probe`: it fetches its checks from the netmap brain, runs them and sends the
-// results back (buffered while the brain is away). Probes also answer each other on a small peer port and
-// raise the alarm together when the brain is gone (see watchdog.go).
+// Package probe is `netmap probe`: it fetches its checks from the netmap core, runs them and sends the
+// results back (buffered while the core is away). Probes also answer each other on a small peer port and
+// raise the alarm together when the core is gone (see watchdog.go).
 package probe
 
 import (
@@ -23,14 +23,14 @@ import (
 	"github.com/yniverz/netmap/internal/paths"
 )
 
-// Transport is how a probe reaches the brain.
+// Transport is how a probe reaches the core.
 type Transport interface {
 	Tasks(ctx context.Context, h paths.Hello) (paths.TaskResponse, error)
 	Results(ctx context.Context, rs []checks.Result) error
 	Routes(ctx context.Context, rs []checks.Route) error
 }
 
-// HTTP talks to the brain over HTTP(S): each base URL in turn (the mesh address first, the public URL as a
+// HTTP talks to the core over HTTP(S): each base URL in turn (the mesh address first, the public URL as a
 // fallback), sticking to the last one that worked.
 type HTTP struct {
 	Bases  []string
@@ -103,21 +103,21 @@ func (t *HTTP) Routes(ctx context.Context, rs []checks.Route) error {
 	return t.do(ctx, "/api/probe/routes", rs, nil)
 }
 
-// Local is the brain's built-in probe: no network in between.
+// Local is the core's built-in probe: no network in between.
 type Local struct {
-	Brain *paths.Brain
-	Name  string
+	Core *paths.Core
+	Name string
 }
 
 func (l Local) Tasks(_ context.Context, h paths.Hello) (paths.TaskResponse, error) {
-	return l.Brain.Tasks(l.Name, h), nil
+	return l.Core.Tasks(l.Name, h), nil
 }
 func (l Local) Results(_ context.Context, rs []checks.Result) error {
-	l.Brain.Results(l.Name, rs)
+	l.Core.Results(l.Name, rs)
 	return nil
 }
 func (l Local) Routes(_ context.Context, rs []checks.Route) error {
-	l.Brain.Routes(l.Name, rs)
+	l.Core.Routes(l.Name, rs)
 	return nil
 }
 
@@ -128,7 +128,7 @@ type Probe struct {
 	Log       *slog.Logger
 	// OnTasks is called with every task answer (the watchdog keeps the peers and notifier settings)
 	OnTasks func(paths.TaskResponse)
-	// OnContact is called after every exchange with the brain (ok = it answered)
+	// OnContact is called after every exchange with the core (ok = it answered)
 	OnContact func(ok bool)
 	// Facts gathers what the probe reports about where it runs (nil = nothing)
 	Facts *Gatherer
@@ -239,7 +239,7 @@ func (p *Probe) flush(ctx context.Context) error {
 	}
 }
 
-// Buffered: results waiting for the brain.
+// Buffered: results waiting for the core.
 func (p *Probe) Buffered() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -263,7 +263,7 @@ func (p *Probe) Run(ctx context.Context) {
 		p.mu.Lock()
 		empty := len(p.tasks) == 0
 		p.mu.Unlock()
-		// every minute; every 10 s while there is nothing to do yet (the brain may still be starting)
+		// every minute; every 10 s while there is nothing to do yet (the core may still be starting)
 		if now.Sub(lastRefresh) >= 60*time.Second || empty && now.Sub(lastRefresh) >= 10*time.Second {
 			if err := p.refresh(ctx); err != nil {
 				p.Log.Warn("fetching tasks failed", "err", err)
@@ -309,7 +309,7 @@ func (p *Probe) Run(ctx context.Context) {
 					if len(p.routes) < 2000 {
 						p.routes = append(p.routes, rt)
 					}
-				case len(p.buf) < 50000: // brain away for long: drop the newest rather than grow forever
+				case len(p.buf) < 50000: // core away for long: drop the newest rather than grow forever
 					p.buf = append(p.buf, r)
 				}
 				delete(p.running, c.ID)

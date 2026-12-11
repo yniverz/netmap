@@ -86,3 +86,17 @@ func TestLeanLocation(t *testing.T) {
 		}
 	}
 }
+
+func TestLeanHopLocations(t *testing.T) {
+	ov, err := Parse([]byte("sites:\n  Alpha: { netbird_network: A0 }\nhop_locations:\n  \"*.transit.example\": fra\n  198.51.100.0/24: \"Nowhere 10.5, 20.25\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := ov.Lean.HopLocations
+	if len(h) != 2 || h[0].City.Name != "Frankfurt" || !h[1].Matches("198.51.100.7", "") {
+		t.Fatalf("hop_locations: %+v", h)
+	}
+	if _, err := Parse([]byte("sites:\n  Alpha: { netbird_network: A0 }\nhop_locations:\n  192.0.2.1: Atlantis\n")); err == nil {
+		t.Fatal("unknown city must fail")
+	}
+}

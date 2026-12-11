@@ -9,11 +9,11 @@ import (
 	"github.com/yniverz/netmap/internal/checks"
 )
 
-func taskByID(b *Brain, id, probe string) *Task { return b.tasks[id+"|"+probe] }
+func taskByID(b *Core, id, probe string) *Task { return b.tasks[id+"|"+probe] }
 
 // an overlay check replaced by a derived one that measures the same keeps its history
 func TestRenamedCheckKeepsHistory(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	b.topo.Extras = []Extra{{Name: "ISP gateway", Kind: checks.Ping, Target: "198.51.100.1"}}
 	b.mu.Lock()
 	b.replan()
@@ -22,7 +22,7 @@ func TestRenamedCheckKeepsHistory(t *testing.T) {
 		t.Fatal("extra check not planned")
 	}
 	b.Results("a1", []checks.Result{{Check: "x:ISP gateway", Time: time.Now(), Sent: 5, Received: 5, Med: 3}})
-	// the overlay entry goes, the brain learned the same router from the traceroutes
+	// the overlay entry goes, the core learned the same router from the traceroutes
 	b.topo.Extras = nil
 	b.topo.ISP = map[string]string{"a": "198.51.100.1"}
 	b.mu.Lock()
@@ -41,7 +41,7 @@ func TestRenamedCheckKeepsHistory(t *testing.T) {
 
 // a check that keeps its id but measures in another way starts afresh (old results mean nothing)
 func TestChangedKindRestartsHistory(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	b.Results("a1", []checks.Result{{Check: "pub:c", Time: time.Now(), Sent: 5, Received: 5, Med: 3}})
 	b.topo.Site("c").PublicCheck = "tcp 443"
 	b.mu.Lock()
@@ -54,7 +54,7 @@ func TestChangedKindRestartsHistory(t *testing.T) {
 
 // ping to a public address that never answers moves on to TCP 443; a mode that worked is remembered
 func TestPublicModeLearned(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	now := time.Now()
 	for i := 0; i < 10; i++ {
 		feed(b, now.Add(time.Duration(i)*time.Minute), func(tk *Task) bool { return tk.ID == "pub:c" })
@@ -77,7 +77,7 @@ func TestPublicModeLearned(t *testing.T) {
 
 // a backend that never answers the probe while the service works end to end is dropped
 func TestUnreachableBackendDropped(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	now := time.Now()
 	key := ""
 	for k, tk := range b.tasks {
@@ -117,7 +117,7 @@ func itoa(i int) string { return strconv.Itoa(i) }
 
 // a provider router that never answers pings is marked, so the next hop of the traceroutes is used
 func TestSilentProviderRouter(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	b.topo.ISP = map[string]string{"b": "198.51.100.9"}
 	b.mu.Lock()
 	b.replan()
@@ -137,7 +137,7 @@ func TestSilentProviderRouter(t *testing.T) {
 
 // an extra check that never works from one probe but works from the others is dropped for that probe only
 func TestExtraUnreachableFromOneProbe(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	b.topo.Extras = []Extra{{Name: "Mail SMTP", Kind: checks.TCP, Target: "mx.example.com", Port: 25, At: "a", From: "outside"}}
 	b.mu.Lock()
 	b.replan()
@@ -157,7 +157,7 @@ func TestExtraUnreachableFromOneProbe(t *testing.T) {
 
 // the provider router comes from the first three public hops only, skips silent ones, never the destination
 func TestProviderRouterChoice(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	hops := []checks.Hop{{IP: "10.20.0.1"}, {IP: "198.51.100.9"}, {IP: "198.51.100.10"}, {IP: "198.51.100.11"}, {IP: "198.51.100.12"}, {IP: "192.0.2.1"}}
 	b.routes["tr:anchor:192.0.2.1|b1"] = []RouteEntry{{First: time.Now(), Last: time.Now(), Hops: hops}}
 	if got := b.providerRouters(b.topo)["b"]; got != "198.51.100.9" {
@@ -176,7 +176,7 @@ func TestProviderRouterChoice(t *testing.T) {
 // the provider router is on every route out: a hop on one route only is a backbone router toward that destination;
 // when the shared ones don't answer pings there is no provider-router check
 func TestProviderRouterShared(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	now := time.Now()
 	b.routes["tr:anchor:192.0.2.1|b1"] = []RouteEntry{{First: now, Last: now, Hops: []checks.Hop{{IP: "10.20.0.1"}, {IP: "198.51.100.9"}, {IP: "198.51.100.20"}, {IP: "192.0.2.1"}}}}
 	b.routes["tr:anchor:192.0.2.2|b1"] = []RouteEntry{{First: now, Last: now, Hops: []checks.Hop{{IP: "10.20.0.1"}, {IP: "198.51.100.9"}, {IP: "198.51.100.30"}, {IP: "192.0.2.2"}}}}
@@ -195,7 +195,7 @@ func TestProviderRouterShared(t *testing.T) {
 
 // a check that keeps its id but gets another target starts afresh (no cascade through a route's routers)
 func TestChangedTargetRestartsHistory(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	b.topo.ISP = map[string]string{"b": "198.51.100.9"}
 	b.mu.Lock()
 	b.replan()
@@ -212,7 +212,7 @@ func TestChangedTargetRestartsHistory(t *testing.T) {
 
 // a provider router that stops answering while the internet works raises nothing
 func TestSilentProviderRouterWhileInternetWorks(t *testing.T) {
-	b, n := testBrain(t)
+	b, n := testCore(t)
 	b.topo.ISP = map[string]string{"b": "198.51.100.9"}
 	b.mu.Lock()
 	b.replan()

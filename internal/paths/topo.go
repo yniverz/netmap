@@ -29,7 +29,7 @@ type Site struct {
 	PublicName  string    `json:"public_name,omitempty"`  // overlay public_name
 	Location    []float64 `json:"location,omitempty"`     // latitude, longitude (overlay location), for the route map
 	PublicCheck string    `json:"public_check,omitempty"` // how to test the public address: "ping" (default) or "tcp <port>"
-	// PublicCheckSet: the overlay says how (otherwise the brain learns it)
+	// PublicCheckSet: the overlay says how (otherwise the core learns it)
 	PublicCheckSet bool     `json:"public_check_set,omitempty"`
 	Router         string   `json:"router,omitempty"`   // host id of its router box (kind router), if known
 	Gateways       []string `json:"gateways,omitempty"` // host ids of its NetBird routing peers
@@ -92,7 +92,7 @@ type Topology struct {
 	Extras   []Extra             `json:"extras,omitempty"`
 	// ISP: site id -> the first router of its internet provider (learned from the traceroutes)
 	ISP map[string]string `json:"isp,omitempty"`
-	// Skip: check keys (id|probe) the brain stopped running (see Brain.backendSkips)
+	// Skip: check keys (id|probe) the core stopped running (see Core.backendSkips)
 	Skip   map[string]bool `json:"-"`
 	site   map[string]*Site
 	byAddr map[string]string
@@ -105,7 +105,7 @@ type Extra struct {
 	Target string `json:"target"`
 	Port   int    `json:"port,omitempty"`
 	At     string `json:"at,omitempty"`   // host id it belongs to
-	From   string `json:"from,omitempty"` // "" = the brain's site, "all", "outside" (sites other than At's) or a site id
+	From   string `json:"from,omitempty"` // "" = the core's site, "all", "outside" (sites other than At's) or a site id
 }
 
 // DefaultAnchors are internet reference hosts every probe pings.

@@ -28,7 +28,7 @@ import (
 type Config struct {
 	NetBird     *netbird.Client
 	Proxmox     *proxmox.Client // optional
-	Brain       *paths.Brain    // optional: monitoring
+	Core        *paths.Core     // optional: monitoring
 	OverlayPath string
 	// OverlayInline, when set, is the overlay itself (from NETMAP_OVERLAY_YAML) and wins over OverlayPath.
 	OverlayInline string
@@ -183,16 +183,16 @@ func (s *Server) rebuild() {
 		return
 	}
 	var learned facts.Learned
-	if s.cfg.Brain != nil {
-		learned = s.cfg.Brain.Learned()
+	if s.cfg.Core != nil {
+		learned = s.cfg.Core.Learned()
 	}
 	// what the probes and the live data say, wherever the overlay doesn't say it itself
 	dov, pve, notes := model.Derive(s.ov, s.snap, s.pve, learned, s.dns)
 	s.derived = notes
 	ov := model.Expand(dov, s.snap, pve) // the lean format: expanded with the live data, for map and checks
 	m := model.Build(s.snap, ov, pve)
-	if s.cfg.Brain != nil {
-		s.cfg.Brain.SetModel(m, dov) // the overlay as written (+ derived): the lean format keeps the monitoring keys
+	if s.cfg.Core != nil {
+		s.cfg.Core.SetModel(m, dov) // the overlay as written (+ derived): the lean format keeps the monitoring keys
 	}
 	if s.status.OverlayError != "" {
 		m.Findings = append([]model.Finding{{Level: "warn", Text: "Overlay file has an error, showing the last good version: " + s.status.OverlayError}}, m.Findings...)
@@ -300,8 +300,8 @@ func (s *Server) Handler() http.Handler {
 		if st.SyncedAt.IsZero() && time.Since(s.started) > limit || !st.SyncedAt.IsZero() && time.Since(st.SyncedAt) > limit {
 			why = append(why, "NetBird sync failing")
 		}
-		if s.cfg.Brain != nil {
-			why = append(why, s.cfg.Brain.Health(time.Now())...)
+		if s.cfg.Core != nil {
+			why = append(why, s.cfg.Core.Health(time.Now())...)
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
@@ -317,15 +317,16 @@ func (s *Server) Handler() http.Handler {
 		s.mu.RLock()
 		out := map[string]any{"derived": s.derived, "dns": s.dns}
 		s.mu.RUnlock()
-		if s.cfg.Brain != nil {
-			out["brain"] = s.cfg.Brain.LearnedView()
+		if s.cfg.Core != nil {
+			out["core"] = s.cfg.Core.LearnedView()
 		}
 		writeJSONResp(w, out)
 	})
 	mux.HandleFunc("POST /api/sync", s.handleSync)
-	if s.cfg.Brain != nil {
-		s.cfg.Brain.ProbeRoutes(mux)
-		s.cfg.Brain.UIRoutes(mux, writeOK)
+	if s.cfg.Core != nil {
+		s.cfg.Core.ProbeRoutes(mux)
+		s.cfg.Core.WorkerRoutes(mux)
+		s.cfg.Core.UIRoutes(mux, writeOK)
 	}
 	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, s.cfg.Web, "config.html") // the NetBird configuration map
@@ -337,7 +338,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// probes authenticate with their own bearer token (checked in the handlers)
-		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && r.URL.Path != "/healthz/monitor" && !strings.HasPrefix(r.URL.Path, "/api/probe/") {
+		if s.cfg.ProxyKey != "" && r.URL.Path != "/healthz" && r.URL.Path != "/healthz/monitor" && !strings.HasPrefix(r.URL.Path, "/api/probe/") && !strings.HasPrefix(r.URL.Path, "/api/worker/") {
 			got := r.Header.Get("X-Netmap-Key")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.ProxyKey)) != 1 {
 				http.Error(w, "forbidden", http.StatusForbidden)
@@ -434,8 +435,8 @@ func (s *Server) lookupOnce(ctx context.Context) {
 	snap := s.snap
 	s.mu.RUnlock()
 	var learned facts.Learned
-	if s.cfg.Brain != nil {
-		learned = s.cfg.Brain.Learned()
+	if s.cfg.Core != nil {
+		learned = s.cfg.Core.Learned()
 	}
 	names, zones := model.DNSNames(snap, learned)
 	d := model.DNSInfo{A: map[string][]string{}, MX: map[string][]string{}, Open: map[string]bool{}}

@@ -25,7 +25,7 @@ func (r *rec) Send(_ context.Context, s string) error {
 	return nil
 }
 
-// three probes in two sites lose the brain: exactly one of them reports it, once
+// three probes in two sites lose the core: exactly one of them reports it, once
 func TestWatchdogOneMessage(t *testing.T) {
 	sent := &rec{}
 	names := []string{"x1", "x2", "y1"}
@@ -47,10 +47,10 @@ func TestWatchdogOneMessage(t *testing.T) {
 				peers = append(peers, paths.Peer{Name: m, Site: sites[m], URL: urls[m]})
 			}
 		}
-		// the brain (site "b") is gone: its peer URL refuses
-		peers = append(peers, paths.Peer{Name: "brain", Site: "b", URL: "http://127.0.0.1:1"})
-		wds[n].OnTasks(paths.TaskResponse{Probe: n, Site: sites[n], Peers: peers, PeerKey: "k", Brain: "brain", BrainSite: "b"})
-		wds[n].brainOK = lost
+		// the core (site "b") is gone: its peer URL refuses
+		peers = append(peers, paths.Peer{Name: "core", Site: "b", URL: "http://127.0.0.1:1"})
+		wds[n].OnTasks(paths.TaskResponse{Probe: n, Site: sites[n], Peers: peers, PeerKey: "k", Core: "core", CoreSite: "b"})
+		wds[n].coreOK = lost
 	}
 	for range 2 {
 		for _, n := range names {
@@ -74,11 +74,11 @@ func TestWatchdogOneSiteStaysQuiet(t *testing.T) {
 	srv := httptest.NewServer(other.Handler())
 	defer srv.Close()
 	other.OnTasks(paths.TaskResponse{Probe: "y1", Site: "y", PeerKey: "k"})
-	other.brainOK = time.Now() // y1 still talks to the brain
-	w.OnTasks(paths.TaskResponse{Probe: "x1", Site: "x", PeerKey: "k", Peers: []paths.Peer{{Name: "y1", Site: "y", URL: srv.URL}}, BrainSite: "b"})
-	w.brainOK = time.Now().Add(-10 * time.Minute)
+	other.coreOK = time.Now() // y1 still talks to the core
+	w.OnTasks(paths.TaskResponse{Probe: "x1", Site: "x", PeerKey: "k", Peers: []paths.Peer{{Name: "y1", Site: "y", URL: srv.URL}}, CoreSite: "b"})
+	w.coreOK = time.Now().Add(-10 * time.Minute)
 	w.check(context.Background(), time.Now())
 	if len(sent.msgs) != 0 {
-		t.Fatalf("only this probe misses the brain: %q", sent.msgs)
+		t.Fatalf("only this probe misses the core: %q", sent.msgs)
 	}
 }

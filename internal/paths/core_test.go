@@ -24,7 +24,7 @@ func (f *fakeNotifier) Send(_ context.Context, s string) error {
 	return nil
 }
 
-func testBrain(t *testing.T) (*Brain, *fakeNotifier) {
+func testCore(t *testing.T) (*Core, *fakeNotifier) {
 	t.Helper()
 	n := &fakeNotifier{}
 	b, err := New(Config{DataDir: t.TempDir(), Notifier: n, SelfName: "a1", PublicURL: "https://netmap.example.com"})
@@ -42,7 +42,7 @@ func testBrain(t *testing.T) (*Brain, *fakeNotifier) {
 }
 
 // feed one round of results at time `at`: fail decides per task
-func feed(b *Brain, at time.Time, fail func(*Task) bool, skip ...string) {
+func feed(b *Core, at time.Time, fail func(*Task) bool, skip ...string) {
 	by := map[string][]checks.Result{}
 	for _, tk := range b.tasks {
 		if tk.Trace || tk.Kind == KReport || slices.Contains(skip, tk.Probe) {
@@ -67,7 +67,7 @@ func feed(b *Brain, at time.Time, fail func(*Task) bool, skip ...string) {
 }
 
 func TestProblemLifecycle(t *testing.T) {
-	b, n := testBrain(t)
+	b, n := testCore(t)
 	t0 := time.Now().Add(-time.Hour)
 	ok := func(*Task) bool { return false }
 	broken := func(tk *Task) bool { return slices.Contains(tk.Path, "box:nas") }
@@ -107,7 +107,7 @@ func TestProblemLifecycle(t *testing.T) {
 }
 
 func TestShortBlipIsNoProblem(t *testing.T) {
-	b, n := testBrain(t)
+	b, n := testCore(t)
 	now := time.Now().Add(-time.Hour)
 	for i := range 10 {
 		feed(b, now, func(tk *Task) bool { return i == 4 && slices.Contains(tk.Path, "box:nas") })
@@ -120,7 +120,7 @@ func TestShortBlipIsNoProblem(t *testing.T) {
 }
 
 func TestIntermittentHostIsSilent(t *testing.T) {
-	b, n := testBrain(t)
+	b, n := testCore(t)
 	now := time.Now().Add(-time.Hour)
 	for i := range 10 {
 		feed(b, now, func(tk *Task) bool { return i >= 2 && slices.Contains(tk.Path, "box:game") })
@@ -133,7 +133,7 @@ func TestIntermittentHostIsSilent(t *testing.T) {
 }
 
 func TestMutedComponent(t *testing.T) {
-	b, n := testBrain(t)
+	b, n := testCore(t)
 	b.SetRule("box:nas", Rule{MuteUntil: time.Now().Add(24 * time.Hour)})
 	now := time.Now().Add(-time.Hour)
 	for i := range 10 {
@@ -147,7 +147,7 @@ func TestMutedComponent(t *testing.T) {
 }
 
 func TestSilentProbeSite(t *testing.T) {
-	b, n := testBrain(t)
+	b, n := testCore(t)
 	now := time.Now().Add(-time.Hour)
 	for i := range 14 {
 		down := i >= 3
@@ -171,7 +171,7 @@ func TestSilentProbeSite(t *testing.T) {
 }
 
 func TestStatePersists(t *testing.T) {
-	b, _ := testBrain(t)
+	b, _ := testCore(t)
 	feed(b, time.Now(), func(*Task) bool { return false })
 	b.SetRule("box:nas", Rule{Never: true})
 	b.Close()
@@ -186,7 +186,7 @@ func TestStatePersists(t *testing.T) {
 
 // checks notice an outage at different moments: still one problem, one message
 func TestStaggeredDetection(t *testing.T) {
-	b, n := testBrain(t)
+	b, n := testCore(t)
 	now := time.Now().Add(-time.Hour)
 	for i := range 16 {
 		var skip []string
@@ -249,7 +249,7 @@ func TestJudgeLevelShift(t *testing.T) {
 }
 
 // feedMed: one round where every path answers with a latency of med(task)
-func feedMed(b *Brain, at time.Time, med func(*Task) float64) {
+func feedMed(b *Core, at time.Time, med func(*Task) float64) {
 	by := map[string][]checks.Result{}
 	for _, tk := range b.tasks {
 		if tk.Trace || tk.Kind == KReport {
@@ -268,8 +268,8 @@ func feedMed(b *Brain, at time.Time, med func(*Task) float64) {
 }
 
 // a steady network learns its normal level; then every path through the VPS uplink gets 5 ms slower for good
-func shiftScenario(t *testing.T, routeChange bool) (*Brain, *fakeNotifier, func(int), func() *Problem, *bool) {
-	b, n := testBrain(t)
+func shiftScenario(t *testing.T, routeChange bool) (*Core, *fakeNotifier, func(int), func() *Problem, *bool) {
+	b, n := testCore(t)
 	now := time.Now().Add(-6 * time.Hour)
 	base := func(*Task) float64 { return 8 }
 	feedMed(b, now, base)

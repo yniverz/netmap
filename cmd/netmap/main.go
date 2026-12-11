@@ -17,6 +17,7 @@ import (
 	_ "time/tzdata" // NETMAP_TZ works in the distroless image too
 
 	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/llm"
 	"github.com/yniverz/netmap/internal/netbird"
 	"github.com/yniverz/netmap/internal/notify"
 	"github.com/yniverz/netmap/internal/overlay"
@@ -57,6 +58,13 @@ func main() {
 			os.Exit(healthcheck())
 		case "version", "--version", "-v":
 			fmt.Println(version)
+			return
+		case "worker":
+			log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+			if err := runWorker(log); err != nil {
+				log.Error("worker stopped", "err", err)
+				os.Exit(1)
+			}
 			return
 		case "probe":
 			log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -158,9 +166,9 @@ func run(log *slog.Logger) error {
 		}
 		log.Info("Proxmox sources", "clusters", strings.Join(names, ", "))
 	}
-	var brain *paths.Brain
+	var core *paths.Core
 	if env("NETMAP_MONITOR", "on") != "off" {
-		if brain, err = newBrain(log); err != nil {
+		if core, err = newCore(log); err != nil {
 			return err
 		}
 	}
@@ -171,7 +179,7 @@ func run(log *slog.Logger) error {
 	srv := server.New(server.Config{
 		NetBird:       nb,
 		Proxmox:       pve,
-		Brain:         brain,
+		Core:          core,
 		OverlayPath:   env("NETMAP_OVERLAY", data+"/overlay.yaml"),
 		OverlayInline: os.Getenv("NETMAP_OVERLAY_YAML"),
 		DataDir:       data,
@@ -187,18 +195,18 @@ func run(log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go srv.Run(ctx)
-	if brain != nil {
-		go brain.Run(ctx)
-		defer brain.Close()
-		self := env("NETMAP_PROBE_NAME", "brain")
-		p := &probe.Probe{Transport: probe.Local{Brain: brain, Name: self}, Version: version, Log: log.With("probe", self),
+	if core != nil {
+		go core.Run(ctx)
+		defer core.Close()
+		self := env("NETMAP_PROBE_NAME", "core")
+		p := &probe.Probe{Transport: probe.Local{Core: core, Name: self}, Version: version, Log: log.With("probe", self),
 			Facts: &probe.Gatherer{NetBirdStatus: env("NETMAP_NETBIRD_STATUS", "")}}
 		go p.Run(ctx)
 		if pl := env("NETMAP_PEER_LISTEN", ":8471"); pl != "off" {
-			// probes report here over the mesh and ask the brain's peer status (nothing else is served)
+			// probes report here over the mesh and ask the core's peer status (nothing else is served)
 			mux := http.NewServeMux()
-			brain.ProbeRoutes(mux)
-			mux.Handle("GET /peer", probe.PeerHandler(self, env("NETMAP_SITE", ""), brain.PeerKey, version))
+			core.ProbeRoutes(mux)
+			mux.Handle("GET /peer", probe.PeerHandler(self, env("NETMAP_SITE", ""), core.PeerKey, version))
 			go func() {
 				ps := &http.Server{Addr: pl, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 				go func() { <-ctx.Done(); ps.Close() }()
@@ -229,7 +237,7 @@ func run(log *slog.Logger) error {
 	return nil
 }
 
-func newBrain(log *slog.Logger) (*paths.Brain, error) {
+func newCore(log *slog.Logger) (*paths.Core, error) {
 	probesCfg, err := secret("NETMAP_PROBES")
 	if err != nil {
 		return nil, err
@@ -246,7 +254,7 @@ func newBrain(log *slog.Logger) (*paths.Brain, error) {
 		}
 		probes[name] = paths.ProbeConfig{Site: site, Token: strings.TrimSpace(tok)}
 	}
-	cfg := paths.Config{DataDir: env("NETMAP_DATA", "./data"), Probes: probes, SelfName: env("NETMAP_PROBE_NAME", "brain"),
+	cfg := paths.Config{DataDir: env("NETMAP_DATA", "./data"), Probes: probes, SelfName: env("NETMAP_PROBE_NAME", "core"),
 		SelfSite: env("NETMAP_SITE", ""), PublicURL: env("NETMAP_PUBLIC_URL", ""), Version: version, Log: log}
 	tgToken, err := secret("NETMAP_TELEGRAM_TOKEN")
 	if err != nil {
@@ -259,7 +267,7 @@ func newBrain(log *slog.Logger) (*paths.Brain, error) {
 		}
 		cfg.Notifier = &notify.Telegram{Token: tgToken, ChatID: chat}
 		if env("NETMAP_SHARE_NOTIFY", "on") != "off" {
-			// probes keep these to report a missing brain themselves
+			// probes keep these to report a missing core themselves
 			cfg.Share = &paths.NotifyShare{TelegramToken: tgToken, TelegramChat: chat}
 		}
 		log.Info("notifications via Telegram")
@@ -279,12 +287,76 @@ func newBrain(log *slog.Logger) (*paths.Brain, error) {
 	if p, err := strconv.Atoi(strings.TrimPrefix(env("NETMAP_PEER_LISTEN", ":8471"), ":")); err == nil {
 		cfg.PeerPort = p
 	}
+	if err := configureLLM(&cfg, log); err != nil {
+		return nil, err
+	}
 	b, err := paths.New(cfg)
 	if err != nil {
 		return nil, err
 	}
 	log.Info("monitoring on", "probes", len(probes), "self", cfg.SelfName)
 	return b, nil
+}
+
+// configureLLM: the language models that place routers whose names no rule reads, in NETMAP_LLM order
+// (default worker,api; "off" = none): "worker" = a `netmap worker` container with Claude Code
+// (NETMAP_WORKER_TOKEN), "api" = the Claude API (NETMAP_ANTHROPIC_API_KEY, model NETMAP_LLM_MODEL).
+func configureLLM(cfg *paths.Config, log *slog.Logger) error {
+	order := env("NETMAP_LLM", "worker,api")
+	if order == "off" {
+		return nil
+	}
+	wtok, err := secret("NETMAP_WORKER_TOKEN")
+	if err != nil {
+		return err
+	}
+	key, err := secret("NETMAP_ANTHROPIC_API_KEY")
+	if err != nil {
+		return err
+	}
+	var chain llm.Chain
+	var names []string
+	for _, b := range strings.Split(order, ",") {
+		switch strings.TrimSpace(b) {
+		case "worker":
+			if wtok == "" {
+				continue
+			}
+			if len(wtok) < 24 {
+				return errors.New("NETMAP_WORKER_TOKEN: at least 24 characters")
+			}
+			cfg.Worker = &llm.Queue{Token: wtok}
+			chain = append(chain, cfg.Worker)
+		case "api":
+			if key == "" {
+				continue
+			}
+			chain = append(chain, &llm.API{Key: key, Model: env("NETMAP_LLM_MODEL", llm.DefaultModel)})
+		case "":
+		default:
+			return fmt.Errorf("NETMAP_LLM: %q is not worker, api or off", b)
+		}
+		names = append(names, strings.TrimSpace(b))
+	}
+	if len(chain) > 0 {
+		cfg.LLM = chain
+		log.Info("router names a rule can't read go to a language model", "order", strings.Join(names, ","))
+	}
+	return nil
+}
+
+// runWorker: answers the core's language-model questions with the Claude Code CLI.
+func runWorker(log *slog.Logger) error {
+	tok, err := secret("NETMAP_WORKER_TOKEN")
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	w := &llm.Worker{Server: env("NETMAP_SERVER", ""), Token: tok, Log: log,
+		Claude: &llm.Claude{Bin: env("NETMAP_CLAUDE_BIN", "claude"), Model: env("NETMAP_CLAUDE_MODEL", llm.DefaultModel)}}
+	log.Info("netmap worker", "core", w.Server, "model", w.Claude.Model, "version", version)
+	return w.Run(ctx)
 }
 
 func runProbe(log *slog.Logger) error {
@@ -300,7 +372,7 @@ func runProbe(log *slog.Logger) error {
 		}
 	}
 	if len(bases) == 0 {
-		return errors.New("NETMAP_SERVER is required: the brain's URLs, mesh address first (http://<mesh-ip>:8471,https://netmap.example.com)")
+		return errors.New("NETMAP_SERVER is required: the core's URLs, mesh address first (http://<mesh-ip>:8471,https://netmap.example.com)")
 	}
 	tok, err := secret("NETMAP_PROBE_TOKEN")
 	if err != nil {
@@ -333,7 +405,7 @@ func runProbe(log *slog.Logger) error {
 		}()
 	}
 	go wd.Run(ctx)
-	log.Info("netmap probe", "brain", strings.Join(bases, ", "), "version", version)
+	log.Info("netmap probe", "core", strings.Join(bases, ", "), "version", version)
 	p.Run(ctx)
 	return nil
 }

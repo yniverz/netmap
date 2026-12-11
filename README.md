@@ -80,13 +80,17 @@ target).
 | `NETMAP_PROXMOX_PROXY` | – | e.g. `socks5://netbird:1080` – reach the clusters through a NetBird sidecar |
 | `NETMAP_MONITOR` | `on` | `off` disables the checks |
 | `NETMAP_PROBES` / `_FILE` | – | probes allowed to report: `name@Site=token;name2=token2` (tokens ≥ 24 characters; `@Site` optional – otherwise the probe's address places it) |
-| `NETMAP_PROBE_NAME` | `brain` | name of netmap's own built-in probe (it measures from where netmap runs) |
+| `NETMAP_PROBE_NAME` | `core` | name of netmap's own built-in probe (it measures from where netmap runs) |
 | `NETMAP_SITE` | – | site netmap itself sits in (default: where its address places it) |
 | `NETMAP_PEER_LISTEN` | `:8471` | port probes report to over the mesh and ask each other about netmap; `off` to disable |
 | `NETMAP_DNS` | – | public resolvers for the checks, e.g. `1.1.1.1,1.0.0.1` (the outside view) |
 | `NETMAP_TELEGRAM_TOKEN` / `_FILE` | – | Telegram bot token for alerts (like Uptime Kuma's Telegram notification) |
 | `NETMAP_TELEGRAM_CHAT` | – | chat ID the bot writes to |
 | `NETMAP_PUBLIC_URL` | – | netmap's address, for links in notifications and as the probes' fallback |
+| `NETMAP_LLM` | `worker,api` | where router names no rule reads go (Geo map): `worker`, `api`, both in order, or `off` |
+| `NETMAP_WORKER_TOKEN` / `_FILE` | – | bearer token of a `netmap worker` (≥ 24 characters); the worker answers with Claude Code |
+| `NETMAP_ANTHROPIC_API_KEY` / `_FILE` | – | Claude API key for the `api` backend |
+| `NETMAP_LLM_MODEL` | `claude-haiku-5-5` | model of the `api` backend |
 | `NETMAP_LISTEN` | `:8080` | listen address |
 | `NETMAP_DATA` | `/data` (image) | keeps `snapshot.json`, the last NetBird read (no secrets) |
 
@@ -141,7 +145,7 @@ one-way policy to the nodes' port 8006) and set `NETMAP_PROXMOX_PROXY`.
 netmap measures **paths** from probes placed in every site and works out which part of the network explains what
 fails – one problem per cause instead of one alert per check. The design is in [docs/paths.md](docs/paths.md).
 
-- **netmap itself** is the brain (planning, storage, diagnosis, notifications, UI) and has a built-in probe for its
+- **netmap itself** is the core (planning, storage, diagnosis, notifications, UI) and has a built-in probe for its
   own site.
 - **Probes** – the same binary in probe mode – run in the other sites (two per site make independent witnesses):
 
@@ -185,6 +189,24 @@ fails – one problem per cause instead of one alert per check. The design is in
 
 The start page shows the sites around the internet, the site × site path matrix, open problems and the probes;
 the NetBird configuration map is under `/config`.
+
+### The worker (optional)
+
+`ghcr.io/yniverz/netmap-worker` = netmap + the Claude Code CLI. It asks the core for router names to place and
+answers them with Claude Code in headless mode (no tools, no MCP servers, no settings, nothing kept):
+
+```yaml
+  netmap-worker:
+    image: ghcr.io/yniverz/netmap-worker:<version>
+    environment:
+      NETMAP_SERVER: http://<netmap address>:8080
+      NETMAP_WORKER_TOKEN: <same token as the core's>
+      CLAUDE_CODE_OAUTH_TOKEN: <from `claude setup-token`>   # or ANTHROPIC_API_KEY
+      # NETMAP_CLAUDE_MODEL: claude-haiku-5-5
+    read_only: true
+    tmpfs: [/tmp, /home/node]
+    cap_drop: [ALL]
+```
 
 ## Using the map
 

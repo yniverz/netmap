@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yniverz/netmap/internal/geo"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -24,11 +25,13 @@ type Lean struct {
 	Flows        []LeanFlow
 	Checks       []Check
 	CheckAt      []string // per check: the box reference after "at" (resolved when expanded)
-	CheckFrom    []string // per check: where it runs from ("" = the brain's site, "all", or a site name)
+	CheckFrom    []string // per check: where it runs from ("" = the core's site, "all", or a site name)
 	// Anchors: internet reference hosts every probe pings (default 1.1.1.1, 9.9.9.9, 8.8.8.8)
 	Anchors []string
 	// Roles: host name -> infra | intermittent | client | ignore (overrides the derived role)
 	Roles map[string]string
+	// HopLocations: where routers are, when their names don't say it (or say it wrong) – for the Geo route map
+	HopLocations []geo.Override
 }
 
 // LeanSite: a site is a NetBird network; its subnet resources give the address range.
@@ -152,7 +155,7 @@ func parseLean(b []byte) (*Lean, error) {
 	}
 	root := doc.Content[0]
 	if err := strict(root, "overlay", "title", "sites", "hosts_outside_netbird", "add_to_known_boxes", "peers_without_ping",
-		"public_entry", "service_hints", "traffic_outside_netbird", "extra_checks", "anchors", "roles"); err != nil {
+		"public_entry", "service_hints", "traffic_outside_netbird", "extra_checks", "anchors", "roles", "hop_locations"); err != nil {
 		return nil, err
 	}
 	l := &Lean{ServiceHints: map[string]ServiceHint{}, Roles: map[string]string{}}
@@ -222,6 +225,18 @@ func parseLean(b []byte) (*Lean, error) {
 					return fmt.Errorf("overlay: roles: %s: %q is not infra, intermittent, client or ignore", n, r)
 				}
 			}
+		case "hop_locations":
+			return pairs(v, "hop_locations", func(match string, hv *yaml.Node) error {
+				if hv.Kind != yaml.ScalarNode {
+					return fmt.Errorf("overlay: hop_locations %q: a city (\"Frankfurt\") or \"<name> <latitude>, <longitude>\"", match)
+				}
+				o, err := geo.ParseOverride(match, hv.Value)
+				if err != nil {
+					return fmt.Errorf("overlay: %w", err)
+				}
+				l.HopLocations = append(l.HopLocations, o)
+				return nil
+			})
 		case "public_entry":
 			if err := strict(v, "public_entry", "path", "mesh_direct_to"); err != nil {
 				return err

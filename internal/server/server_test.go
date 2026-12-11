@@ -65,7 +65,7 @@ func TestProbeEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(Config{ProxyKey: "k", Brain: br, Web: fstest.MapFS{}})
+	s := New(Config{ProxyKey: "k", Core: br, Web: fstest.MapFS{}})
 	h := s.Handler()
 	call := func(method, path, bearer, body string) int {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))

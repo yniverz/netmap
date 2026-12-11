@@ -42,7 +42,7 @@ func fixture() (*Topology, []Probe) {
 	}
 	t.Index()
 	probes := []Probe{
-		{Name: "a1", Site: "a", MeshIP: "100.64.0.20", LANIPs: []string{"10.10.4.50"}, Brain: true},
+		{Name: "a1", Site: "a", MeshIP: "100.64.0.20", LANIPs: []string{"10.10.4.50"}, Core: true},
 		{Name: "a2", Site: "a", MeshIP: "100.64.0.21", LANIPs: []string{"10.10.4.51"}},
 		{Name: "b1", Site: "b", MeshIP: "100.64.1.20", LANIPs: []string{"10.20.1.60"}},
 		{Name: "c1", Site: "c", MeshIP: "100.64.2.20", LANIPs: []string{"192.168.30.60"}},

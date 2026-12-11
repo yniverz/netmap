@@ -66,7 +66,7 @@ type qpath struct {
 }
 
 // SiteQuality computes a site's quality series (cached for a minute per site, scope and range).
-func (b *Brain) SiteQuality(site, scope string, rng time.Duration, now time.Time) SiteQuality {
+func (b *Core) SiteQuality(site, scope string, rng time.Duration, now time.Time) SiteQuality {
 	key := site + "|" + scope + "|" + rng.String()
 	b.sumMu.Lock()
 	if c, ok := b.qcache[key]; ok && now.Sub(c.at) < time.Minute {

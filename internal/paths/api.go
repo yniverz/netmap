@@ -14,7 +14,7 @@ import (
 
 // ---- probe protocol (on the main port and the peer port) ----
 
-func (b *Brain) probeAuth(w http.ResponseWriter, r *http.Request) string {
+func (b *Core) probeAuth(w http.ResponseWriter, r *http.Request) string {
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	name := b.ProbeName(strings.TrimSpace(tok))
 	if name == "" {
@@ -24,7 +24,7 @@ func (b *Brain) probeAuth(w http.ResponseWriter, r *http.Request) string {
 }
 
 // ProbeRoutes registers the probe protocol on a mux.
-func (b *Brain) ProbeRoutes(mux *http.ServeMux) {
+func (b *Core) ProbeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/probe/tasks", func(w http.ResponseWriter, r *http.Request) {
 		name := b.probeAuth(w, r)
 		if name == "" {
@@ -72,7 +72,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 // ---- UI ----
 
 // UIRoutes registers the read API and the settings writes (write checks the CSRF header).
-func (b *Brain) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *http.Request) bool) {
+func (b *Core) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *http.Request) bool) {
 	mux.HandleFunc("GET /api/v1/state", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.State(time.Now())) })
 	mux.HandleFunc("GET /api/v1/checks", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.Checks()) })
 	mux.HandleFunc("GET /api/v1/check", func(w http.ResponseWriter, r *http.Request) {
@@ -116,6 +116,7 @@ func (b *Brain) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *ht
 		writeJSON(w, b.History(max(days, 1)))
 	})
 	mux.HandleFunc("GET /api/v1/routes", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.RouteViews()) })
+	mux.HandleFunc("GET /api/v1/geo", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, b.Geo()) })
 	mux.HandleFunc("GET /api/v1/topology", func(w http.ResponseWriter, r *http.Request) {
 		b.mu.RLock()
 		defer b.mu.RUnlock()
@@ -154,7 +155,7 @@ var ranges = map[string]time.Duration{"1h": time.Hour, "3h": 3 * time.Hour, "1d"
 	"30d": 30 * 24 * time.Hour, "180d": 180 * 24 * time.Hour, "1y": 365 * 24 * time.Hour, "5y": 5 * 365 * 24 * time.Hour}
 
 // SetRule sets (or, when empty, removes) the rule of a component or check.
-func (b *Brain) SetRule(target string, r Rule) {
+func (b *Core) SetRule(target string, r Rule) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if r == (Rule{}) {
@@ -206,11 +207,13 @@ type StateView struct {
 	Matrix     map[string]map[string]Cell `json:"matrix"`
 	Internet   map[string]Layer           `json:"internet"` // per site: its anchors
 	Problems   []*Problem                 `json:"problems"`
-	Components map[string]string          `json:"components"` // component -> worst problem kind ("" = fine)
-	Hosts      map[string]string          `json:"hosts"`      // host id -> state seen from inside its site
-	Services   map[string]string          `json:"services"`   // domain -> state end to end (worst over probes)
-	Entry      []string                   `json:"entry"`
-	Health     []string                   `json:"health,omitempty"`
+	Components map[string]string          `json:"components"` // component -> worst problem kind of open problems ("" = fine)
+	// Pending: components only pending problems blame so far (shown muted: not yet a problem)
+	Pending  map[string]string `json:"pending,omitempty"`
+	Hosts    map[string]string `json:"hosts"`    // host id -> state seen from inside its site
+	Services map[string]string `json:"services"` // domain -> state end to end (worst over probes)
+	Entry    []string          `json:"entry"`
+	Health   []string          `json:"health,omitempty"`
 }
 
 // stateRank for combining several paths: down beats degraded beats ok; unknown/unproven only when nothing else
@@ -227,7 +230,7 @@ func worse(a, b string) string {
 }
 
 // State builds the start page.
-func (b *Brain) State(now time.Time) StateView {
+func (b *Core) State(now time.Time) StateView {
 	health := b.Health(now)
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -242,13 +245,13 @@ func (b *Brain) State(now time.Time) StateView {
 	}
 	// probes
 	for _, p := range b.probes {
-		if p.LastSeen.IsZero() && !p.Brain {
+		if p.LastSeen.IsZero() && !p.Core {
 			v.Probes = append(v.Probes, ProbeView{Probe: p.Probe, Silent: true})
 			continue
 		}
 		pv := ProbeView{Probe: p.Probe, LastSeen: p.LastSeen, Tasks: len(b.byProbe[p.Name])}
-		pv.Silent = !p.Brain && now.Sub(p.LastSeen) > 3*time.Minute
-		if p.Brain {
+		pv.Silent = !p.Core && now.Sub(p.LastSeen) > 3*time.Minute
+		if p.Core {
 			pv.LastSeen = now
 		}
 		v.Probes = append(v.Probes, pv)
@@ -342,8 +345,24 @@ func (b *Brain) State(now time.Time) StateView {
 	sort.Slice(v.Problems, func(i, j int) bool { return v.Problems[i].FirstSeen.After(v.Problems[j].FirstSeen) })
 	for _, p := range b.problems {
 		for _, c := range p.Components {
+			if p.State != Open {
+				continue
+			}
 			if p.Kind == PDown || v.Components[c] == "" {
 				v.Components[c] = p.Kind
+			}
+		}
+	}
+	for _, p := range b.problems {
+		for _, c := range p.Components {
+			if p.State == Open || v.Components[c] != "" {
+				continue
+			}
+			if v.Pending == nil {
+				v.Pending = map[string]string{}
+			}
+			if p.Kind == PDown || v.Pending[c] == "" {
+				v.Pending[c] = p.Kind
 			}
 		}
 	}
@@ -398,7 +417,7 @@ type CheckView struct {
 }
 
 // Checks lists every task with its verdict.
-func (b *Brain) Checks() []CheckView {
+func (b *Core) Checks() []CheckView {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	out := make([]CheckView, 0, len(b.tasks))
@@ -424,7 +443,7 @@ type CheckDetail struct {
 }
 
 // Check returns one path in detail.
-func (b *Brain) Check(key string) (CheckDetail, bool) {
+func (b *Core) Check(key string) (CheckDetail, bool) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	tk := b.tasks[key]
@@ -452,7 +471,7 @@ func (b *Brain) Check(key string) (CheckDetail, bool) {
 }
 
 // Series reads a path's stored history.
-func (b *Brain) Series(key string, from, to time.Time) (any, time.Duration, error) {
+func (b *Core) Series(key string, from, to time.Time) (any, time.Duration, error) {
 	b.mu.Lock()
 	if b.tasks[key] == nil && b.hist[key] == nil {
 		b.mu.Unlock()
@@ -473,7 +492,7 @@ func (e apiErr) Error() string { return string(e) }
 const errNoCheck = apiErr("no such check")
 
 // History: problems of the last days (open, pending and closed).
-func (b *Brain) History(days int) []*Problem {
+func (b *Core) History(days int) []*Problem {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	cut := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
@@ -499,10 +518,12 @@ type RouteView struct {
 	Reached bool         `json:"reached"`
 	Since   time.Time    `json:"since"` // since when this route is seen unchanged
 	Changes int          `json:"changes"`
+	// Prev: the route before this one (when it changed), so the Geo map can say "was via …"
+	Prev *RouteEntry `json:"prev,omitempty"`
 }
 
 // RouteViews lists the latest route of every traced path.
-func (b *Brain) RouteViews() []RouteView {
+func (b *Core) RouteViews() []RouteView {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	out := []RouteView{}
@@ -513,6 +534,10 @@ func (b *Brain) RouteViews() []RouteView {
 		}
 		last := list[len(list)-1]
 		rv := RouteView{Probe: tk.Probe, From: tk.From, Target: tk.Target, Hops: last.Hops, Reached: last.Reach, Since: last.First, Changes: len(list) - 1}
+		if len(list) > 1 {
+			p := list[len(list)-2]
+			rv.Prev = &p
+		}
 		if tk.Kind == KAnchor {
 			rv.Anchor = tk.Subject
 		} else {

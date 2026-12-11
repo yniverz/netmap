@@ -20,6 +20,7 @@ import (
 
 	"github.com/yniverz/netmap/internal/checks"
 	"github.com/yniverz/netmap/internal/facts"
+	"github.com/yniverz/netmap/internal/llm"
 	"github.com/yniverz/netmap/internal/model"
 	"github.com/yniverz/netmap/internal/notify"
 	"github.com/yniverz/netmap/internal/overlay"
@@ -32,17 +33,17 @@ type ProbeConfig struct {
 	Token string
 }
 
-// NotifyShare is what probes get to send the "brain unreachable" message themselves.
+// NotifyShare is what probes get to send the "core unreachable" message themselves.
 type NotifyShare struct {
 	TelegramToken string `json:"telegram_token,omitempty"`
 	TelegramChat  string `json:"telegram_chat,omitempty"`
 }
 
-// Config of the brain.
+// Config of the core.
 type Config struct {
 	DataDir   string
 	Probes    map[string]ProbeConfig
-	SelfName  string // the brain's built-in probe
+	SelfName  string // the core's built-in probe
 	SelfSite  string
 	PeerPort  int // probes' peer listener port (for the URLs handed out)
 	Notifier  notify.Notifier
@@ -50,9 +51,12 @@ type Config struct {
 	PublicURL string
 	Version   string
 	Log       *slog.Logger
+	// LLM places routers whose names no rule reads (nil = off); Worker is its worker backend, if any
+	LLM    llm.Backend
+	Worker *llm.Queue
 }
 
-// Hello is what a probe tells the brain about itself.
+// Hello is what a probe tells the core about itself.
 type Hello struct {
 	Version string        `json:"version"`
 	MeshIP  string        `json:"mesh_ip"`
@@ -60,7 +64,7 @@ type Hello struct {
 	Facts   *facts.Report `json:"facts,omitempty"`
 }
 
-// Peer is another probe a probe can ask about the brain.
+// Peer is another probe a probe can ask about the core.
 type Peer struct {
 	Name string `json:"name"`
 	Site string `json:"site"`
@@ -75,8 +79,8 @@ type TaskResponse struct {
 	Checks    []checks.Spec `json:"checks"`
 	Peers     []Peer        `json:"peers"`
 	PeerKey   string        `json:"peer_key"`
-	Brain     string        `json:"brain"`
-	BrainSite string        `json:"brain_site"`
+	Core      string        `json:"core"`
+	CoreSite  string        `json:"core_site"`
 	Notify    *NotifyShare  `json:"notify,omitempty"`
 	PublicURL string        `json:"public_url,omitempty"`
 }
@@ -106,8 +110,8 @@ type Rule struct {
 	Note      string    `json:"note,omitempty"`
 }
 
-// Brain plans, collects, judges and diagnoses.
-type Brain struct {
+// Core plans, collects, judges and diagnoses.
+type Core struct {
 	cfg Config
 
 	mu       sync.RWMutex
@@ -143,17 +147,18 @@ type Brain struct {
 	dirty    bool
 	modelAt  time.Time
 	started  time.Time
+	geo      geoState
 }
 
-// New loads the brain's state.
-func New(cfg Config) (*Brain, error) {
+// New loads the core's state.
+func New(cfg Config) (*Core, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
 	}
 	if cfg.PeerPort == 0 {
 		cfg.PeerPort = 8471
 	}
-	b := &Brain{cfg: cfg, tasks: map[string]*Task{}, byProbe: map[string][]*Task{}, probes: map[string]*probeState{},
+	b := &Core{cfg: cfg, tasks: map[string]*Task{}, byProbe: map[string][]*Task{}, probes: map[string]*probeState{},
 		hist: map[string]*history{}, series: map[string]*tsdb.Series{}, routes: map[string][]RouteEntry{},
 		verdicts: map[string]Verdict{}, rules: map[string]Rule{}, started: time.Now(),
 		macs: map[string]macSeen{}, sigs: map[string]string{}, pubMode: map[string]string{}, skip: map[string]string{}, noEcho: map[string]bool{}}
@@ -164,9 +169,10 @@ func New(cfg Config) (*Brain, error) {
 		b.probes[name] = &probeState{Probe: Probe{Name: name}, Token: pc.Token, CfgSite: pc.Site}
 	}
 	if cfg.SelfName != "" {
-		b.probes[cfg.SelfName] = &probeState{Probe: Probe{Name: cfg.SelfName, Brain: true}, CfgSite: cfg.SelfSite}
+		b.probes[cfg.SelfName] = &probeState{Probe: Probe{Name: cfg.SelfName, Core: true}, CfgSite: cfg.SelfSite}
 	}
 	b.load()
+	b.geoLoad()
 	if b.peerKey == "" {
 		k := make([]byte, 24)
 		rand.Read(k)
@@ -177,7 +183,7 @@ func New(cfg Config) (*Brain, error) {
 }
 
 // ProbeName returns the probe a token belongs to ("" = none).
-func (b *Brain) ProbeName(tok string) string {
+func (b *Core) ProbeName(tok string) string {
 	if len(tok) < 24 {
 		return ""
 	}
@@ -189,11 +195,11 @@ func (b *Brain) ProbeName(tok string) string {
 	return ""
 }
 
-// PeerKey: the shared key probes use between themselves (and with the brain's peer listener).
-func (b *Brain) PeerKey() string { b.mu.RLock(); defer b.mu.RUnlock(); return b.peerKey }
+// PeerKey: the shared key probes use between themselves (and with the core's peer listener).
+func (b *Core) PeerKey() string { b.mu.RLock(); defer b.mu.RUnlock(); return b.peerKey }
 
 // SetModel rebuilds topology and plan from a fresh map model.
-func (b *Brain) SetModel(m *model.Model, ov *overlay.Overlay) {
+func (b *Core) SetModel(m *model.Model, ov *overlay.Overlay) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.model, b.ov = m, ov
@@ -201,7 +207,7 @@ func (b *Brain) SetModel(m *model.Model, ov *overlay.Overlay) {
 	b.replan()
 }
 
-func (b *Brain) resolveSite(p *probeState) string {
+func (b *Core) resolveSite(p *probeState) string {
 	t := b.topo
 	if p.CfgSite != "" {
 		for _, s := range t.Sites {
@@ -222,7 +228,7 @@ func (b *Brain) resolveSite(p *probeState) string {
 }
 
 // replan (lock held).
-func (b *Brain) replan() {
+func (b *Core) replan() {
 	if b.model != nil {
 		b.topo = BuildTopology(b.model, b.ov)
 		b.enrich(b.topo)
@@ -232,7 +238,7 @@ func (b *Brain) replan() {
 	}
 	b.applyLearned(b.topo)
 	var probes []Probe
-	brainSite := ""
+	coreSite := ""
 	for _, p := range b.probes {
 		p.Site = b.resolveSite(p)
 		p.Host = ""
@@ -245,15 +251,15 @@ func (b *Brain) replan() {
 				}
 			}
 		}
-		if p.Brain {
-			brainSite = p.Site
+		if p.Core {
+			coreSite = p.Site
 		}
-		if !p.LastSeen.IsZero() || p.Brain {
+		if !p.LastSeen.IsZero() || p.Core {
 			probes = append(probes, p.Probe)
 		}
 	}
 	sort.Slice(probes, func(i, j int) bool { return probes[i].Name < probes[j].Name })
-	tasks := Plan(b.topo, probes, brainSite)
+	tasks := Plan(b.topo, probes, coreSite)
 	b.carry(tasks)
 	b.tasks, b.byProbe = map[string]*Task{}, map[string][]*Task{}
 	for _, tk := range tasks {
@@ -263,7 +269,7 @@ func (b *Brain) replan() {
 }
 
 // Tasks answers a probe asking for work.
-func (b *Brain) Tasks(name string, h Hello) TaskResponse {
+func (b *Core) Tasks(name string, h Hello) TaskResponse {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.probes[name]
@@ -293,15 +299,15 @@ func (b *Brain) Tasks(name string, h Hello) TaskResponse {
 		}
 	}
 	for _, q := range b.probes {
-		if q.Brain {
-			resp.Brain, resp.BrainSite = q.Name, q.Site
+		if q.Core {
+			resp.Core, resp.CoreSite = q.Name, q.Site
 		}
 		if q.Name != name && q.MeshIP != "" {
 			resp.Peers = append(resp.Peers, Peer{Name: q.Name, Site: q.Site, URL: fmt.Sprintf("http://%s:%d", q.MeshIP, b.cfg.PeerPort)})
 		}
 	}
 	sort.Slice(resp.Peers, func(i, j int) bool { return resp.Peers[i].Name < resp.Peers[j].Name })
-	if !p.Brain {
+	if !p.Core {
 		resp.Notify = b.cfg.Share
 	}
 	return resp
@@ -321,7 +327,7 @@ func fileKey(k string) string {
 	return safe + "-" + hex.EncodeToString(h[:4])
 }
 
-func (b *Brain) seriesFor(key string) *tsdb.Series {
+func (b *Core) seriesFor(key string) *tsdb.Series {
 	if s := b.series[key]; s != nil {
 		return s
 	}
@@ -335,7 +341,7 @@ func (b *Brain) seriesFor(key string) *tsdb.Series {
 }
 
 // Results takes a probe's measurements.
-func (b *Brain) Results(name string, rs []checks.Result) int {
+func (b *Core) Results(name string, rs []checks.Result) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p := b.probes[name]; p != nil {
@@ -364,7 +370,7 @@ func (b *Brain) Results(name string, rs []checks.Result) int {
 }
 
 // Routes takes a probe's traceroutes.
-func (b *Brain) Routes(name string, rs []checks.Route) int {
+func (b *Core) Routes(name string, rs []checks.Route) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := 0
@@ -391,7 +397,7 @@ func (b *Brain) Routes(name string, rs []checks.Route) int {
 }
 
 // Run evaluates every 30 s, refreshes normal levels every 15 min and saves state.
-func (b *Brain) Run(ctx context.Context) {
+func (b *Core) Run(ctx context.Context) {
 	eval := time.NewTicker(30 * time.Second)
 	base := time.NewTicker(15 * time.Minute)
 	save := time.NewTicker(2 * time.Minute)
@@ -399,6 +405,7 @@ func (b *Brain) Run(ctx context.Context) {
 	defer base.Stop()
 	defer save.Stop()
 	b.baselines()
+	go b.geoLoop(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -415,7 +422,7 @@ func (b *Brain) Run(ctx context.Context) {
 }
 
 // baselines recomputes the normal level of every path from its last 24 h.
-func (b *Brain) baselines() {
+func (b *Core) baselines() {
 	b.mu.RLock()
 	keys := make([]string, 0, len(b.hist))
 	for k, h := range b.hist {
@@ -456,7 +463,7 @@ func (b *Brain) baselines() {
 }
 
 // Evaluate judges every path, diagnoses and moves problems along.
-func (b *Brain) Evaluate(ctx context.Context, now time.Time) {
+func (b *Core) Evaluate(ctx context.Context, now time.Time) {
 	b.mu.Lock()
 	if b.topo == nil {
 		b.mu.Unlock()
@@ -537,12 +544,12 @@ func dedupeCerts(in []Suspect) []Suspect {
 // SilentAfter: a probe without reports for this long is silent – its paths are unknown, its report path down.
 const SilentAfter = 2 * time.Minute
 
-func (b *Brain) silent(probe string, now time.Time) bool {
+func (b *Core) silent(probe string, now time.Time) bool {
 	p := b.probes[probe]
-	return p != nil && !p.Brain && !p.LastSeen.IsZero() && now.Sub(p.LastSeen) > SilentAfter
+	return p != nil && !p.Core && !p.LastSeen.IsZero() && now.Sub(p.LastSeen) > SilentAfter
 }
 
-func (b *Brain) reportVerdict(probe string, now time.Time) Verdict {
+func (b *Core) reportVerdict(probe string, now time.Time) Verdict {
 	p := b.probes[probe]
 	if p == nil || p.LastSeen.IsZero() {
 		return Verdict{State: Unknown}
@@ -555,7 +562,7 @@ func (b *Brain) reportVerdict(probe string, now time.Time) Verdict {
 }
 
 // advance updates problems from this round's suspects (lock held) and returns messages to send.
-func (b *Brain) advance(sus []Suspect, now time.Time) []string {
+func (b *Core) advance(sus []Suspect, now time.Time) []string {
 	l := Labeler{T: b.topo}
 	var msgs []string
 	seen := map[*Problem]bool{}
@@ -690,7 +697,7 @@ func (b *Brain) advance(sus []Suspect, now time.Time) []string {
 	return msgs
 }
 
-func (b *Brain) ruleFor(comps, explains []string) Rule {
+func (b *Core) ruleFor(comps, explains []string) Rule {
 	var r Rule
 	merge := func(x Rule) {
 		if x.MuteUntil.After(r.MuteUntil) {
@@ -730,7 +737,7 @@ func (b *Brain) ruleFor(comps, explains []string) Rule {
 }
 
 // bigJump: one of the suspect's paths is slow by the coarse rule (not just a small level shift).
-func (b *Brain) bigJump(s Suspect) bool {
+func (b *Core) bigJump(s Suspect) bool {
 	for _, k := range s.Explains {
 		if b.verdicts[k].LatBig {
 			return true
@@ -741,7 +748,7 @@ func (b *Brain) bigJump(s Suspect) bool {
 
 // stillShifted: a latency problem's paths are still at least half its peak above where they were when it began –
 // it went away because the normal level caught up, not because the paths got faster again.
-func (b *Brain) stillShifted(p *Problem) bool {
+func (b *Core) stillShifted(p *Problem) bool {
 	if p.Peak <= 0 {
 		return false
 	}
@@ -760,7 +767,7 @@ func (b *Brain) stillShifted(p *Problem) bool {
 
 // routeChanges: traceroutes through the suspect's components (or of its failing checks) that changed from 15 min
 // before the problem began until now – evidence, never a problem of their own.
-func (b *Brain) routeChanges(s Suspect, since, now time.Time) []string {
+func (b *Core) routeChanges(s Suspect, since, now time.Time) []string {
 	comps := map[string]bool{}
 	ids := map[string]bool{}
 	for _, c := range s.Components {
@@ -837,7 +844,7 @@ func routeDiff(old, cur []checks.Hop) string {
 	return "same hops, other answers"
 }
 
-func (b *Brain) peakOf(s Suspect) float64 {
+func (b *Core) peakOf(s Suspect) float64 {
 	var vals []float64
 	for _, k := range s.Explains {
 		v := b.verdicts[k]
@@ -854,7 +861,7 @@ func (b *Brain) peakOf(s Suspect) float64 {
 	return vals[len(vals)/2]
 }
 
-func (b *Brain) detail(s Suspect) string {
+func (b *Core) detail(s Suspect) string {
 	switch s.Kind {
 	case PLoss:
 		return fmt.Sprintf(" (%.1f %% loss)", b.peakOf(s))
@@ -871,7 +878,7 @@ func (b *Brain) detail(s Suspect) string {
 }
 
 // evidence: the failing paths in short, and what NetBird shows offline around the suspect.
-func (b *Brain) evidence(s Suspect, l Labeler) []string {
+func (b *Core) evidence(s Suspect, l Labeler) []string {
 	var out []string
 	byName := map[string][]string{}
 	var names []string
@@ -907,7 +914,7 @@ func (b *Brain) evidence(s Suspect, l Labeler) []string {
 	return out
 }
 
-func (b *Brain) message(p *Problem, what string, now time.Time) string {
+func (b *Core) message(p *Problem, what string, now time.Time) string {
 	icon := map[string]string{PDown: "🔴", PLoss: "🟠", PLatency: "🟠", "cert": "🟡"}[p.Kind]
 	var sb strings.Builder
 	switch what {
@@ -950,7 +957,7 @@ func dur(d time.Duration) string {
 	return fmt.Sprintf("%.0f days", d.Hours()/24)
 }
 
-func (b *Brain) send(ctx context.Context, msg string) {
+func (b *Core) send(ctx context.Context, msg string) {
 	if b.cfg.Notifier == nil {
 		b.cfg.Log.Info("problem (no notifier)", "msg", msg)
 		return
@@ -969,7 +976,7 @@ func (b *Brain) send(ctx context.Context, msg string) {
 }
 
 // TestNotify sends a test message.
-func (b *Brain) TestNotify(ctx context.Context) error {
+func (b *Core) TestNotify(ctx context.Context) error {
 	if b.cfg.Notifier == nil {
 		return fmt.Errorf("no notifier configured")
 	}
@@ -977,7 +984,7 @@ func (b *Brain) TestNotify(ctx context.Context) error {
 }
 
 // Health: reasons the monitoring isn't working (empty = fine).
-func (b *Brain) Health(now time.Time) []string {
+func (b *Core) Health(now time.Time) []string {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	var why []string
@@ -1023,9 +1030,9 @@ type stateFile struct {
 	NoEcho   map[string]bool         `json:"no_echo_v2,omitempty"` // v2: the rc.15–rc.18 list was wrong (a cascade)
 }
 
-func (b *Brain) statePath() string { return filepath.Join(b.cfg.DataDir, "paths-state.json") }
+func (b *Core) statePath() string { return filepath.Join(b.cfg.DataDir, "paths-state.json") }
 
-func (b *Brain) load() {
+func (b *Core) load() {
 	raw, err := os.ReadFile(b.statePath())
 	if err != nil {
 		return
@@ -1070,7 +1077,7 @@ func (b *Brain) load() {
 	}
 }
 
-func (b *Brain) save() {
+func (b *Core) save() {
 	b.mu.Lock()
 	if !b.dirty {
 		b.mu.Unlock()
@@ -1094,7 +1101,7 @@ func (b *Brain) save() {
 }
 
 // Close saves and closes the series files.
-func (b *Brain) Close() {
+func (b *Core) Close() {
 	b.mu.Lock()
 	b.dirty = true
 	b.mu.Unlock()
@@ -1106,7 +1113,7 @@ func (b *Brain) Close() {
 	}
 }
 
-func (b *Brain) logProblem(p *Problem) {
+func (b *Core) logProblem(p *Problem) {
 	f, err := os.OpenFile(filepath.Join(b.cfg.DataDir, "problems.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return

@@ -6,12 +6,12 @@ problem per cause instead of one alert per check.
 
 ## Roles
 
-- **Brain** (`netmap`): reads NetBird + Proxmox, builds the topology, plans every probe's checks, stores results,
+- **Core** (`netmap`): reads NetBird + Proxmox, builds the topology, plans every probe's checks, stores results,
   runs the diagnosis, sends notifications and serves the UI. It also runs a built-in probe for its own site.
-- **Probe** (`netmap probe`): runs the checks the brain assigns and reports back. Probes of one site form a
+- **Probe** (`netmap probe`): runs the checks the core assigns and reports back. Probes of one site form a
   **probe group**: they run the same checks (staggered) and are independent witnesses of that site.
-- Probes listen on one TCP port (`NETMAP_PEER_LISTEN`, default `:8471`) on their mesh address: the brain hands
-  out tasks and takes results there, and probes ask each other about the brain there (watchdog). The brain also
+- Probes listen on one TCP port (`NETMAP_PEER_LISTEN`, default `:8471`) on their mesh address: the core hands
+  out tasks and takes results there, and probes ask each other about the core there (watchdog). The core also
   listens on that port; the public URL stays as a fallback for reports.
 
 ## Topology
@@ -39,7 +39,7 @@ overrides (`name: intermittent`).
 Probes send a small report with every task request (`internal/facts`): their default gateway, their neighbour table
 (after a light sweep of their own subnet every 15 min), their public address (Cloudflare's trace page, every 10 min)
 and the NetBird endpoints their client uses (a root job writes `netbird status --json`'s endpoints to
-`/run/netmap-probe/netbird.json` – the daemon tells only root). From that and from its own results the brain derives,
+`/run/netmap-probe/netbird.json` – the daemon tells only root). From that and from its own results the core derives,
 wherever the overlay is silent:
 
 * **site routers** (default gateway inside the site's range) and **VM addresses** (a guest's MAC from its Proxmox
@@ -98,8 +98,8 @@ Paths per probe `p` in site `s` (`t` = another site with probes):
 | L4 proxy port (local) | probe:p → lan:s → box:proxy-instance → proxy:c → … → backend → svc |
 | extra check at a box | the generic path from `p` to that box (local, routed or public) |
 
-The brain's own reports from probes (or their silence) are a path too: probe:p → lan:s → uplink:s → route:s~b →
-mesh:s~b → uplink:b → lan:b → box:brain.
+The core's own reports from probes (or their silence) are a path too: probe:p → lan:s → uplink:s → route:s~b →
+mesh:s~b → uplink:b → lan:b → box:core.
 
 ## Judging one path
 
@@ -120,7 +120,7 @@ Per (check, probe) netmap keeps the recent results and a **normal level** learne
   on the path. A failed lookup still fails the check; whether names resolve right is the DNS checks' job.
 - **unproven**: a check that has never succeeded (a site whose public address never answers ping) carries no
   evidence until it has.
-- **silent**: a probe that hasn't reported for 3 minutes makes its checks unknown and adds a failed "probe → brain"
+- **silent**: a probe that hasn't reported for 3 minutes makes its checks unknown and adds a failed "probe → core"
   path. Results it buffered arrive later and are judged then.
 
 ## Diagnosis
@@ -128,7 +128,7 @@ Per (check, probe) netmap keeps the recent results and a **normal level** learne
 Separately for **down**, **loss** and **latency**:
 
 1. `F` = paths in that state, `G` = paths that are clearly fine for it (for *down*: every path that got answers;
-   the probe → brain report paths only vote on *down*).
+   the probe → core report paths only vote on *down*).
 2. Candidates = components on some `F` path that are on no `G` path. For latency a `G` path rules a component out
    only for `F` paths whose shift is bigger than its tolerance (an HTTP check blind to +5 ms clears nothing for a
    +5 ms shift).
@@ -152,13 +152,13 @@ shift that is still there but has become the normal level (the 24 h median caugh
 with the route change that caused it. Problems on `client` and `intermittent` hosts are shown, never notified (unless the host's rule says so);
 `off` guests are not checked.
 
-## Brain watchdog
+## Core watchdog
 
-Probes ask the brain for tasks every minute. A probe that can't reach the brain (mesh and public URL) for
+Probes ask the core for tasks every minute. A probe that can't reach the core (mesh and public URL) for
 3 minutes asks the other probes (`GET /peer`). When probes from **at least two sites** (itself included) have
-lost the brain, the alphabetically first of them sends **one** notification with what they see (which probes and
-sites they still reach), and "brain back" when it returns. The brain hands probes the notifier settings while it is
-alive; probes keep them on disk (mode 600). A single probe losing the brain is that probe's problem – the brain
+lost the core, the alphabetically first of them sends **one** notification with what they see (which probes and
+sites they still reach), and "core back" when it returns. The core hands probes the notifier settings while it is
+alive; probes keep them on disk (mode 600). A single probe losing the core is that probe's problem – the core
 reports it as silent.
 
 ## UI
@@ -177,12 +177,38 @@ reports it as silent.
 - **Path**: a check's component chain coloured by state, latency/loss chart, traceroute history.
 - **Checks / Services**: every target in a list (probes as dots, 24 h sparkline + uptime) and one in full – per probe
   or all probes at once; services add their backend and the verdict (service / proxy / path).
+- **Geo** (first of the route buttons): the same traceroutes on a real map (country outlines: Natural Earth via
+  world-atlas, embedded as `basemap.js`). Every router is placed by city (`GET /api/v1/geo`, see "Where routers are"),
+  routers of one city are one stop, sites at their `location`, internet targets as a pill beside the stop that
+  answered them (anycast). Zoom is semantic: the map scales, markers and labels don't, so bunched stops pull apart;
+  a city whose ring of routers fits (never in the overview) opens into it and the lanes run router to router. A click
+  on a city or bundle zooms to it and pins its routes. Dashed lanes ran only via routers of unknown place. Under the
+  map: routes whose sequence of cities changed (`RouteView.prev` = the route before the last change), routers the
+  name says are somewhere they can't be (speed of light), names without a place, the language model's state.
 - **Routes / Hops** (buttons on the site map): the probes' latest traceroutes as one transit-map style graph (networks
   or every router), sites at their `location`, coloured lanes per start site, bridges where links cross without
   meeting, arrows in the direction the routes run (a lane used both ways gets arrows both ways); hover follows routes,
   a click on a site or stop keeps them highlighted (hover rests) until a click elsewhere or on it again; pinch or
   ctrl + scroll zooms inside the map, drag or scroll moves it, + / − / fit buttons.
 - **Problems**: history. **Config**: the 0.x NetBird map (peers, groups, policies, …) unchanged.
+
+## Where routers are
+
+For the Geo map. Per router address, the first that applies: the overlay's `hop_locations` (address, prefix or name
+pattern → city), the sites themselves (public address or inside a LAN range → the site's `location`), a city code in
+the reverse-DNS name (`internal/geo`: IATA codes and carriers' abbreviations per label, digits stripped, the
+registrable domain never counts, Deutsche Telekom's letter scheme), or a language model's reading of the name.
+Route targets are never placed (often anycast). Every place except the overlay's and the sites' is checked against
+the fastest answer the router gave each site: light in fibre covers ~100 km per ms of round-trip time (+ 60 km
+slack); a router named "ams" that answers a site in Munich in 2 ms is not in Amsterdam and stays unplaced, with the reason.
+
+The language model (`internal/llm`) only sees names no rule reads, a few dozen per 10 minutes, each once (cached in
+`geo.json`, "no hint" retried after 30 days). Backends in `NETMAP_LLM` order: `worker` = a `netmap worker` container
+(image `netmap-worker`: netmap + the Claude Code CLI, headless, no tools; `CLAUDE_CODE_OAUTH_TOKEN` from
+`claude setup-token` stays there) fetching questions from the core (`GET /api/worker/next`, `POST /api/worker/result`,
+bearer `NETMAP_WORKER_TOKEN`); `api` = the Claude API with `NETMAP_ANTHROPIC_API_KEY` (plain HTTPS, model
+`NETMAP_LLM_MODEL`, default `claude-haiku-5-5`). The model is told to read only location hints in the name, never
+the operator's headquarters or the address's registration, and to answer "no city" otherwise.
 
 ## Settings
 

@@ -26,7 +26,7 @@ const (
 	KDNS     = "dns"     // a site's public_name points at its address
 	KISP     = "isp"     // the first router of the site's internet provider
 	KEntry   = "entry"   // the HTTPS port of a host on the public way in, from its own site
-	KReport  = "report"  // a probe reaching the brain (judged from its silence)
+	KReport  = "report"  // a probe reaching the core (judged from its silence)
 )
 
 // Probe is one registered probe.
@@ -36,7 +36,7 @@ type Probe struct {
 	MeshIP  string   `json:"mesh_ip,omitempty"`
 	LANIPs  []string `json:"lan_ips,omitempty"`
 	Host    string   `json:"host,omitempty"` // the box it runs on, when known
-	Brain   bool     `json:"brain,omitempty"`
+	Core    bool     `json:"core,omitempty"`
 	Version string   `json:"version,omitempty"`
 }
 
@@ -70,8 +70,8 @@ func pair(kind, a, b string) string {
 	return kind + ":" + a + "~" + b
 }
 
-// Plan derives every probe's tasks. brainSite is where the brain runs (extra checks run there by default).
-func Plan(t *Topology, probes []Probe, brainSite string) []*Task {
+// Plan derives every probe's tasks. coreSite is where the core runs (extra checks run there by default).
+func Plan(t *Topology, probes []Probe, coreSite string) []*Task {
 	pl := &planner{t: t, probes: probes}
 	bySite := map[string][]Probe{}
 	for _, p := range probes {
@@ -87,7 +87,7 @@ func Plan(t *Topology, probes []Probe, brainSite string) []*Task {
 		if p.Site == "" || t.Site(p.Site) == nil {
 			continue
 		}
-		pl.forProbe(p, brainSite)
+		pl.forProbe(p, coreSite)
 	}
 	// slots: every probe gets its own share of each interval (sorted by name), so no two probes – of one site or
 	// of different sites – send their burst to the same target at the same time (small routers answer only about
@@ -193,7 +193,7 @@ func private(addr string) bool {
 	return err == nil && (a.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(a))
 }
 
-func (pl *planner) forProbe(p Probe, brainSite string) {
+func (pl *planner) forProbe(p Probe, coreSite string) {
 	t := pl.t
 	s := t.Site(p.Site)
 	// 1. anchors
@@ -296,7 +296,7 @@ func (pl *planner) forProbe(p Probe, brainSite string) {
 				continue
 			}
 			local := pl.isLAN(p.Site, b.Addr)
-			external := !private(b.Addr) && p.Site == brainSite && pl.t.SiteOfAddr(b.Addr) == ""
+			external := !private(b.Addr) && p.Site == coreSite && pl.t.SiteOfAddr(b.Addr) == ""
 			if !local && !external {
 				continue
 			}
@@ -376,7 +376,7 @@ func (pl *planner) forProbe(p Probe, brainSite string) {
 	}
 	// 5. extra checks
 	for _, x := range t.Extras {
-		if !runsHere(x.From, p, brainSite, t, x.At) {
+		if !runsHere(x.From, p, coreSite, t, x.At) {
 			continue
 		}
 		spec := checks.Spec{ID: "x:" + x.Name, Kind: x.Kind, Target: x.Target, Port: x.Port}
@@ -385,8 +385,8 @@ func (pl *planner) forProbe(p Probe, brainSite string) {
 		}
 		pl.add(p, &Task{Spec: spec, Kind: KExtra, Name: x.Name, Subject: x.At, Path: append(pl.towards(p, x.At, x.Target), "x:"+x.Name)})
 	}
-	// 6. DNS names of sites (from the brain's site only; DDNS lags – a failure alone opens after 30 min)
-	if p.Site == brainSite {
+	// 6. DNS names of sites (from the core's site only; DDNS lags – a failure alone opens after 30 min)
+	if p.Site == coreSite {
 		for _, o := range t.Sites {
 			if o.PublicName == "" || o.PublicIP == "" {
 				continue
@@ -396,10 +396,10 @@ func (pl *planner) forProbe(p Probe, brainSite string) {
 				Path: append(out(p), "x:dns:"+o.PublicName)})
 		}
 	}
-	// 7. the probe's reports reaching the brain (judged by the brain from its silence)
-	if !p.Brain {
+	// 7. the probe's reports reaching the core (judged by the core from its silence)
+	if !p.Core {
 		for _, b := range pl.probes {
-			if b.Brain {
+			if b.Core {
 				path := append([]string{"probe:" + p.Name, "lan:" + p.Site}, hop(p.Site, b.Site)...)
 				path = append(path, "probe:"+b.Name)
 				pl.add(p, &Task{Spec: checks.Spec{ID: "report", Kind: KReport, Interval: 60}, Kind: KReport,
@@ -523,10 +523,10 @@ func (pl *planner) extraTargets(target string) bool {
 	return false
 }
 
-func runsHere(from string, p Probe, brainSite string, t *Topology, at string) bool {
+func runsHere(from string, p Probe, coreSite string, t *Topology, at string) bool {
 	switch {
 	case from == "":
-		return p.Site == brainSite
+		return p.Site == coreSite
 	case from == "all":
 		return true
 	case from == "outside":

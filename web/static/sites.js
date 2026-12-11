@@ -4,7 +4,7 @@
 'use strict';
 const C = window.NetmapCharts, esc = C.esc, fmtMs = C.fmtMs;
 const $ = s => document.querySelector(s);
-let S = null, T = null, CHECKS = null, checksAt = 0, range = '1d', ROUTES = null, routesAt = 0, SUM = null, sumAt = 0, sumBusy = false;
+let S = null, T = null, CHECKS = null, checksAt = 0, range = '1d', ROUTES = null, routesAt = 0, GEO = null, SUM = null, sumAt = 0, sumBusy = false;
 let MODE = (() => { try { return localStorage.getItem('netmap.mapmode') || 'sites'; } catch (e) { return 'sites'; } })();
 const LAYERS = [['public', 'public'], ['mesh', 'mesh'], ['gateway', 'gateways'], ['routed', 'routed LAN']];
 const ago = t => { if (!t) return '–'; const s = (Date.now() - Date.parse(t)) / 1000; return s < 90 ? Math.round(s) + ' s ago' : s < 5400 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; };
@@ -32,7 +32,9 @@ async function load(force) {
       sumBusy = true;
       get('api/v1/summary').then(x => { SUM = x; sumAt = Date.now(); if (listPage()) render(); }).catch(() => {}).finally(() => { sumBusy = false; });
     }
-    if (MODE !== 'sites' && (force || !ROUTES || Date.now() - routesAt > 60000)) { ROUTES = await get('api/v1/routes'); routesAt = Date.now(); }
+    if (MODE !== 'sites' && (force || !ROUTES || (MODE === 'geo' && !GEO) || Date.now() - routesAt > 60000)) {
+      [ROUTES, GEO] = await Promise.all([get('api/v1/routes'), MODE === 'geo' ? get('api/v1/geo') : Promise.resolve(GEO)]); routesAt = Date.now();
+    }
     renderStatus(); render();
   } catch (e) { $('#status').textContent = String(e.message || e); $('#status').classList.add('bad'); }
 }
@@ -78,14 +80,19 @@ function siteState(sid) {
     if ((kind === 'uplink' || kind === 'lan' || kind === 'gw') && rest === sid) st = worst(st, kindState(k));
     if (kind === 'box' && host(rest)?.site === sid) st = worst(st, kindState(k));
   }
+  if (!st) for (const c of Object.keys(S.pending || {})) { // only pending problems: muted, not yet a problem
+    const [kind, rest] = c.split(/:(.*)/);
+    if (((kind === 'uplink' || kind === 'lan' || kind === 'gw') && rest === sid) || (kind === 'box' && host(rest)?.site === sid)) st = 'pending';
+  }
   return st || 'ok';
 }
 // combining states: down beats degraded beats ok; "no data" only when nothing was measured
-const RANK = { '': 0, unknown: 0, unproven: 0, ok: 1, degraded: 2, down: 3 };
+const RANK = { '': 0, unknown: 0, unproven: 0, ok: 1, pending: 1.5, degraded: 2, down: 3 };
 const worst = (a, b) => !a || (RANK[b] || 0) > (RANK[a] || 0) ? b : a;
 function uplinkState(sid) {
   const c = S.components['uplink:' + sid];
   if (c) return kindState(c);
+  if (S.pending?.['uplink:' + sid]) return 'pending'; // the measurements look off, but it's not a problem (yet)
   const inet = S.internet[sid];
   return inet ? (inet.state === 'down' || inet.state === 'degraded' ? inet.state : inet.state === 'ok' ? 'ok' : 'unknown') : 'unknown';
 }
@@ -101,11 +108,12 @@ function pairState(a, b) {
 }
 function drawMap() {
   const svg = $('#sitemap'), sites = S.sites.filter(s => s.probes?.length || !s.external || s.services);
-  const detail = MODE !== 'sites' && ROUTES;
+  const detail = MODE !== 'sites' && ROUTES && (MODE !== 'geo' || GEO);
+  $('#geoInfo').hidden = MODE !== 'geo';
   const W = 860, H = detail ? 640 : Math.max(380, 140 + sites.length * 40), cx = W / 2, cy = H / 2, rx = W / 2 - 100, ry = H / 2 - 50;
   document.querySelectorAll('#mapMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === MODE));
-  if (detail) { drawPaths(svg); return; }
-  svg.style.width = ''; svg.style.aspectRatio = ''; svg.classList.remove('paths', 'pzoomed', 'pdrag');
+  if (detail) { if (MODE === 'geo') drawGeo(svg); else drawPaths(svg); return; }
+  svg.style.width = ''; svg.style.aspectRatio = ''; svg.classList.remove('paths', 'geo', 'pzoomed', 'pdrag');
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const pos = {};
   sites.forEach((s, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / sites.length; pos[s.id] = { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }; });
@@ -200,7 +208,18 @@ function routeSeq(r) {
 // bridges where links cross without meeting, arrows in the direction the routes run; hover highlights the routes
 // through anything, a click keeps them highlighted (a site: also its details) until a click elsewhere or on it again.
 const SRC_COLORS = ['#5B9BD5', '#5DCAA5', '#EF9F27', '#D4537E', '#9B8CF0', '#97C459', '#F0997B'];
+// the Geo route map: the same routes on a real map, routers placed by city – see geo.js
+function drawGeo(svg) {
+  const order = S.sites.map(s => s.id);
+  const srcSites = [...new Set(ROUTES.map(r => r.from))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const color = Object.fromEntries(srcSites.map((s, i) => [s, SRC_COLORS[i % SRC_COLORS.length]]));
+  $('#mapNote').textContent = '';
+  window.NetmapGeo.draw(svg, { routes: ROUTES, geo: GEO, sites: (T.sites || []).map(s => ({ id: s.id, location: s.location, ranges: s.ranges })),
+    order, color, siteLabel, fmtMs, info: $('#geoInfo'), after: svg => applyPin(svg) });
+}
+const routeMap = svg => svg.classList.contains('paths') || svg.classList.contains('geo');
 function drawPaths(svg) {
+  window.NetmapGeo.leave(svg);
   const order = S.sites.map(s => s.id);
   const srcSites = [...new Set(ROUTES.map(r => r.from))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
   const color = Object.fromEntries(srcSites.map((s, i) => [s, SRC_COLORS[i % SRC_COLORS.length]]));
@@ -228,19 +247,19 @@ function applyPin(svg = $('#sitemap')) {
   highlight(svg, t);
 }
 $('#sitemap').addEventListener('mouseover', e => {
-  const svg = $('#sitemap'); if (!svg.classList.contains('paths') || svg.querySelector('.pin')) return;
+  const svg = $('#sitemap'); if (!routeMap(svg) || svg.querySelector('.pin')) return;
   const t = e.target.closest('[data-r]'); if (t) highlight(svg, t);
 });
-$('#sitemap').addEventListener('mouseleave', () => { const svg = $('#sitemap'); if (svg.classList.contains('paths') && !svg.querySelector('.pin')) highlight(svg, null); });
+$('#sitemap').addEventListener('mouseleave', () => { const svg = $('#sitemap'); if (routeMap(svg) && !svg.querySelector('.pin')) highlight(svg, null); });
 $('#mapMode').addEventListener('click', e => {
   const b = e.target.closest('[data-mode]'); if (!b) return;
   MODE = b.dataset.mode;
   try { localStorage.setItem('netmap.mapmode', MODE); } catch (err) { }
-  if (MODE !== 'sites' && !ROUTES) load(); else drawMap();
+  if (MODE !== 'sites' && (!ROUTES || (MODE === 'geo' && !GEO))) load(); else drawMap();
 });
 $('#sitemap').addEventListener('click', e => {
   const svg = $('#sitemap');
-  if (svg.classList.contains('paths')) {
+  if (routeMap(svg)) {
     const t = e.target.closest('.pn[data-n]'), id = t?.dataset.n || '', site = route().k === 'site';
     if (t?.dataset.href) { PIN = ''; location.hash = site && 'S:' + route().v === id ? '' : t.dataset.href; return; } // a site
     PIN = id && PIN !== id ? id : ''; // a stop or internet target: pin, or let go; anywhere else: let go
@@ -292,7 +311,7 @@ function overviewPanel() {
   h += cur.length ? `<div class="plist">${cur.map(problemCard).join('')}</div>` : `<div class="ok-banner">Everything measured looks normal.</div>`;
   if (past.length) h += `<h3>Resolved in the last 24 h</h3><div class="plist">${past.slice(0, 10).map(problemCard).join('')}</div>`;
   h += `<h3>Probes</h3><table class="lst"><tr><th>probe</th><th>site</th><th>last report</th><th>checks</th></tr>` +
-    S.probes.map(p => `<tr><td><span class="dot bg-${p.silent ? 'down' : 'ok'}"></span>${esc(p.name)}${p.brain ? ' <span class="muted">(brain)</span>' : ''}</td><td>${esc(siteLabel(p.site) || '–')}</td><td>${p.brain ? 'built in' : esc(ago(p.last_seen))}</td><td>${p.tasks || 0}</td></tr>`).join('') + `</table>`;
+    S.probes.map(p => `<tr><td><span class="dot bg-${p.silent ? 'down' : 'ok'}"></span>${esc(p.name)}${p.core ? ' <span class="muted">(core)</span>' : ''}</td><td>${esc(siteLabel(p.site) || '–')}</td><td>${p.core ? 'built in' : esc(ago(p.last_seen))}</td><td>${p.tasks || 0}</td></tr>`).join('') + `</table>`;
   return h;
 }
 async function problemPanel(id) {
@@ -678,7 +697,7 @@ async function checkFull(t, cs, c, W) {
     ['1d', '7d', '30d'].map(x => `<div>uptime ${x}<b>${pct(d.avail?.[x])}</b></div>`).join('') + (d.cert ? `<div>certificate<b>${esc(d.cert.slice(0, 10))}</b></div>` : '') + (hops ? `<div>route<b>${hops} hops</b></div>` : '') + `</div>`;
   const open = mine.filter(p => p.state !== 'closed');
   h += `<div class="reason ${stCls(v.state)}"><b>${esc(v.state || 'unknown')}:</b> ${open.length ? open.map(p => `<a class="lnk" href="#problem=${p.id}">${esc(p.title)}</a>`).join(', ') : v.err ? esc(v.err) : v.state === 'ok' ? 'all fine' : v.state === 'unproven' ? 'not proven to work from here yet' : 'no verdict yet'}${!last?.ok && lastOk ? ` <span class="muted">· last answer ${ago(lastOk.t)}</span>` : ''}</div>`;
-  if (d.kind === 'report') return h + `<p class="muted">This path is the probe's reports reaching the brain – no latency history.</p>`;
+  if (d.kind === 'report') return h + `<p class="muted">This path is the probe's reports reaching the core – no latency history.</p>`;
   h += rangeBar();
   const inWin = marks.filter(m => (m.open ? Date.now() : m.t1) >= Date.now() - C.RANGE_H[range] * 36e5).length;
   h += `<h3>Latency</h3><div class="chart">${C.latencySVG(ser, W, 200, { range, marks })}</div>${C.latencyStats(ser)}` +

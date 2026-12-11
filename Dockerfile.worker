@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1
+# netmap worker: `netmap worker` + the Claude Code CLI. It fetches the core's language-model questions (where is
+# the router with this name?) and answers them with Claude Code in headless mode (no tools, no MCP servers, no
+# settings). Auth: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) – the core never holds it.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/netmap ./cmd/netmap
+
+FROM node:24-bookworm-slim
+# pinned; bump deliberately (the worker relies on its headless flags: --tools "", --strict-mcp-config, --json-schema …)
+ARG CLAUDE_CODE_VERSION=2.1.341
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && npm cache clean --force \
+ && claude --version
+COPY --from=build /out/netmap /usr/local/bin/netmap
+USER node
+WORKDIR /home/node
+ENV HOME=/home/node DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1
+ENTRYPOINT ["/usr/local/bin/netmap", "worker"]

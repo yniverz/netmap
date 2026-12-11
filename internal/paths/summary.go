@@ -20,7 +20,7 @@ type Summary struct {
 const SparkN = 48
 
 // Summaries returns the summary of every check, cached for a minute (it reads every series).
-func (b *Brain) Summaries(now time.Time) map[string]Summary {
+func (b *Core) Summaries(now time.Time) map[string]Summary {
 	b.sumMu.Lock()
 	defer b.sumMu.Unlock()
 	if b.sums != nil && now.Sub(b.sumsAt) < time.Minute {
@@ -94,7 +94,7 @@ func summarize(pts []tsdb.Point, from time.Time, slot time.Duration) Summary {
 }
 
 // Availability of one path over the usual windows (share of measurements with an answer; -1 = no data).
-func (b *Brain) Availability(key string, now time.Time) map[string]float64 {
+func (b *Core) Availability(key string, now time.Time) map[string]float64 {
 	b.mu.Lock()
 	s := b.seriesFor(key)
 	b.mu.Unlock()

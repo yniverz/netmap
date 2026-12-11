@@ -154,6 +154,16 @@ checks:
 
 ## Lean format
 
+**Router places** (Geo route map): `hop_locations:` maps an address, a prefix or a reverse-DNS name pattern
+(`"*.transit.example"`) to a city from netmap's table (`Frankfurt`, `fra`) or to `"<name> <latitude>, <longitude>"`.
+It wins over everything netmap works out and is not checked against round-trip times.
+
+```yaml
+hop_locations:
+  "*.edge.transit.example": Amsterdam
+  203.0.113.0/24: "Somewhere 50.11, 8.68"
+```
+
 A top-level `sites:` (or `hosts_outside_netbird:`) key switches to the lean format: no layout, no placement netmap can work out
 itself. It is expanded with the live data every time the map is built:
 

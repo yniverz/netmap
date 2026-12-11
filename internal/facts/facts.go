@@ -1,4 +1,4 @@
-// Package facts holds what probes find out about the place they run in, and what the brain learns from
+// Package facts holds what probes find out about the place they run in, and what the core learns from
 // that. netmap derives with it what an overlay would otherwise have to say: the site routers (the probes'
 // default gateway), addresses of VMs without a guest agent (their MAC in the probes' neighbour table), each
 // site's public address, and the NetBird management, signal and relay endpoints.
@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// Report is what a probe tells the brain with every task request.
+// Report is what a probe tells the core with every task request.
 type Report struct {
 	Gateway    string      `json:"gateway,omitempty"`    // default IPv4 gateway
 	Neighbours []Neighbour `json:"neighbours,omitempty"` // LAN neighbours the probe has an ARP entry for
@@ -43,7 +43,7 @@ func (n *NetBird) Same(o *NetBird) bool {
 	return n.Management == o.Management && n.Signal == o.Signal && strings.Join(n.Relays, ",") == strings.Join(o.Relays, ",")
 }
 
-// Learned is what the brain gathered from all its probes.
+// Learned is what the core gathered from all its probes.
 type Learned struct {
 	// Gateways: site label -> the default gateway its probes share (only when it lies inside the site's range)
 	Gateways map[string]string `json:"gateways"`

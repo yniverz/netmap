@@ -13,7 +13,7 @@ import (
 	"github.com/yniverz/netmap/internal/facts"
 )
 
-// What the brain learns by itself – from the probes' facts, its own results and the traceroutes – instead of
+// What the core learns by itself – from the probes' facts, its own results and the traceroutes – instead of
 // being told in the overlay.
 
 type macSeen struct {
@@ -22,7 +22,7 @@ type macSeen struct {
 }
 
 // takeFacts stores a probe's report (lock held). It says whether something the plan depends on changed.
-func (b *Brain) takeFacts(p *probeState, r *facts.Report, now time.Time) bool {
+func (b *Core) takeFacts(p *probeState, r *facts.Report, now time.Time) bool {
 	if r == nil {
 		return false
 	}
@@ -52,7 +52,7 @@ func (b *Brain) takeFacts(p *probeState, r *facts.Report, now time.Time) bool {
 }
 
 // Learned: what the probes found out, by site label (for the model: routers, VM addresses, NetBird checks).
-func (b *Brain) Learned() facts.Learned {
+func (b *Core) Learned() facts.Learned {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	l := facts.Learned{Gateways: map[string]string{}, PublicIPs: map[string]string{}, MACs: map[string]string{}}
@@ -106,8 +106,8 @@ func (b *Brain) Learned() facts.Learned {
 	return l
 }
 
-// enrich adds what the brain learned to a freshly built topology (lock held).
-func (b *Brain) enrich(t *Topology) {
+// enrich adds what the core learned to a freshly built topology (lock held).
+func (b *Core) enrich(t *Topology) {
 	// public addresses: where NetBird sees the site's peers connect from (it notices a reconnect within seconds);
 	// what the site's probes see only where NetBird has none (a site whose gateways reach management over the LAN)
 	pubs := map[string][]string{}
@@ -129,7 +129,7 @@ func (b *Brain) enrich(t *Topology) {
 // Only the first three public hops count (further on it isn't the provider any more), never a trace's destination.
 // A hop seen on one route only is a backbone router toward that destination, not the site's provider router; a
 // provider whose shared routers answer traceroutes but no pings (common for access routers) gets no such check.
-func (b *Brain) providerRouters(t *Topology) map[string]string {
+func (b *Core) providerRouters(t *Topology) map[string]string {
 	out := map[string]string{}
 	traces := map[string][][]string{} // site → per trace its first public hops, in order
 	for key, list := range b.routes {
@@ -186,7 +186,7 @@ func (b *Brain) providerRouters(t *Topology) map[string]string {
 }
 
 // applyLearned: the ways of testing public addresses and the dropped checks (lock held).
-func (b *Brain) applyLearned(t *Topology) {
+func (b *Core) applyLearned(t *Topology) {
 	for _, s := range t.Sites {
 		if m := b.pubMode[s.ID]; m != "" && !s.PublicCheckSet {
 			s.PublicCheck = m
@@ -198,7 +198,7 @@ func (b *Brain) applyLearned(t *Topology) {
 	}
 }
 
-func (b *Brain) siteOfProbe(t *Topology, p *probeState) string {
+func (b *Core) siteOfProbe(t *Topology, p *probeState) string {
 	if p.Site != "" {
 		return p.Site
 	}
@@ -220,7 +220,7 @@ func sig(tk *Task) string {
 
 // carry moves history to renamed checks and drops it where a check keeps its id but measures something else –
 // another kind, port or target (lock held).
-func (b *Brain) carry(tasks []*Task) {
+func (b *Core) carry(tasks []*Task) {
 	live := map[string]bool{}
 	for _, tk := range tasks {
 		if !tk.Trace && tk.Kind != KReport {
@@ -264,7 +264,7 @@ func (b *Brain) carry(tasks []*Task) {
 }
 
 // move hands one check's history, series and routes to its new key (lock held).
-func (b *Brain) move(from, to string) {
+func (b *Core) move(from, to string) {
 	b.cfg.Log.Info("check renamed, keeping its history", "from", from, "to", to)
 	b.hist[to] = b.hist[from]
 	delete(b.hist, from)
@@ -292,7 +292,7 @@ func (b *Brain) move(from, to string) {
 // TCP 443, then TCP 80, then back to ping. It says whether the plan has to change.
 var publicModeOrder = []string{"ping", "tcp 443", "tcp 80"}
 
-func (b *Brain) publicModes() bool {
+func (b *Core) publicModes() bool {
 	if b.topo == nil {
 		return false
 	}
@@ -333,7 +333,7 @@ func (b *Brain) publicModes() bool {
 
 // silentRouters: a provider router that never answered a ping (30 tries) is replaced by the next public hop of
 // the traceroutes (lock held).
-func (b *Brain) silentRouters() bool {
+func (b *Core) silentRouters() bool {
 	changed := false
 	for key, tk := range b.tasks {
 		if tk.Kind != KISP || b.noEcho[tk.Spec.Target] {
@@ -353,7 +353,7 @@ func (b *Brain) silentRouters() bool {
 //     proxy in);
 //   - an extra check that never worked from this probe while it works from another one (an outbound port the
 //     probe's provider blocks, e.g. SMTP from a VPS).
-func (b *Brain) backendSkips(verdicts map[string]Verdict) bool {
+func (b *Core) backendSkips(verdicts map[string]Verdict) bool {
 	changed := false
 	worksFrom := func(prefix, except string) bool {
 		for k, v := range verdicts {
@@ -396,7 +396,7 @@ type LearnedView struct {
 	Probes       map[string]any    `json:"probes"`
 }
 
-func (b *Brain) LearnedView() LearnedView {
+func (b *Core) LearnedView() LearnedView {
 	v := LearnedView{Learned: b.Learned()}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
