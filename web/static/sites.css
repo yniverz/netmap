@@ -221,6 +221,7 @@ body.wide #lq{flex:1;min-width:0}
 #sitemap .gcl{font-size:11.5px;paint-order:stroke;stroke:var(--bg);stroke-width:3.5px;stroke-linejoin:round}
 #sitemap .gcn{font-size:9.5px;fill:var(--muted)}
 #sitemap .grouter circle{fill:var(--panel);stroke:var(--text);stroke-width:1.5}
+#sitemap .grouter text.gtg{fill:var(--muted);font-size:10px}
 #sitemap .grouter text{font-size:10.5px;paint-order:stroke;stroke:var(--bg);stroke-width:3.5px;stroke-linejoin:round}
 #sitemap .gsite.pin rect,#sitemap .ganchor.pin rect{stroke:var(--accent);stroke-width:2}
 #sitemap .gcity.pin circle,#sitemap .grouter.pin circle{stroke:var(--accent);stroke-width:3}
