@@ -94,7 +94,7 @@ function uplinkState(sid) {
   if (c) return kindState(c);
   if (S.pending?.['uplink:' + sid]) return 'pending'; // the measurements look off, but it's not a problem (yet)
   const inet = S.internet[sid];
-  return inet ? (inet.state === 'down' || inet.state === 'degraded' ? inet.state : inet.state === 'ok' ? 'ok' : 'unknown') : 'unknown';
+  return inet ? (['down', 'degraded', 'pending', 'ok'].includes(inet.state) ? inet.state : 'unknown') : 'unknown';
 }
 function pairState(a, b) {
   let st = '', med = [];
@@ -272,6 +272,8 @@ $('#sitemap').addEventListener('click', e => {
 });
 
 // ---------- matrix ----------
+// a layer's state as text; colours follow problems, the measured state is added when it differs
+const layerText = l => !l ? '–' : l.state + (l.live && l.live !== l.state ? ` (measured: ${l.live}, no problem${l.state === 'pending' ? ' yet' : ''})` : '');
 function drawMatrix() {
   const sites = S.sites.filter(s => s.probes?.length), cols = S.sites.filter(s => s.probes?.length || (!s.external));
   let h = `<table class="mx"><tr><th></th>${cols.map(s => `<th>${esc(s.label)}</th>`).join('')}<th>Internet</th></tr>`;
@@ -282,11 +284,11 @@ function drawMatrix() {
       const c = S.matrix[f.id]?.[t.id];
       if (!c) { h += `<td class="cell st-unknown" data-href="#cell=${esc(f.id + '~' + t.id)}"><span class="muted">–</span></td>`; continue; }
       const meds = Object.values(c.layers).map(l => l.med).filter(Boolean).sort((a, b) => a - b), loss = Math.max(...Object.values(c.layers).map(l => l.loss || 0));
-      h += `<td class="cell st-${c.state}" data-href="#cell=${esc(f.id + '~' + t.id)}" title="${esc(LAYERS.map(([k, n]) => n + ': ' + (c.layers[k]?.state || '–')).join('\n'))}"><div class="bars">${LAYERS.map(([k]) => `<i class="bg-${c.layers[k]?.state || ''}" style="${c.layers[k] ? '' : 'opacity:.25'}"></i>`).join('')}</div>` +
+      h += `<td class="cell st-${c.state}" data-href="#cell=${esc(f.id + '~' + t.id)}" title="${esc(LAYERS.map(([k, n]) => n + ': ' + layerText(c.layers[k])).join('\n'))}"><div class="bars">${LAYERS.map(([k]) => `<i class="bg-${c.layers[k]?.state || ''}" style="${c.layers[k] ? '' : 'opacity:.25'}"></i>`).join('')}</div>` +
         `<span class="cellv">${meds.length ? esc(fmtMs(meds[Math.floor(meds.length / 2)])) : ''}${loss > 0.5 ? ' · ' + loss.toFixed(1) + '%' : ''}</span></td>`;
     }
     const inet = S.internet[f.id];
-    h += inet ? `<td class="cell st-${inet.state}" data-href="#site=${esc(f.id)}"><div class="bars"><i class="bg-${inet.state}"></i></div><span class="cellv">${inet.med ? esc(fmtMs(inet.med)) : ''}${inet.loss > 0.5 ? ' · ' + inet.loss.toFixed(1) + '%' : ''}</span></td>` : '<td class="cell st-unknown"></td>';
+    h += inet ? `<td class="cell st-${inet.state}" data-href="#site=${esc(f.id)}" title="${esc('internet: ' + layerText(inet))}"><div class="bars"><i class="bg-${inet.state}"></i></div><span class="cellv">${inet.med ? esc(fmtMs(inet.med)) : ''}${inet.loss > 0.5 ? ' · ' + inet.loss.toFixed(1) + '%' : ''}</span></td>` : '<td class="cell st-unknown"></td>';
     h += `</tr>`;
   }
   $('#matrix').innerHTML = sites.length ? h + '</table>' : '<div class="empty-note">No probe has reported yet.</div>';

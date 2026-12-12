@@ -117,3 +117,22 @@ func TestGeoPlaces(t *testing.T) {
 		t.Fatalf("cache not reloaded: %+v", b2.geo.names)
 	}
 }
+
+func TestShownState(t *testing.T) {
+	path := []string{"probe:a1", "uplink:a", "route:a~b", "uplink:b"}
+	open, pending := map[string]string{}, map[string]string{}
+	if s := shownState(Degraded, path, open, pending); s != OK {
+		t.Fatalf("degraded without a problem shows as ok, got %s", s)
+	}
+	pending["uplink:b"] = PLatency
+	if s := shownState(Degraded, path, open, pending); s != Pending {
+		t.Fatalf("with a pending problem: pending, got %s", s)
+	}
+	open["route:a~b"] = PLatency
+	if s := shownState(Down, path, open, pending); s != Down {
+		t.Fatalf("with an open problem: the measured state, got %s", s)
+	}
+	if s := shownState(OK, path, open, pending); s != OK {
+		t.Fatalf("ok stays ok, got %s", s)
+	}
+}

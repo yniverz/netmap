@@ -164,7 +164,8 @@ reports it as silent.
 ## UI
 
 - **Sites** (start page): sites around the internet with their uplinks, the site × site path matrix (cell = worst
-  of underlay / mesh / routed), open problems with evidence, probes and their last contact. The suspect of a
+  of underlay / mesh / routed; colours follow problems: a degraded or down path counts only while an open problem blames
+  a component on it, "pending" (muted) while only a pending one does – `Layer.live` keeps the measured state), open problems with evidence, probes and their last contact. The suspect of a
   problem is highlighted on the map, affected paths outlined.
 - **Site**: uplink → router → gateways / proxy instances / probes → hosts grouped by role, services hosted there, and
   the site's **quality** (`/api/v1/site-quality?site=&scope=&range=`): every path that starts at the site, ends there
@@ -181,9 +182,12 @@ reports it as silent.
   world-atlas, embedded as `basemap.js`). Every router is placed by city (`GET /api/v1/geo`, see "Where routers are"),
   routers of one city are one stop, sites at their `location`, internet targets as a pill beside the stop that
   answered them (anycast). Zoom is semantic: the map scales, markers and labels don't, so bunched stops pull apart;
-  a city whose ring of routers fits (never in the overview) opens into it and the lanes run router to router. A click
+  a city opens into a ring of its routers once the ring is big enough to read; the ring is part of the map (a share of
+  the gap to the nearest other city or site), so it grows and shrinks with the zoom and folds back into one stop; each
+  router sits toward the stop it links to (first router of a route toward the stop before, last toward the stop
+  after), and the lanes run router to router. A light latitude / longitude grid (finer as you zoom) helps orientation. A click
   on a city or bundle zooms to it and pins its routes. Dashed lanes ran only via routers of unknown place. Under the
-  map: routes whose sequence of cities changed (`RouteView.prev` = the route before the last change), routers the
+  map: routes that now run through a city they didn't before (an earlier trace without any placed city doesn't count) (`RouteView.prev` = the route before the last change), routers the
   name says are somewhere they can't be (speed of light), names without a place, the language model's state.
 - **Routes / Hops** (buttons on the site map): the probes' latest traceroutes as one transit-map style graph (networks
   or every router), sites at their `location`, coloured lanes per start site, bridges where links cross without

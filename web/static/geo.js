@@ -74,8 +74,11 @@
       // which cities the route ran through before its last change
       if (r.prev?.hops) {
         const names = st => st.filter(s => !s.id.startsWith('A:')).map(s => s.id.startsWith('S:') ? o.siteLabel(s.id.slice(2)) : cityName(s.id));
-        const now = names(steps), was = names(stepsOf(r, r.prev.hops, o));
-        if (now.join('>') !== was.join('>')) changes.push({ ri, now, was, since: r.since, until: r.prev.last });
+        // a change = the route runs through a city it didn't before (an earlier trace without any placed city –
+        // cut short, or all routers unknown – says nothing)
+        const prevSteps = stepsOf(r, r.prev.hops, o), cities = st => new Set(st.filter(s => s.id.startsWith('C:')).map(s => s.id));
+        const nowC = cities(steps), wasC = cities(prevSteps);
+        if (wasC.size && [...nowC].some(c => !wasC.has(c))) changes.push({ ri, now: names(steps), was: names(prevSteps), since: r.since, until: r.prev.last });
       }
     });
     // anchors sit beside the stop they are served from
@@ -96,6 +99,10 @@
       n.mx = n.mlon * cos; n.my = -n.mlat;
     }
     const pts = [...m.nodes.values()].filter(n => n.mx != null && !Number.isNaN(n.mx));
+    for (const n of pts) if (n.kind === 'city') {
+      const near = Math.min(Infinity, ...pts.filter(q => blocks(n, q)).map(q => Math.hypot(q.mx - n.mx, q.my - n.my)));
+      n.rm = Math.min(RING_MAX, near * RING_SHARE);
+    }
     let x1 = Math.min(...pts.map(n => n.mx)), x2 = Math.max(...pts.map(n => n.mx)), y1 = Math.min(...pts.map(n => n.my)), y2 = Math.max(...pts.map(n => n.my));
     const pad = Math.max(0.6, (x2 - x1) * 0.08, (y2 - y1) * 0.08); x1 -= pad; x2 += pad; y1 -= pad; y2 += pad;
     return { cos, box: [x1, y1, x2, y2] };
@@ -114,7 +121,11 @@
     baseD = d; baseCos = cos; return d;
   }
 
-  const ring = n => 12 + n.routers.size * 3.2; // radius of an open city's ring of routers (px)
+  // An open city's ring is part of the map: its radius is a share of the way to the nearest other city or site (map
+  // units, n.rm), so it grows and shrinks with the zoom; below the size its routers need to be readable (px) the city
+  // folds back into one stop.
+  const minRing = n => 42 + n.routers.size * 3.2; // dots + room for their labels
+  const RING_SHARE = 0.35, RING_MAX = 0.45; // of the gap to the nearest blocker; at most ~50 km
   // what an open ring must keep clear of: other cities and the sites – except a site right in that city (a VPS in its
   // data centre), which moves to the ring's edge instead
   const blocks = (n, q) => q !== n && (q.kind === 'city' || (q.kind === 'site' && km(n, q) > 30));
@@ -124,10 +135,23 @@
   function ringAngles(m, n, rs) {
     const key = n.id + '|' + rs.map(x => x.ip).sort().join(',');
     if (ringMemo.has(key)) return ringMemo.get(key);
-    const want = rs.map(x => { let vx = 0, vy = 0;
-      for (const ri of x.routes) { const sp = m.paths[ri], i = sp.findIndex(s => s.id === n.id);
-        for (const j of [i - 1, i + 1]) { const q = sp[j] && m.nodes.get(sp[j].id); if (q && q !== n && q.mx != null) { const d = Math.hypot(q.mx - n.mx, q.my - n.my) || 1; vx += (q.mx - n.mx) / d; vy += (q.my - n.my) / d; } } }
-      return Math.atan2(vy, vx); });
+    // a router points toward the stop it links to: the city's first router of a route toward the stop before, its
+    // last toward the stop after; routers in between have no outside link and sit beside their chain neighbours
+    const idx = new Map(rs.map((x, i) => [x.ip, i])), vec = rs.map(() => [0, 0]), nb = rs.map(() => new Set());
+    const toward = (k, q) => { if (!q || q === n || q.mx == null) return; const d = Math.hypot(q.mx - n.mx, q.my - n.my) || 1; vec[k][0] += (q.mx - n.mx) / d; vec[k][1] += (q.my - n.my) / d; };
+    for (const sp of m.paths) { if (!sp) continue;
+      sp.forEach((st, i) => { if (st.id !== n.id || !st.routers.length) return;
+        const chain = st.routers.map(p => idx.get(p.h.ip)).filter(k => k != null);
+        if (!chain.length) return;
+        toward(chain[0], sp[i - 1] && m.nodes.get(sp[i - 1].id));
+        toward(chain[chain.length - 1], sp[i + 1] && m.nodes.get(sp[i + 1].id));
+        for (let j = 1; j < chain.length; j++) { nb[chain[j]].add(chain[j - 1]); nb[chain[j - 1]].add(chain[j]); } }); }
+    const want = vec.map(([x, y]) => x || y ? Math.atan2(y, x) : null);
+    for (let pass = 0; pass < rs.length && want.some(w => w === null); pass++) // inner routers: between their neighbours
+      want.forEach((w, k) => { if (w !== null) return; let x = 0, y = 0, c = 0;
+        for (const j of nb[k]) if (want[j] !== null) { x += Math.cos(want[j]); y += Math.sin(want[j]); c++; }
+        if (c) want[k] = Math.atan2(y, x) + 0.01 * k; });
+    want.forEach((w, k) => { if (w === null) want[k] = k; }); // nothing to go by
     const ord = rs.map((_, i) => i).sort((a, b) => want[a] - want[b] || rs[a].ip.localeCompare(rs[b].ip)), step = 2 * Math.PI / rs.length;
     let best = 0, bc = Infinity;
     for (let s = 0; s < 24; s++) { const off = s * step / 24 * rs.length; let c = 0;
@@ -139,9 +163,23 @@
     return out;
   }
 
+  // a light latitude / longitude grid, finer as you zoom in (lines about 60–150 px apart), labelled at the edges
+  function grid(st) {
+    const { W, H, k, tx, ty } = st, cos = st.f.cos;
+    const step = [20, 10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01].find((d, i, a) => d * k * cos < 150 && (i === a.length - 1 || a[i + 1] * k * cos < 60)) || 0.01;
+    const dec = step >= 1 ? 0 : step >= 0.1 ? 1 : 2, fmt = (v, p, n) => Math.abs(v).toFixed(dec) + '°' + (v >= 0 ? p : n);
+    const lat0 = -(H - ty) / k, lat1 = ty / k, lon0 = -tx / k / cos, lon1 = (W - tx) / k / cos;
+    let g = '<g class="ggrid">', t = '';
+    for (let la = Math.ceil(lat0 / step) * step; la <= lat1; la += step) { const y = -la * k + ty;
+      g += `<line x1="0" y1="${y.toFixed(1)}" x2="${W}" y2="${y.toFixed(1)}"/>`; t += `<text x="4" y="${(y - 3).toFixed(1)}">${fmt(la, 'N', 'S')}</text>`; }
+    for (let lo = Math.ceil(lon0 / step) * step; lo <= lon1; lo += step) { const x = lo * cos * k + tx;
+      g += `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${H}"/>`; t += `<text x="${(x + 3).toFixed(1)}" y="${H - 5}">${fmt(lo, 'E', 'W')}</text>`; }
+    return g + '</g><g class="ggridl">' + t + '</g>';
+  }
+
   // ---------- one drawing at the current zoom ----------
   function render(svg, st) {
-    const { m, o, W, H } = st, k = st.k, P = n => [n.mx * k + st.tx, n.my * k + st.ty];
+    const { m, o, W, H } = st, k = st.k, P = n => [n.mx * k + st.tx, n.my * k + st.ty], ring = n => (n.rm || 0) * k;
     const list = [...m.nodes.values()].filter(n => n.mx != null && !Number.isNaN(n.mx));
     for (const n of list) [n.x, n.y] = P(n);
     // markers apart (a site moves less than a city; a moved marker keeps a thread to its true place)
@@ -161,8 +199,7 @@
     const open = new Set();
     for (const n of list) {
       if (n.kind !== 'city' || n.routers.size < 2) continue;
-      const near = Math.min(Infinity, ...list.filter(q => blocks(n, q)).map(q => Math.hypot(q.x - n.x, q.y - n.y)));
-      if (near > 2.2 * ring(n) + 30 && st.k > fit(st).k * 1.25) open.add(n.id); // never in the overview: zoom in to open
+      if (ring(n) >= minRing(n)) open.add(n.id);
     }
     // what lies inside an open city's ring moves out to its edge; internet targets sit beside their stop
     for (const id of open) { const c = m.nodes.get(id), R = ring(c) + 22;
@@ -200,7 +237,7 @@
       }); });
     const pairRoutes = new Map(); for (const l of links.values()) { const s = pairRoutes.get(l.pair) || pairRoutes.set(l.pair, new Set()).get(l.pair); l.routes.forEach(r => s.add(r)); }
     // ---- draw ----
-    let s = `<g class="gbase" transform="matrix(${k} 0 0 ${k} ${st.tx} ${st.ty})"><path d="${basemap(st.f.cos)}"/></g>`;
+    let s = `<g class="gbase" transform="matrix(${k} 0 0 ${k} ${st.tx} ${st.ty})"><path d="${basemap(st.f.cos)}"/></g>` + grid(st);
     for (const n of list) if (Math.hypot(n.x - n.x0, n.y - n.y0) > 4 && n.kind !== 'anchor') s += `<line class="gthread" x1="${n.x0.toFixed(1)}" y1="${n.y0.toFixed(1)}" x2="${n.x.toFixed(1)}" y2="${n.y.toFixed(1)}"/><circle class="gtrue" cx="${n.x0.toFixed(1)}" cy="${n.y0.toFixed(1)}" r="2"/>`;
     for (const id of open) { const n = m.nodes.get(id); s += `<circle class="gring" cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="${ring(n) + 9}"/>`; }
     const srcOrder = x => o.order.indexOf(x);
@@ -301,10 +338,8 @@
     const st = svg.__geo, m = st.m, f = fit(st);
     if (id.startsWith('C:')) {
       const n = m.nodes.get(id); if (!n) return;
-      const near = Math.min(Infinity, ...[...m.nodes.values()].filter(q => q.mx != null && blocks(n, q)).map(q => Math.hypot(q.mx - n.mx, q.my - n.my)));
-      // just deep enough that its ring of routers fits (ring sizes are in px: only the distances grow); already
-      // there: only centre it
-      let k = near < Infinity ? (2.2 * ring(n) + 60) / near * 1.2 : f.k * 4; // with room to spare (markers shift a little)
+      // just deep enough that its ring opens (with some room); already open: only centre it
+      let k = n.rm ? minRing(n) / n.rm * 1.3 : st.k * 2;
       if (k <= st.k * 1.05) k = st.k;
       k = Math.min(k, f.k * MAXZ);
       animate(svg, { k, tx: st.W / 2 - n.mx * k, ty: st.H / 2 - n.my * k });

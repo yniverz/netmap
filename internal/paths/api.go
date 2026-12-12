@@ -174,10 +174,12 @@ type Cell struct {
 
 // Layer summarises the paths of one kind between two sites.
 type Layer struct {
-	State string  `json:"state"`
-	Med   float64 `json:"med,omitempty"`
-	Loss  float64 `json:"loss,omitempty"`
-	N     int     `json:"n"`
+	State string `json:"state"` // from problems (see shownState)
+	// Live: the worst measured state when it differs (e.g. degraded right now, but no problem)
+	Live string  `json:"live,omitempty"`
+	Med  float64 `json:"med,omitempty"`
+	Loss float64 `json:"loss,omitempty"`
+	N    int     `json:"n"`
 }
 
 // SiteView is a site with its probes and host counts.
@@ -217,7 +219,27 @@ type StateView struct {
 }
 
 // stateRank for combining several paths: down beats degraded beats ok; unknown/unproven only when nothing else
-var stateRank = map[string]int{Unknown: 0, Unproven: 0, OK: 1, Degraded: 2, Down: 3}
+var stateRank = map[string]int{Unknown: 0, Unproven: 0, OK: 1, Pending: 2, Degraded: 3, Down: 4}
+
+// shownState: how a path counts on the map and in the matrix – degraded or down only while an open problem blames
+// a component on it; "pending" while only a pending problem does; otherwise ok (the measurements may look off, but
+// it isn't a problem)
+func shownState(state string, path []string, open, pending map[string]string) string {
+	if state != Degraded && state != Down {
+		return state
+	}
+	for _, c := range path {
+		if open[c] != "" {
+			return state
+		}
+	}
+	for _, c := range path {
+		if pending[c] != "" {
+			return Pending
+		}
+	}
+	return OK
+}
 
 func worse(a, b string) string {
 	if a == "" {
@@ -257,8 +279,33 @@ func (b *Core) State(now time.Time) StateView {
 		v.Probes = append(v.Probes, pv)
 	}
 	sort.Slice(v.Probes, func(i, j int) bool { return v.Probes[i].Name < v.Probes[j].Name })
+	// components blamed by open / pending problems (the matrix and the map colour paths by them)
+	for _, p := range b.problems {
+		for _, c := range p.Components {
+			if p.State != Open {
+				continue
+			}
+			if p.Kind == PDown || v.Components[c] == "" {
+				v.Components[c] = p.Kind
+			}
+		}
+	}
+	for _, p := range b.problems {
+		for _, c := range p.Components {
+			if p.State == Open || v.Components[c] != "" {
+				continue
+			}
+			if v.Pending == nil {
+				v.Pending = map[string]string{}
+			}
+			if p.Kind == PDown || v.Pending[c] == "" {
+				v.Pending[c] = p.Kind
+			}
+		}
+	}
 	// matrix + internet + host and service states
 	type acc struct {
+		live      string
 		state     string
 		meds      []float64
 		loss      float64
@@ -306,7 +353,8 @@ func (b *Core) State(now time.Time) StateView {
 			a = &acc{}
 			cells[k] = a
 		}
-		a.state = worse(a.state, vd.State)
+		a.live = worse(a.live, vd.State)
+		a.state = worse(a.state, shownState(vd.State, tk.Path, v.Components, v.Pending))
 		a.n++
 		if vd.Med > 0 {
 			a.meds = append(a.meds, vd.Med)
@@ -316,6 +364,9 @@ func (b *Core) State(now time.Time) StateView {
 	for k, a := range cells {
 		sort.Float64s(a.meds)
 		l := Layer{State: a.state, Loss: a.loss, N: a.n}
+		if a.live != a.state {
+			l.Live = a.live
+		}
 		if len(a.meds) > 0 {
 			l.Med = a.meds[len(a.meds)/2]
 		}
@@ -343,29 +394,6 @@ func (b *Core) State(now time.Time) StateView {
 		}
 	}
 	sort.Slice(v.Problems, func(i, j int) bool { return v.Problems[i].FirstSeen.After(v.Problems[j].FirstSeen) })
-	for _, p := range b.problems {
-		for _, c := range p.Components {
-			if p.State != Open {
-				continue
-			}
-			if p.Kind == PDown || v.Components[c] == "" {
-				v.Components[c] = p.Kind
-			}
-		}
-	}
-	for _, p := range b.problems {
-		for _, c := range p.Components {
-			if p.State == Open || v.Components[c] != "" {
-				continue
-			}
-			if v.Pending == nil {
-				v.Pending = map[string]string{}
-			}
-			if p.Kind == PDown || v.Pending[c] == "" {
-				v.Pending[c] = p.Kind
-			}
-		}
-	}
 	// sites
 	for _, s := range b.topo.Sites {
 		sv := SiteView{Site: s}
