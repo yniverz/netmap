@@ -218,32 +218,10 @@
       if (n.kind !== 'city' || n.routers.size < 2) continue;
       if (ring(n) >= minRing(n)) open.add(n.id);
     }
-    // what lies inside an open city's ring moves out to its edge; internet targets sit beside their stop
+    // what lies inside an open city's ring moves out to its edge
     for (const id of open) { const c = m.nodes.get(id), R = ring(c) + 22;
       for (const n of list) { if (n === c || n.kind === 'anchor') continue; let dx = n.x - c.x, dy = n.y - c.y, d = Math.hypot(dx, dy);
         if (d >= R) continue; if (d < 0.01) { dx = 0.7; dy = 0.7; d = 1; } n.x = c.x + dx / d * R; n.y = c.y + dy / d * R; } }
-    const marks = list.filter(q => q.kind !== 'anchor'), pills = [];
-    // the lines between stops (pills not yet placed): a pill shouldn't sit on one
-    const lines = [];
-    for (const sp of m.paths) { if (!sp) continue;
-      for (let i = 1; i < sp.length; i++) { const a = m.nodes.get(sp[i - 1].id), b = m.nodes.get(sp[i].id);
-        if (a && b && a.kind !== 'anchor' && b.kind !== 'anchor' && a !== b) lines.push([a.x, a.y, b.x, b.y]); } }
-    const hitsRect = (x1, y1, x2, y2, rx1, ry1, rx2, ry2) => { // Liang–Barsky: does the segment touch the rectangle
-      let t0 = 0, t1 = 1; const dx = x2 - x1, dy = y2 - y1;
-      for (const [p, q] of [[-dx, x1 - rx1], [dx, rx2 - x1], [-dy, y1 - ry1], [dy, ry2 - y1]]) {
-        if (p === 0) { if (q < 0) return false; continue; }
-        const r = q / p; if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; } }
-      return t1 > t0; };
-    for (const n of list) if (n.kind === 'anchor') { const a = m.nodes.get(n.at); if (!a) continue;
-      const off = open.has(a.id) ? ring(a) + 34 : rad(a) + 30, w = pill(n);
-      let best = null; // the side with the fewest lines, markers and pills
-      for (const ang of [-0.8, 0.8, -2.35, 2.35, -1.57, 1.57, 0, 3.14]) {
-        const x = a.x + Math.cos(ang) * (off + w * Math.abs(Math.cos(ang)) * 0.6), y = a.y + Math.sin(ang) * off;
-        const c = marks.reduce((t, q) => t + (Math.abs(q.x - x) < w + 40 && Math.abs(q.y - y) < 26 ? 1 : 0), 0) + pills.reduce((t, p) => t + (Math.abs(p[0] - x) < p[2] + w + 6 && Math.abs(p[1] - y) < 24 ? 2 : 0), 0)
-          + lines.reduce((t, l) => t + (hitsRect(...l, x - w - 6, y - 16, x + w + 6, y + 16) ? 3 : 0), 0);
-        if (!best || c < best.c) best = { x, y, c };
-      }
-      n.x = best.x; n.y = best.y; pills.push([n.x, n.y, w]); }
     // routers of an open city on its ring, each toward the stops it links to – the order comes from the true map
     // directions (they don't change with zoom) and is kept per city, so the ring never reshuffles while zooming
     const rpos = new Map();
@@ -265,6 +243,36 @@
         if (i) { const p = sp[i - 1], pk = [p.id, s.id].sort().join('~'); add(end(p, false), end(s, true), ri, src, s.unknown.length > 0, pk); }
       }); });
     const pairRoutes = new Map(); for (const l of links.values()) { const s = pairRoutes.get(l.pair) || pairRoutes.set(l.pair, new Set()).get(l.pair); l.routes.forEach(r => s.add(r)); }
+    // internet targets: a pill beside the router (or stop) its routes leave from, on the side with the fewest lines,
+    // markers and other pills; at an open city it points out of the ring
+    const segs = [], dots = [];
+    for (const l of links.values()) { if (l.a.startsWith('A:') || l.b.startsWith('A:')) continue; const A = at(l.a), B = at(l.b); if (A && B) segs.push([A.x, A.y, B.x, B.y]); }
+    for (const q of list) if (q.kind !== 'anchor') dots.push([q.x, q.y, open.has(q.id) ? 0 : rad(q)]);
+    for (const p of rpos.values()) dots.push([p.x, p.y, 6]);
+    const hitsRect = (x1, y1, x2, y2, rx1, ry1, rx2, ry2) => { // Liang–Barsky: does the segment touch the rectangle
+      let t0 = 0, t1 = 1; const dx = x2 - x1, dy = y2 - y1;
+      for (const [p, q] of [[-dx, x1 - rx1], [dx, rx2 - x1], [-dy, y1 - ry1], [dy, ry2 - y1]]) {
+        if (p === 0) { if (q < 0) return false; continue; }
+        const r = q / p; if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; } }
+      return t1 > t0; };
+    const pills = [];
+    for (const n of list) if (n.kind === 'anchor') { const c = m.nodes.get(n.at); if (!c) continue;
+      const from = [...links.values()].filter(l => l.a === n.id || l.b === n.id).map(l => at(l.a === n.id ? l.b : l.a)).filter(Boolean);
+      const o = from.length ? { x: from.reduce((t, q) => t + q.x, 0) / from.length, y: from.reduce((t, q) => t + q.y, 0) / from.length } : c;
+      const isOpen = open.has(c.id), w = pill(n), gap = isOpen ? 22 : rad(c) + 26, out = Math.atan2(o.y - c.y, o.x - c.x);
+      let best = null;
+      for (let i = 0; i < 16; i++) { const ang = -Math.PI + i * Math.PI / 8;
+        const x = o.x + Math.cos(ang) * (gap + w * Math.abs(Math.cos(ang))), y = o.y + Math.sin(ang) * (gap + 6);
+        const box = [x - w - 6, y - 15, x + w + 6, y + 15];
+        let cost = segs.reduce((t, l) => t + (hitsRect(...l, ...box) ? 3 : 0), 0)
+          + dots.reduce((t, [dx, dy, r]) => t + (dx + r > box[0] && dx - r < box[2] && dy + r > box[1] && dy - r < box[3] ? 2 : 0), 0)
+          + pills.reduce((t, p) => t + (Math.abs(p[0] - x) < p[2] + w + 8 && Math.abs(p[1] - y) < 24 ? 3 : 0), 0);
+        if (isOpen) { cost += 0.4 * Math.abs(((ang - out) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI); // outward
+          if (Math.hypot(x - c.x, y - c.y) < ring(c) + 6) cost += 2; } // not inside the ring
+        else cost += 0.05 * Math.abs(ang + Math.PI / 4); // all else equal: up and right
+        if (!best || cost < best.cost - 1e-9) best = { x, y, cost };
+      }
+      n.x = best.x; n.y = best.y; pills.push([n.x, n.y, w]); }
     // ---- draw ----
     let s = `<g class="gbase" transform="matrix(${k} 0 0 ${k} ${st.tx} ${st.ty})"><path d="${basemap(st.f.cos)}"/></g>` + grid(st);
     for (const n of list) if (Math.hypot(n.x - n.x0, n.y - n.y0) > 4 && n.kind !== 'anchor') s += `<line class="gthread" x1="${n.x0.toFixed(1)}" y1="${n.y0.toFixed(1)}" x2="${n.x.toFixed(1)}" y2="${n.y.toFixed(1)}"/><circle class="gtrue" cx="${n.x0.toFixed(1)}" cy="${n.y0.toFixed(1)}" r="2"/>`;
