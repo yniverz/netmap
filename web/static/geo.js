@@ -136,25 +136,6 @@
 
   // where each router of a city sits on its ring (angle per address), computed once per city and set of routers
   const ringMemo = new Map(), pillSide = new Map(); // pillSide: target pill id -> side chosen last time
-  // The direction in which no route leaves a city (true map directions, so it doesn't change with the zoom): where
-  // its internet-target bubble goes while the city is open. All else equal: up and to the right.
-  const sideMemo = new Map();
-  function freeSide(m, c) {
-    const key = c.id + '|' + m.paths.length;
-    if (sideMemo.has(key)) return sideMemo.get(key);
-    const dirs = [];
-    for (const sp of m.paths) { if (!sp) continue;
-      sp.forEach((st, i) => { if (st.id !== c.id) return;
-        for (const j of [i - 1, i + 1]) { const q = sp[j] && m.nodes.get(sp[j].id);
-          if (q && q !== c && q.kind !== 'anchor' && q.mx != null) dirs.push(Math.atan2(q.my - c.my, q.mx - c.mx)); } }); }
-    let best = -Math.PI / 4, bc = Infinity;
-    for (let i = 0; i < 32; i++) { const a = -Math.PI + i * Math.PI / 16;
-      const cost = dirs.reduce((t, d) => t + Math.max(0, Math.cos(a - d)) ** 4, 0) + 0.02 * Math.abs(Math.atan2(Math.sin(a + Math.PI / 4), Math.cos(a + Math.PI / 4)));
-      if (cost < bc - 1e-9) { bc = cost; best = a; } }
-    if (sideMemo.size > 200) sideMemo.clear();
-    sideMemo.set(key, best);
-    return best;
-  }
   function ringAngles(m, n, rs) {
     const key = n.id + '|' + rs.map(x => x.ip).sort().join(',');
     if (ringMemo.has(key)) return ringMemo.get(key);
@@ -282,9 +263,17 @@
       return t1 > t0; };
     const pills = [];
     for (const n of list) if (n.kind === 'anchor') { const c = m.nodes.get(n.at); if (!c) continue;
-      if (open.has(c.id)) { // just outside the ring, on the city's free side (fixed per city, so it glides with the zoom)
-        const a = freeSide(m, c), w = pill(n), d = ring(c) + 30 + w * Math.abs(Math.cos(a));
-        n.x = c.x + Math.cos(a) * d; n.y = c.y + Math.sin(a) * d; pills.push([n.x, n.y, w]); continue; }
+      if (open.has(c.id)) {
+        // where its routes leave from: the routers' average (ring positions scale with the ring, so this glides with the
+        // zoom). Routers all around → the middle (shortest lines); all on one side → just outside the ring there.
+        const from = [...links.values()].filter(l => l.a === n.id || l.b === n.id).map(l => at(l.a === n.id ? l.b : l.a)).filter(Boolean);
+        const w = pill(n), R = ring(c);
+        let mx = c.x, my = c.y;
+        if (from.length) { mx = from.reduce((t, q) => t + q.x, 0) / from.length; my = from.reduce((t, q) => t + q.y, 0) / from.length; }
+        const vx = mx - c.x, vy = my - c.y, v = Math.hypot(vx, vy);
+        if (v > 0.5 * R) { const a = Math.atan2(vy, vx), d = R + 30 + w * Math.abs(Math.cos(a)); n.x = c.x + Math.cos(a) * d; n.y = c.y + Math.sin(a) * d; }
+        else { n.x = mx; n.y = my; }
+        pills.push([n.x, n.y, w]); continue; }
       const from = [...links.values()].filter(l => l.a === n.id || l.b === n.id).map(l => at(l.a === n.id ? l.b : l.a)).filter(Boolean);
       const o = from.length ? { x: from.reduce((t, q) => t + q.x, 0) / from.length, y: from.reduce((t, q) => t + q.y, 0) / from.length } : c;
       const isOpen = open.has(c.id), w = pill(n), gap = isOpen ? 22 : rad(c) + 26, out = Math.atan2(o.y - c.y, o.x - c.x);
