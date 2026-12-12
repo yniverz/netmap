@@ -125,7 +125,7 @@
   // units, n.rm), so it grows and shrinks with the zoom; below the size its routers need to be readable (px) the city
   // folds back into one stop.
   const minRing = n => 42 + n.routers.size * 3.2; // dots + room for their labels
-  const RING_SHARE = 0.35, RING_MAX = 0.45; // of the gap to the nearest blocker; at most ~50 km
+  const RING_SHARE = 0.22, RING_MAX = 0.3; // of the gap to the nearest blocker; at most ~33 km (zoom in to open a city)
   // what an open ring must keep clear of: other cities and the sites – except a site right in that city (a VPS in its
   // data centre), which moves to the ring's edge instead
   const blocks = (n, q) => q !== n && (q.kind === 'city' || (q.kind === 'site' && km(n, q) > 30));
@@ -146,18 +146,35 @@
         toward(chain[0], sp[i - 1] && m.nodes.get(sp[i - 1].id));
         toward(chain[chain.length - 1], sp[i + 1] && m.nodes.get(sp[i + 1].id));
         for (let j = 1; j < chain.length; j++) { nb[chain[j]].add(chain[j - 1]); nb[chain[j - 1]].add(chain[j]); } }); }
-    const want = vec.map(([x, y]) => x || y ? Math.atan2(y, x) : null);
-    for (let pass = 0; pass < rs.length && want.some(w => w === null); pass++) // inner routers: between their neighbours
-      want.forEach((w, k) => { if (w !== null) return; let x = 0, y = 0, c = 0;
-        for (const j of nb[k]) if (want[j] !== null) { x += Math.cos(want[j]); y += Math.sin(want[j]); c++; }
-        if (c) want[k] = Math.atan2(y, x) + 0.01 * k; });
-    want.forEach((w, k) => { if (w === null) want[k] = k; }); // nothing to go by
-    const ord = rs.map((_, i) => i).sort((a, b) => want[a] - want[b] || rs[a].ip.localeCompare(rs[b].ip)), step = 2 * Math.PI / rs.length;
-    let best = 0, bc = Infinity;
-    for (let s = 0; s < 24; s++) { const off = s * step / 24 * rs.length; let c = 0;
-      ord.forEach((ix, j) => { c += Math.abs(((off + j * step - want[ix]) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI); });
-      if (c < bc - 1e-9) { bc = c; best = off; } }
-    const out = new Map(); ord.forEach((ix, j) => out.set(rs[ix].ip, best + j * step));
+    // Slots evenly around the ring (turned by `off`); which router takes which slot: a router with an outside link
+    // wants the slot facing the stop it links to (weighted by how many links), a router inside the chain only wants to
+    // sit next to its chain neighbours (short inner lines). For a few turns of the ring: routers with links take the
+    // free slot nearest their link (most links first), the rest fill in, then pairs are swapped while that gets
+    // cheaper; the cheapest result wins. Deterministic, so the ring stays the same while zooming.
+    const N = rs.length, step = 2 * Math.PI / N;
+    const want = vec.map(([x, y]) => x || y ? Math.atan2(y, x) : null), wgt = vec.map(([x, y]) => Math.hypot(x, y));
+    const adiff = (a, b) => Math.abs(((a - b) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
+    const edges = []; nb.forEach((set, a) => set.forEach(b => { if (a < b) edges.push([a, b]); }));
+    const cost = (slot, off) => { let c = 0; // slot[k] = slot index of router k
+      for (let k = 0; k < N; k++) if (want[k] !== null) c += wgt[k] * adiff(slot[k] * step + off, want[k]);
+      for (const [a, b] of edges) c += 0.6 * 2 * Math.sin(adiff(slot[a] * step, slot[b] * step) / 2); // chord length
+      return c; };
+    const byWeight = rs.map((_, k) => k).sort((a, b) => wgt[b] - wgt[a] || rs[a].ip.localeCompare(rs[b].ip));
+    let best = null, bc = Infinity, rot = 0;
+    for (let t = 0; t < 12; t++) {
+      const off = t * step / 12, slot = new Array(N).fill(-1), free = new Set(rs.map((_, j) => j));
+      for (const k of byWeight) { if (want[k] === null) continue;
+        let bj = -1, bd = Infinity; for (const j of free) { const d = adiff(j * step + off, want[k]); if (d < bd - 1e-9) { bd = d; bj = j; } }
+        slot[k] = bj; free.delete(bj); }
+      const rest = [...free].sort((x, y) => x - y); byWeight.filter(k => slot[k] < 0).forEach((k, i) => { slot[k] = rest[i]; });
+      let c = cost(slot, off), better = true;
+      while (better) { better = false;
+        for (let a = 0; a < N; a++) for (let b = a + 1; b < N; b++) {
+          [slot[a], slot[b]] = [slot[b], slot[a]]; const c2 = cost(slot, off);
+          if (c2 < c - 1e-9) { c = c2; better = true; } else [slot[a], slot[b]] = [slot[b], slot[a]]; } }
+      if (c < bc - 1e-9) { bc = c; best = slot.slice(); rot = off; }
+    }
+    const out = new Map(); rs.forEach((x, k) => out.set(x.ip, best[k] * step + rot));
     if (ringMemo.size > 200) ringMemo.clear();
     ringMemo.set(key, out);
     return out;

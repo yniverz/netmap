@@ -182,10 +182,11 @@ reports it as silent.
   world-atlas, embedded as `basemap.js`). Every router is placed by city (`GET /api/v1/geo`, see "Where routers are"),
   routers of one city are one stop, sites at their `location`, internet targets as a pill beside the stop that
   answered them (anycast). Zoom is semantic: the map scales, markers and labels don't, so bunched stops pull apart;
-  a city opens into a ring of its routers once the ring is big enough to read; the ring is part of the map (a share of
-  the gap to the nearest other city or site), so it grows and shrinks with the zoom and folds back into one stop; each
-  router sits toward the stop it links to (first router of a route toward the stop before, last toward the stop
-  after), and the lanes run router to router. A light latitude / longitude grid (finer as you zoom) helps orientation. A click
+  a city opens into a ring of its routers once the ring is big enough to read; the ring is part of the map (22 % of
+  the gap to the nearest other city or site), so it grows and shrinks with the zoom and folds back into one stop; routers
+  with an outside link take the ring slots facing the stops they link to (first router of a route toward the stop
+  before, last toward the stop after), routers inside the chain fill the rest next to their chain neighbours (slot
+  assignment by swapping, shortest links), and the lanes run router to router. A light latitude / longitude grid (finer as you zoom) helps orientation. A click
   on a city or bundle zooms to it and pins its routes. Dashed lanes ran only via routers of unknown place. Under the
   map: routes that now run through a city they didn't before (an earlier trace without any placed city doesn't count) (`RouteView.prev` = the route before the last change), routers the
   name says are somewhere they can't be (speed of light), names without a place, the language model's state.
