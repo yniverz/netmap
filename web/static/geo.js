@@ -111,12 +111,16 @@
   function basemap(cos) { // all country rings as one path, in map units (drawn under a transform)
     if (baseD && baseCos === cos) return baseD;
     const B = window.NetmapBasemap; if (!B) return '';
-    const arcs = B.arcs.map(a => { const p = []; let x = 0, y = 0; for (let i = 0; i < a.length; i += 2) { x += a[i]; y += a[i + 1]; p.push([(x / 100) * cos, -(y / 100)]); } return p; });
+    const arcs = B.arcs.map(a => { const p = []; let x = 0, y = 0; for (let i = 0; i < a.length; i += 2) { x += a[i]; y += a[i + 1]; p.push([x / 100, y / 100]); } return p; });
     let d = '';
     for (const poly of B.polys) for (const ring of poly) {
       const pts = [];
       for (const i of ring) { const a = i >= 0 ? arcs[i] : arcs[~i].slice().reverse(); pts.push(...(pts.length ? a.slice(1) : a)); }
-      d += 'M' + pts.map(q => q[0].toFixed(3) + ',' + q[1].toFixed(3)).join('L') + 'Z';
+      // rings cut at the 180° meridian (Russia's far east) jump from +180 to -180: keep going on the same side instead
+      // of drawing a line back across the whole map
+      let off = 0, prev = null;
+      d += 'M' + pts.map(([lon, lat]) => { if (prev !== null) { const dl = lon + off - prev; if (dl > 180) off -= 360; else if (dl < -180) off += 360; }
+        prev = lon + off; return (prev * cos).toFixed(3) + ',' + (-lat).toFixed(3); }).join('L') + 'Z';
     }
     baseD = d; baseCos = cos; return d;
   }
