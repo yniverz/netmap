@@ -223,12 +223,24 @@
       for (const n of list) { if (n === c || n.kind === 'anchor') continue; let dx = n.x - c.x, dy = n.y - c.y, d = Math.hypot(dx, dy);
         if (d >= R) continue; if (d < 0.01) { dx = 0.7; dy = 0.7; d = 1; } n.x = c.x + dx / d * R; n.y = c.y + dy / d * R; } }
     const marks = list.filter(q => q.kind !== 'anchor'), pills = [];
+    // the lines between stops (pills not yet placed): a pill shouldn't sit on one
+    const lines = [];
+    for (const sp of m.paths) { if (!sp) continue;
+      for (let i = 1; i < sp.length; i++) { const a = m.nodes.get(sp[i - 1].id), b = m.nodes.get(sp[i].id);
+        if (a && b && a.kind !== 'anchor' && b.kind !== 'anchor' && a !== b) lines.push([a.x, a.y, b.x, b.y]); } }
+    const hitsRect = (x1, y1, x2, y2, rx1, ry1, rx2, ry2) => { // Liang–Barsky: does the segment touch the rectangle
+      let t0 = 0, t1 = 1; const dx = x2 - x1, dy = y2 - y1;
+      for (const [p, q] of [[-dx, x1 - rx1], [dx, rx2 - x1], [-dy, y1 - ry1], [dy, ry2 - y1]]) {
+        if (p === 0) { if (q < 0) return false; continue; }
+        const r = q / p; if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; } }
+      return t1 > t0; };
     for (const n of list) if (n.kind === 'anchor') { const a = m.nodes.get(n.at); if (!a) continue;
       const off = open.has(a.id) ? ring(a) + 34 : rad(a) + 30, w = pill(n);
-      let best = null; // the side with the fewest markers and pills near it
+      let best = null; // the side with the fewest lines, markers and pills
       for (const ang of [-0.8, 0.8, -2.35, 2.35, -1.57, 1.57, 0, 3.14]) {
         const x = a.x + Math.cos(ang) * (off + w * Math.abs(Math.cos(ang)) * 0.6), y = a.y + Math.sin(ang) * off;
-        const c = marks.reduce((t, q) => t + (Math.abs(q.x - x) < w + 40 && Math.abs(q.y - y) < 26 ? 1 : 0), 0) + pills.reduce((t, p) => t + (Math.abs(p[0] - x) < p[2] + w + 6 && Math.abs(p[1] - y) < 24 ? 2 : 0), 0);
+        const c = marks.reduce((t, q) => t + (Math.abs(q.x - x) < w + 40 && Math.abs(q.y - y) < 26 ? 1 : 0), 0) + pills.reduce((t, p) => t + (Math.abs(p[0] - x) < p[2] + w + 6 && Math.abs(p[1] - y) < 24 ? 2 : 0), 0)
+          + lines.reduce((t, l) => t + (hitsRect(...l, x - w - 6, y - 16, x + w + 6, y + 16) ? 3 : 0), 0);
         if (!best || c < best.c) best = { x, y, c };
       }
       n.x = best.x; n.y = best.y; pills.push([n.x, n.y, w]); }
