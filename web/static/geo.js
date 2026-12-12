@@ -136,6 +136,25 @@
 
   // where each router of a city sits on its ring (angle per address), computed once per city and set of routers
   const ringMemo = new Map(), pillSide = new Map(); // pillSide: target pill id -> side chosen last time
+  // The direction in which no route leaves a city (true map directions, so it doesn't change with the zoom): where
+  // its internet-target bubble goes while the city is open. All else equal: up and to the right.
+  const sideMemo = new Map();
+  function freeSide(m, c) {
+    const key = c.id + '|' + m.paths.length;
+    if (sideMemo.has(key)) return sideMemo.get(key);
+    const dirs = [];
+    for (const sp of m.paths) { if (!sp) continue;
+      sp.forEach((st, i) => { if (st.id !== c.id) return;
+        for (const j of [i - 1, i + 1]) { const q = sp[j] && m.nodes.get(sp[j].id);
+          if (q && q !== c && q.kind !== 'anchor' && q.mx != null) dirs.push(Math.atan2(q.my - c.my, q.mx - c.mx)); } }); }
+    let best = -Math.PI / 4, bc = Infinity;
+    for (let i = 0; i < 32; i++) { const a = -Math.PI + i * Math.PI / 16;
+      const cost = dirs.reduce((t, d) => t + Math.max(0, Math.cos(a - d)) ** 4, 0) + 0.02 * Math.abs(Math.atan2(Math.sin(a + Math.PI / 4), Math.cos(a + Math.PI / 4)));
+      if (cost < bc - 1e-9) { bc = cost; best = a; } }
+    if (sideMemo.size > 200) sideMemo.clear();
+    sideMemo.set(key, best);
+    return best;
+  }
   function ringAngles(m, n, rs) {
     const key = n.id + '|' + rs.map(x => x.ip).sort().join(',');
     if (ringMemo.has(key)) return ringMemo.get(key);
@@ -236,7 +255,7 @@
     // links at this zoom: node to node, or router to router inside / out of an open city
     const end = (s, first) => { if (!open.has(s.id) || !s.routers.length) return s.id; const r = first ? s.routers[0] : s.routers[s.routers.length - 1]; return 'R:' + r.h.ip; };
     const at = id => id.startsWith('R:') ? rpos.get(id.slice(2)) : m.nodes.get(id);
-    const links = new Map(), tgts = new Map(); // tgts: router address -> internet targets its routes end at
+    const links = new Map();
     const add = (a, b, ri, src, unk, pair) => { if (a === b) return; const [p, q] = [a, b].sort(), key = p + '~' + q;
       const l = links.get(key) || links.set(key, { a: p, b: q, lanes: new Map(), routes: new Set(), pair }).get(key);
       const ln = l.lanes.get(src) || l.lanes.set(src, { routes: [], fwd: 0, back: 0, unk: 0 }).get(src);
@@ -246,9 +265,6 @@
         if (open.has(s.id)) for (let j = 1; j < s.routers.length; j++) add('R:' + s.routers[j - 1].h.ip, 'R:' + s.routers[j].h.ip, ri, src, false, s.id + '~' + s.id);
         if (!i) return;
         const p = sp[i - 1], pk = [p.id, s.id].sort().join('~');
-        // a route ending at an internet target answered from an open city: no pill, its router's label names the target
-        if (s.id.startsWith('A:') && open.has(s.at) && p.routers.length) { const ip = p.routers[p.routers.length - 1].h.ip;
-          (tgts.get(ip) || tgts.set(ip, new Set()).get(ip)).add(o.routes[ri].anchor); return; }
         add(end(p, false), end(s, true), ri, src, s.unknown.length > 0, pk);
       }); });
     const pairRoutes = new Map(); for (const l of links.values()) { const s = pairRoutes.get(l.pair) || pairRoutes.set(l.pair, new Set()).get(l.pair); l.routes.forEach(r => s.add(r)); }
@@ -266,7 +282,9 @@
       return t1 > t0; };
     const pills = [];
     for (const n of list) if (n.kind === 'anchor') { const c = m.nodes.get(n.at); if (!c) continue;
-      if (open.has(c.id)) { n.hidden = true; continue; } n.hidden = false;
+      if (open.has(c.id)) { // just outside the ring, on the city's free side (fixed per city, so it glides with the zoom)
+        const a = freeSide(m, c), w = pill(n), d = ring(c) + 30 + w * Math.abs(Math.cos(a));
+        n.x = c.x + Math.cos(a) * d; n.y = c.y + Math.sin(a) * d; pills.push([n.x, n.y, w]); continue; }
       const from = [...links.values()].filter(l => l.a === n.id || l.b === n.id).map(l => at(l.a === n.id ? l.b : l.a)).filter(Boolean);
       const o = from.length ? { x: from.reduce((t, q) => t + q.x, 0) / from.length, y: from.reduce((t, q) => t + q.y, 0) / from.length } : c;
       const isOpen = open.has(c.id), w = pill(n), gap = isOpen ? 22 : rad(c) + 26, out = Math.atan2(o.y - c.y, o.x - c.x);
@@ -318,7 +336,7 @@
       x.g?.source ? 'placed by ' + ({ rule: 'its name (' + x.g.detail + ')', llm: 'a language model reading its name' + (x.g.confidence ? ', ' + x.g.confidence + ' confidence' : ''), override: 'the overlay (' + x.g.detail + ')', own: 'the site', between: 'its neighbours (both in this city)' }[x.g.source] || x.g.source) : ''].filter(Boolean).join('\n');
     // labels where they hide the fewest markers and other labels (sites first)
     const taken = [];
-    for (const n of list) { if (n.hidden) continue; const r = n.kind === 'anchor' ? pill(n) : open.has(n.id) ? 0 : rad(n); if (r) taken.push(n.kind === 'anchor' ? [n.x - r, n.y - 10, n.x + r, n.y + 10] : [n.x - r, n.y - r, n.x + r, n.y + r]); }
+    for (const n of list) { const r = n.kind === 'anchor' ? pill(n) : open.has(n.id) ? 0 : rad(n); if (r) taken.push(n.kind === 'anchor' ? [n.x - r, n.y - 10, n.x + r, n.y + 10] : [n.x - r, n.y - r, n.x + r, n.y + r]); }
     for (const p of rpos.values()) taken.push([p.x - 5, p.y - 5, p.x + 5, p.y + 5]);
     const hit = q => taken.reduce((c, t) => c + (q[0] < t[2] && q[2] > t[0] && q[1] < t[3] && q[3] > t[1] ? 1 : 0), 0);
     const place = (n, text, big) => {
@@ -337,7 +355,6 @@
       if (n.kind === 'site') {
         s += `<g class="pn gsite" data-n="S:${esc(n.site)}" data-r="${r}" data-href="#site=${esc(n.site)}"><rect x="${(n.x - 7).toFixed(1)}" y="${(n.y - 7).toFixed(1)}" width="14" height="14" rx="3"/>${place(n, n.label, true)}<title>${esc(n.label)} (click to keep its routes highlighted)</title></g>`;
       } else if (n.kind === 'anchor') {
-        if (n.hidden) continue;
         const w = pill(n);
         s += `<g class="pn ganchor" data-n="${esc(n.id)}" data-r="${r}"><rect x="${(n.x - w).toFixed(1)}" y="${(n.y - 10).toFixed(1)}" width="${(2 * w).toFixed(1)}" height="20" rx="10"/><text x="${n.x.toFixed(1)}" y="${(n.y + 4).toFixed(1)}" text-anchor="middle">${esc(n.label)}</text><title>${esc(n.label)} (internet target, answered from near ${esc(label(n.at))})</title></g>`;
       } else if (open.has(n.id)) {
@@ -352,11 +369,9 @@
     }
     for (const [ip, p] of rpos) {
       const x = p.r, n = m.nodes.get(p.city), ang = Math.atan2(p.y - n.y, p.x - n.x), right = Math.cos(ang) >= 0;
-      const tg = tgts.get(ip), lx = p.x + Math.cos(ang) * 9, ly = p.y + Math.sin(ang) * 9 + 3.5;
+      const lx = p.x + Math.cos(ang) * 9, ly = p.y + Math.sin(ang) * 9 + 3.5;
       s += `<g class="pn grouter" data-n="R:${esc(ip)}" data-r="${[...x.routes].join(' ')}"><circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5"/>` +
-        `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${right ? 'start' : 'end'}">${esc(short(x))}${x.rtt < Infinity ? ' · ' + esc(o.fmtMs(x.rtt)) : ''}</text>` +
-        (tg ? `<text class="gtg" x="${lx.toFixed(1)}" y="${(ly + 13).toFixed(1)}" text-anchor="${right ? 'start' : 'end'}">→ ${esc([...tg].sort().join(' · '))}</text>` : '') +
-        `<title>${esc(routerTip(x) + (tg ? '\nroutes from here end at ' + [...tg].sort().join(', ') + ' (internet targets, answered nearby)' : ''))}</title></g>`;
+        `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${right ? 'start' : 'end'}">${esc(short(x))}${x.rtt < Infinity ? ' · ' + esc(o.fmtMs(x.rtt)) : ''}</text><title>${esc(routerTip(x))}</title></g>`;
     }
     svg.innerHTML = s;
   }

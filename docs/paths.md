@@ -181,8 +181,9 @@ reports it as silent.
 - **Geo** (first of the route buttons): the same traceroutes on a real map (country outlines: Natural Earth via
   world-atlas, embedded as `basemap.js`). Every router is placed by city (`GET /api/v1/geo`, see "Where routers are"),
   routers of one city are one stop, sites at their `location`, internet targets as a pill beside the stop that
-  answered them (anycast; it keeps its side while zooming unless another is clearly better) – at an open city the
-  routers' labels name the targets their routes end at instead ("→ 1.1.1.1"). Zoom is semantic: the map scales, markers and labels don't, so bunched stops pull apart;
+  answered them (anycast; it keeps its side while zooming unless another is clearly better); at an open city it sits just
+  outside the ring on the side where no route leaves the city (true map directions, fixed per city), so it glides
+  outward with the ring instead of jumping. Zoom is semantic: the map scales, markers and labels don't, so bunched stops pull apart;
   a city opens into a ring of its routers once the ring is big enough to read; the ring is part of the map (22 % of
   the gap to the nearest other city or site), so it grows and shrinks with the zoom and folds back into one stop; routers
   with an outside link take the ring slots facing the stops they link to (first router of a route toward the stop
