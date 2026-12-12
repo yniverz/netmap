@@ -331,10 +331,11 @@
   }
   let frameReq = 0;
   function redraw(svg) { if (frameReq) return; frameReq = requestAnimationFrame(() => { frameReq = 0; const st = svg.__geo; if (!st || !svg.classList.contains('geo')) return; render(svg, st); st.o.after?.(svg); }); }
-  const MAXZ = 150; // deepest zoom, times the whole-map view
+  const MAXZ = 150, MINZ = 0.2; // deepest / widest zoom, times the whole-map view (0.2 ≈ the embedded outlines of Europe)
+  const clampK = (st, k) => { const f = fit(st); return Math.max(f.k * MINZ, Math.min(f.k * MAXZ, k)); };
   function setView(svg, v) {
     // clamp the zoom around the view's centre (clamping k alone would move the view far away)
-    const st = svg.__geo, f = fit(st), k = Math.max(f.k * 0.8, Math.min(f.k * MAXZ, v.k));
+    const st = svg.__geo, f = fit(st), k = clampK(st, v.k);
     const cx = (st.W / 2 - v.tx) / v.k, cy = (st.H / 2 - v.ty) / v.k;
     st.k = k; st.tx = st.W / 2 - cx * k; st.ty = st.H / 2 - cy * k; ST.view = { k: k / f.k, cx: (st.W / 2 - st.tx) / k, cy: (st.H / 2 - st.ty) / k };
     svg.classList.toggle('pzoomed', k > f.k * 1.02);
@@ -372,7 +373,10 @@
   }
   function setup(svg) {
     const toSvg = (cx, cy) => { const r = svg.getBoundingClientRect(), st = svg.__geo; return [(cx - r.left) * st.W / r.width, (cy - r.top) * st.H / r.height]; };
-    const zoomAt = (cx, cy, f) => { const st = svg.__geo, [px, py] = toSvg(cx, cy), k = st.k * f; setView(svg, { k, tx: px - (px - st.tx) * k / st.k, ty: py - (py - st.ty) * k / st.k }); };
+    // zoom about the pointer; the limit is applied first, so at the limit nothing moves
+    const zoomAt = (cx, cy, f) => { const st = svg.__geo, [px, py] = toSvg(cx, cy), k = clampK(st, st.k * f);
+      if (Math.abs(k - st.k) < st.k * 1e-6) return;
+      setView(svg, { k, tx: px - (px - st.tx) * k / st.k, ty: py - (py - st.ty) * k / st.k }); };
     const panBy = (dx, dy) => { const st = svg.__geo, r = svg.getBoundingClientRect(); setView(svg, { k: st.k, tx: st.tx + dx * st.W / r.width, ty: st.ty + dy * st.H / r.height }); };
     // scroll (or pinch) zooms at the pointer, Shift + scroll moves the map, drag moves it too
     svg.addEventListener('wheel', e => {
