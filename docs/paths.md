@@ -152,6 +152,11 @@ shift that is still there but has become the normal level (the 24 h median caugh
 with the route change that caused it. Problems on `client` and `intermittent` hosts are shown, never notified (unless the host's rule says so);
 `off` guests are not checked.
 
+**Notify limits** (optional): `NETMAP_NOTIFY_LATENCY_MS` sends a latency problem only once it is that many ms above
+normal at its worst (a smaller one opens on the page as "not notified", and is sent when it grows past the limit);
+`NETMAP_NOTIFY_LOSS=off` keeps loss problems off the messages. Outages and certificates are always sent. Problems
+below these limits are not shown while pending – only once they open (`Problem.Quiet` says why).
+
 ## Core watchdog
 
 Probes ask the core for tasks every minute. A probe that can't reach the core (mesh and public URL) for

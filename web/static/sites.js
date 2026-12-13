@@ -303,7 +303,7 @@ const byProblem = (a, b) => (PSTATE[a.state] ?? 1) - (PSTATE[b.state] ?? 1) || (
 function problemCard(p) {
   const open = p.state !== 'closed';
   return `<div class="prob k-${esc(p.kind)}${open ? '' : ' closed'}" data-href="#problem=${p.id}"><div class="pt">${KIND_ICON[p.kind] || ''} ${esc(p.title)}` +
-    `<span class="tag ${esc(p.state)}">${esc(p.state === 'closed' && p.outcome ? p.outcome : p.state)}</span>${p.silent ? '<span class="tag silent">not notified</span>' : ''}${p.routes?.length ? '<span class="tag">route changed</span>' : ''}</div>` +
+    `<span class="tag ${esc(p.state)}">${esc(p.state === 'closed' && p.outcome ? p.outcome : p.state)}</span>${p.silent ? `<span class="tag silent"${p.quiet ? ` title="${esc(p.quiet)}"` : ''}>not notified</span>` : ''}${p.routes?.length ? '<span class="tag">route changed</span>' : ''}</div>` +
     `<div class="ps">${open ? 'since ' + time(p.first_seen) : time(p.first_seen) + ' – ' + time(p.closed).split(', ').pop()} · ${p.explains.length} paths${p.from?.length ? ' · seen from ' + esc(p.from.join(', ')) : ''}</div></div>`;
 }
 function overviewPanel() {
@@ -321,7 +321,7 @@ async function problemPanel(id) {
   if (!p) { const all = await get('api/v1/problems?days=30'); p = all.find(x => String(x.id) === id); }
   if (!p) return `<h2>Problem #${esc(id)}</h2><div class="empty-note">Not found (older than 30 days?).</div>`;
   let h = `<div class="muted"><a class="lnk" href="#">← overview</a></div><h2>${KIND_ICON[p.kind] || ''} ${esc(p.title)}</h2>`;
-  h += `<dl class="kv"><dt>state</dt><dd>${esc(p.state)}${p.outcome ? ' · ' + esc(p.outcome) : ''}${p.silent ? ' (not notified)' : ''}</dd><dt>first seen</dt><dd>${time(p.first_seen)}</dd>` +
+  h += `<dl class="kv"><dt>state</dt><dd>${esc(p.state)}${p.outcome ? ' · ' + esc(p.outcome) : ''}${p.silent ? ' (not notified' + (p.quiet ? ': ' + esc(p.quiet) : '') + ')' : ''}</dd><dt>first seen</dt><dd>${time(p.first_seen)}</dd>` +
     (p.opened ? `<dt>opened</dt><dd>${time(p.opened)}</dd>` : '') + (p.closed ? `<dt>closed</dt><dd>${time(p.closed)}</dd>` : `<dt>last seen</dt><dd>${ago(p.last_seen)}</dd>`) +
     `<dt>seen from</dt><dd>${esc((p.from || []).join(', ') || '–')}</dd></dl>`;
   h += `<h3>Cause${p.components.length > 1 ? ' (one of these – nothing measured can tell them apart)' : ''}</h3><ul class="ev">${p.components.map(c => `<li>${esc(p.labels?.[c] || c)} <span class="muted mono">${esc(c)}</span></li>`).join('')}</ul>`;

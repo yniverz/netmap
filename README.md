@@ -86,6 +86,8 @@ target).
 | `NETMAP_DNS` | – | public resolvers for the checks, e.g. `1.1.1.1,1.0.0.1` (the outside view) |
 | `NETMAP_TELEGRAM_TOKEN` / `_FILE` | – | Telegram bot token for alerts (like Uptime Kuma's Telegram notification) |
 | `NETMAP_TELEGRAM_CHAT` | – | chat ID the bot writes to |
+| `NETMAP_NOTIFY_LATENCY_MS` | `0` | latency problems are sent only from this many ms above normal (0 = all; shown on the page either way, a problem that grows past it is sent then) |
+| `NETMAP_NOTIFY_LOSS` | `on` | `off`: loss problems are shown, not sent (outages and certificates are always sent) |
 | `NETMAP_PUBLIC_URL` | – | netmap's address, for links in notifications and as the probes' fallback |
 | `NETMAP_LLM` | `worker,api` | where router names no rule reads go (Geo map): `worker`, `api`, both in order, or `off` |
 | `NETMAP_WORKER_TOKEN` / `_FILE` | – | bearer token of a `netmap worker` (≥ 24 characters); the worker answers with Claude Code |

@@ -287,6 +287,14 @@ func newCore(log *slog.Logger) (*paths.Core, error) {
 	if p, err := strconv.Atoi(strings.TrimPrefix(env("NETMAP_PEER_LISTEN", ":8471"), ":")); err == nil {
 		cfg.PeerPort = p
 	}
+	cfg.QuietLoss = env("NETMAP_NOTIFY_LOSS", "on") == "off"
+	if v := env("NETMAP_NOTIFY_LATENCY_MS", ""); v != "" {
+		ms, err := strconv.ParseFloat(v, 64)
+		if err != nil || ms < 0 {
+			return nil, fmt.Errorf("NETMAP_NOTIFY_LATENCY_MS: a number of milliseconds")
+		}
+		cfg.NotifyLatency = ms
+	}
 	if err := configureLLM(&cfg, log); err != nil {
 		return nil, err
 	}

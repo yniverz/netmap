@@ -54,6 +54,11 @@ type Config struct {
 	// LLM places routers whose names no rule reads (nil = off); Worker is its worker backend, if any
 	LLM    llm.Backend
 	Worker *llm.Queue
+	// What goes out as a message (shown on the page either way): outages and certificates always; latency problems
+	// only from NotifyLatency ms above normal (0 = all); loss problems not with QuietLoss. Problems below these limits
+	// are shown only once they are open, not while pending.
+	NotifyLatency float64
+	QuietLoss     bool
 }
 
 // Hello is what a probe tells the core about itself.
@@ -639,6 +644,13 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 		if r.Never || now.Before(r.MuteUntil) {
 			p.Silent = true
 		}
+		if p.Kind == PLoss || p.Kind == PLatency {
+			p.Peak = max(p.Peak, b.peakOf(s))
+		}
+		p.Quiet = b.quietWhy(p)
+		if p.Quiet != "" {
+			p.Silent = true
+		}
 		if p.State == Pending && now.Sub(p.FirstSeen) >= p.openAfter && now.Sub(p.StableSince) >= time.Minute {
 			p.State, p.Opened = Open, now
 			b.dirty = true
@@ -646,13 +658,14 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 				msgs = append(msgs, b.message(p, "open", now))
 				p.Notified, p.NotifiedAt, p.sentComps = true, now, p.Components
 			}
+		} else if p.State == Open && !p.Notified && !p.Silent {
+			// open but quiet so far (below the notify limit, or muted) – now it counts
+			msgs = append(msgs, b.message(p, "open", now))
+			p.Notified, p.NotifiedAt, p.sentComps = true, now, p.Components
 		} else if p.State == Open && p.Notified && !slices.Equal(p.Components, p.sentComps) && now.Sub(p.NotifiedAt) >= 10*time.Minute && !p.Silent {
 			// the cause changed (narrowed or widened) – not just its size
 			msgs = append(msgs, b.message(p, "update", now))
 			p.NotifiedAt, p.sentComps = now, p.Components
-		}
-		if p.Kind == PLoss || p.Kind == PLatency {
-			p.Peak = max(p.Peak, b.peakOf(s))
 		}
 	}
 	keep := b.problems[:0]
@@ -695,6 +708,22 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 		b.recent = b.recent[1:]
 	}
 	return msgs
+}
+
+// quietWhy: why a problem is shown but not sent ("" = it is sent): loss problems with QuietLoss, latency
+// problems below NotifyLatency ms above normal (at their worst so far). Outages and certificates always go out.
+func (b *Core) quietWhy(p *Problem) string {
+	switch p.Kind {
+	case PLoss:
+		if b.cfg.QuietLoss {
+			return "loss is not notified"
+		}
+	case PLatency:
+		if b.cfg.NotifyLatency > 0 && p.Peak < b.cfg.NotifyLatency {
+			return fmt.Sprintf("below +%.0f ms", b.cfg.NotifyLatency)
+		}
+	}
+	return ""
 }
 
 func (b *Core) ruleFor(comps, explains []string) Rule {

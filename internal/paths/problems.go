@@ -33,7 +33,8 @@ type Problem struct {
 	Opened      time.Time `json:"opened,omitzero"`
 	LastSeen    time.Time `json:"last_seen"`
 	Closed      time.Time `json:"closed,omitzero"`
-	Silent      bool      `json:"silent,omitempty"` // shown, never notified (intermittent hosts, muted)
+	Silent      bool      `json:"silent,omitempty"` // shown, never notified (intermittent hosts, muted, below the limits)
+	Quiet       string    `json:"quiet,omitempty"`  // why not notified when it's the notify limits (Config.NotifyLatency/QuietLoss)
 	Notified    bool      `json:"notified,omitempty"`
 	NotifiedAt  time.Time `json:"notified_at,omitzero"`
 	Peak        float64   `json:"peak,omitempty"` // loss % or extra ms at its worst

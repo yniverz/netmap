@@ -374,3 +374,49 @@ func TestShortSmallShiftStaysQuiet(t *testing.T) {
 		t.Fatalf("a short bump notified: %q", n.msgs)
 	}
 }
+
+// with a notify limit (NETMAP_NOTIFY_LATENCY_MS): a +5 ms shift opens, but quietly, and is hidden while pending
+func TestNotifyLatencyLimit(t *testing.T) {
+	b, n, run, latency, _ := shiftScenario(t, true)
+	b.cfg.NotifyLatency = 500
+	run(5)
+	if p := latency(); p == nil || p.State != Pending || p.Quiet == "" {
+		t.Fatalf("want a quiet pending problem, got %+v", p)
+	}
+	for _, p := range b.State(time.Now()).Problems {
+		if p.Kind == PLatency && p.State == Pending {
+			t.Fatal("a pending problem below the limit must not be shown")
+		}
+	}
+	run(10)
+	p := latency()
+	if p.State != Open || !p.Silent || len(n.msgs) != 0 {
+		t.Fatalf("want it open, not notified, no message; got %s silent=%v %q", p.State, p.Silent, n.msgs)
+	}
+	shown := false
+	for _, q := range b.State(time.Now()).Problems {
+		shown = shown || q == p
+	}
+	if !shown {
+		t.Fatal("an open problem below the limit is still shown")
+	}
+	// it grows past the limit: now it's sent
+	b.cfg.NotifyLatency = 4
+	run(1)
+	if len(n.msgs) != 1 || !strings.Contains(n.msgs[0], "Slow: VPS uplink") {
+		t.Fatalf("crossing the limit sends it: %q", n.msgs)
+	}
+}
+
+func TestQuietLossAndAlwaysDown(t *testing.T) {
+	b, _ := testCore(t)
+	b.cfg.QuietLoss, b.cfg.NotifyLatency = true, 500
+	for kind, want := range map[string]bool{PLoss: true, PLatency: true, PDown: false, "cert": false} {
+		if got := b.quietWhy(&Problem{Kind: kind, Peak: 20}) != ""; got != want {
+			t.Errorf("%s: quiet=%v, want %v", kind, got, want)
+		}
+	}
+	if b.quietWhy(&Problem{Kind: PLatency, Peak: 600}) != "" {
+		t.Error("+600 ms is above the limit: sent")
+	}
+}

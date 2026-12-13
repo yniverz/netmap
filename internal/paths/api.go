@@ -290,7 +290,7 @@ func (b *Core) State(now time.Time) StateView {
 			}
 		}
 	}
-	for _, p := range b.problems {
+	for _, p := range b.visible() {
 		for _, c := range p.Components {
 			if p.State == Open || v.Components[c] != "" {
 				continue
@@ -387,7 +387,7 @@ func (b *Core) State(now time.Time) StateView {
 	}
 	v.Hosts = hostAcc
 	// problems and the components they blame
-	v.Problems = append(v.Problems, b.problems...)
+	v.Problems = append(v.Problems, b.visible()...)
 	for _, p := range b.recent {
 		if now.Sub(p.Closed) < 24*time.Hour {
 			v.Problems = append(v.Problems, p)
@@ -483,7 +483,7 @@ func (b *Core) Check(key string) (CheckDetail, bool) {
 	for _, c := range tk.Path {
 		d.Labels[c] = l.Label(c)
 	}
-	for _, p := range b.problems {
+	for _, p := range b.visible() {
 		for _, c := range p.Components {
 			if _, on := d.Labels[c]; on {
 				d.States[c] = p.Kind
@@ -519,13 +519,26 @@ func (e apiErr) Error() string { return string(e) }
 
 const errNoCheck = apiErr("no such check")
 
+// visible: the current problems the UI shows – a pending one below the notify limits (Problem.Quiet) only once it
+// opens (lock held)
+func (b *Core) visible() []*Problem {
+	out := make([]*Problem, 0, len(b.problems))
+	for _, p := range b.problems {
+		if p.State == Pending && p.Quiet != "" {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 // History: problems of the last days (open, pending and closed).
 func (b *Core) History(days int) []*Problem {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	cut := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	out := []*Problem{}
-	out = append(out, b.problems...)
+	out = append(out, b.visible()...)
 	for _, p := range b.recent {
 		if p.Closed.After(cut) {
 			out = append(out, p)
