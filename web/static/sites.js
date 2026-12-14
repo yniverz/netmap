@@ -348,14 +348,17 @@ function probChart(v, W, H, only) { // only: one path (its small chart), else al
     const lo = Math.min(0, vals.length ? vals[Math.floor(vals.length * 0.02)] : 0), hi = Math.max(kind === 'loss' ? 5 : 2, (highs[Math.floor((highs.length - 1) / 2)] || 1) * 1.3);
     const y = val => T + (hi - Math.max(lo, Math.min(hi, val))) / (hi - lo) * (H - B - T);
     if (!only) { // axis: zero = normal, a few steps
-      for (const g of [lo, 0, hi / 2, hi]) if (g >= lo) s += `<line class="pgrid${g === 0 ? ' zero' : ''}" x1="${L}" x2="${W - 4}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}"/><text class="plbl" x="${L - 4}" y="${(y(g) + 3).toFixed(1)}" text-anchor="end">${kind === 'loss' ? g.toFixed(0) + '%' : (g > 0 ? '+' : '') + fmtMs(g)}</text>`;
+      for (const g of [lo, 0, hi / 2, hi]) if (g >= lo) s += `<line class="pgrid${g === 0 ? ' zero' : ''}" x1="${L}" x2="${W - 4}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}"/><text class="plbl" x="${L - 4}" y="${(y(g) + 3).toFixed(1)}" text-anchor="end">${kind === 'loss' ? g.toFixed(0) + '%' : (g > 0 ? '+' : g < 0 ? '−' : '') + fmtMs(Math.abs(g))}</text>`;
     } else s += `<line class="pgrid zero" x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}"/>`;
-    paths.forEach((pp, i) => { let d = '', prev = null, step = (pp.step || 60) * 1000;
+    paths.forEach((pp, i) => { let d = '', prev = null;
+      // a gap = much longer than this path's usual spacing (an HTTP check runs every 2 min in 1-min slots)
+      const ts = (pp.points || []).filter(pt => probVal(kind, pt, pp.base) !== null).map(pt => Date.parse(pt.t)), gaps = ts.slice(1).map((t, j) => t - ts[j]).sort((a, b) => a - b);
+      const step = Math.max((pp.step || 60) * 1000, gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0) * 1.7;
       const col = only ? PCOL[v.paths.indexOf(only) % PCOL.length] : PCOL[i % PCOL.length];
       let clip = '', lastClip = -1e9;
       for (const pt of pp.points || []) { const t = Date.parse(pt.t), val = probVal(kind, pt, pp.base);
         if (val === null) { prev = null; continue; }
-        d += (prev !== null && t - prev <= step * 1.5 ? 'L' : 'M') + x(t).toFixed(1) + ',' + y(val).toFixed(1); prev = t;
+        d += (prev !== null && t - prev <= step ? 'L' : 'M') + x(t).toFixed(1) + ',' + y(val).toFixed(1); prev = t;
         if (!only && val > hi && x(t) - lastClip > 8) { lastClip = x(t); clip += `<path d="M${(x(t) - 3).toFixed(1)},${(T + 5).toFixed(1)}L${x(t).toFixed(1)},${T.toFixed(1)}L${(x(t) + 3).toFixed(1)},${(T + 5).toFixed(1)}Z" fill="${col}"><title>${esc(pp.name)}: ${kind === 'loss' ? val.toFixed(0) + ' %' : '+' + fmtMs(val)} (above the scale)</title></path>`; } }
       s += clip;
       s += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${only ? 1.4 : 1.6}" stroke-linejoin="round"><title>${esc(pp.name)} · from ${esc(pp.probe)}</title></path>`; });
