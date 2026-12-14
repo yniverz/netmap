@@ -452,3 +452,91 @@ func TestProblemView(t *testing.T) {
 		t.Fatal("unknown id must not be found")
 	}
 }
+
+func TestRetire(t *testing.T) {
+	b, n := testCore(t)
+	now := time.Now().Add(-time.Hour)
+	down := false
+	fail := func(tk *Task) bool { return down && slices.Contains(tk.Path, "box:nas") }
+	for range 3 { // healthy first (a check that never answered is unproven, not down)
+		now = now.Add(time.Minute)
+		feed(b, now, fail)
+		b.Evaluate(context.Background(), now)
+	}
+	down = true
+	for range 8 {
+		now = now.Add(time.Minute)
+		feed(b, now, fail)
+		b.Evaluate(context.Background(), now)
+	}
+	var p *Problem
+	for _, q := range b.problems {
+		if q.Kind == PDown && slices.Equal(q.Components, []string{"box:nas"}) {
+			p = q
+		}
+	}
+	if p == nil || p.State != Open {
+		t.Fatalf("want an open outage of box:nas, got %+v", b.problems)
+	}
+	b.mu.RLock()
+	why := b.retireCheck(p)
+	b.mu.RUnlock()
+	if why != "" {
+		t.Fatalf("a clear outage must be retirable: %s", why)
+	}
+	sent := len(n.msgs)
+	if err := b.Retire(context.Background(), p.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if p.State != Closed || p.Outcome != "retired" || len(n.msgs) != sent+1 || !strings.Contains(n.msgs[sent], "Retired") {
+		t.Fatalf("retired: state %s outcome %s msgs %q", p.State, p.Outcome, n.msgs)
+	}
+	for range 10 { // still down: off, no new problem
+		now = now.Add(time.Minute)
+		feed(b, now, fail)
+		b.Evaluate(context.Background(), now)
+	}
+	for _, q := range b.problems {
+		if slices.Contains(q.Components, "box:nas") {
+			t.Fatalf("no problem while retired: %+v", q)
+		}
+	}
+	for k, tk := range b.tasks {
+		if slices.Contains(tk.Path, "box:nas") && !tk.Trace && b.verdicts[k].State != Off {
+			t.Fatalf("%s: want off while retired, got %s", k, b.verdicts[k].State)
+		}
+	}
+	if len(b.State(now).Retired) != 1 {
+		t.Fatal("the start page lists it as retired")
+	}
+	down = false // it answers again: the retirement ends by itself
+	for range 3 {
+		now = now.Add(time.Minute)
+		feed(b, now, fail)
+		b.Evaluate(context.Background(), now)
+	}
+	if r, ok := b.rules["box:nas"]; ok && !r.RetiredAt.IsZero() {
+		t.Fatal("retirement must end when it answers again")
+	}
+	if last := n.msgs[len(n.msgs)-1]; !strings.Contains(last, "Back:") {
+		t.Fatalf("want a back message, got %q", last)
+	}
+}
+
+// an unclear cause, or a probe that still reaches it: not retirable
+func TestRetireRefused(t *testing.T) {
+	b, _ := testCore(t)
+	for _, c := range []struct {
+		p    *Problem
+		want string
+	}{
+		{&Problem{Kind: PLatency, State: Open, Components: []string{"box:nas"}}, "only an outage"},
+		{&Problem{Kind: PDown, State: Open, Components: []string{"uplink:a", "lan:a"}}, "isn't clear"},
+		{&Problem{Kind: PDown, State: Open, Components: []string{"uplink:a"}}, "machine or a service"},
+		{&Problem{Kind: PDown, State: Open, Components: []string{"box:nas"}}, "no check sees it down"},
+	} {
+		if why := b.retireCheck(c.p); !strings.Contains(why, c.want) {
+			t.Errorf("%v: want %q, got %q", c.p.Components, c.want, why)
+		}
+	}
+}

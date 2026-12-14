@@ -311,6 +311,7 @@ function overviewPanel() {
   let h = (S.health || []).length ? `<div class="banner">Monitoring itself: ${esc(S.health.join('; '))}</div>` : '';
   h += `<h2>Problems</h2>`;
   h += cur.length ? `<div class="plist">${cur.map(problemCard).join('')}</div>` : `<div class="ok-banner">Everything measured looks normal.</div>`;
+  if (S.retired?.length) h += `<h3>Retired <span class="muted">· off until they answer again</span></h3><div class="plist">${S.retired.map(r => `<div class="prob retired"><div class="pt">⚪ ${esc(r.label)}<button class="small" data-unretire="${esc(r.component)}" title="check it as usual again now">end</button></div><div class="ps">since ${time(r.since)}</div></div>`).join('')}</div>`;
   if (past.length) h += `<h3>Resolved in the last 24 h</h3><div class="plist">${past.slice(0, 10).map(problemCard).join('')}</div>`;
   h += `<h3>Probes</h3><table class="lst"><tr><th>probe</th><th>site</th><th>last report</th><th>checks</th></tr>` +
     S.probes.map(p => `<tr><td><span class="dot bg-${p.silent ? 'down' : 'ok'}"></span>${esc(p.name)}${p.core ? ' <span class="muted">(core)</span>' : ''}</td><td>${esc(siteLabel(p.site) || '–')}</td><td>${p.core ? 'built in' : esc(ago(p.last_seen))}</td><td>${p.tasks || 0}</td></tr>`).join('') + `</table>`;
@@ -398,6 +399,10 @@ async function problemPanel(id) {
   if (p.routes?.length) h += `<h3>Route changes around its start</h3><ul class="ev">${p.routes.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`;
   const ev = (p.evidence || []).filter(e => !(p.routes || []).includes(e));
   if (ev.length) h += `<details class="pev"><summary>Evidence as text (${ev.length})</summary><ul class="ev">${ev.map(e => `<li>${esc(e)}</li>`).join('')}</ul></details>`;
+  if (v?.can_retire) { const c = p.components[0], lb = p.labels?.[c] || c;
+    h += `<h3>Retire</h3><div class="muted">Taken out of service on purpose? It is then off – no problem, no message – until it answers again; then it is checked as usual by itself.</div>` +
+      `<div class="filters"><button class="small" data-retire="${p.id}" data-label="${esc(lb)}">retire ${esc(lb.slice(0, 40))} until it answers again</button></div>`;
+  } else if (v?.retire_why) h += `<div class="muted retire-no">Can't be retired: ${esc(v.retire_why)}.</div>`;
   h += `<h3>Silence</h3><div class="filters">${p.components.map(c => `<button class="small" data-mute="${esc(c)}">mute ${esc((p.labels?.[c] || c).slice(0, 40))} 24 h</button>`).join('')}</div>`;
   return h;
 }
@@ -556,6 +561,20 @@ $('#right').addEventListener('click', async e => {
   if (e.target.closest('[data-back]')) { history.back(); return; }
   const rb = e.target.closest('[data-range]');
   if (rb) { range = rb.dataset.range; document.querySelectorAll('#right .ranges button').forEach(b => b.classList.toggle('on', b.dataset.range === range)); drawGraph(); return; }
+  const rt = e.target.closest('[data-retire]');
+  if (rt) {
+    if (!confirm(`Retire ${rt.dataset.label}? It counts as off until it answers again.`)) return;
+    rt.disabled = true;
+    const r = await fetch(`api/v1/problems/${rt.dataset.retire}/retire`, { method: 'POST', headers: { 'X-Netmap': '1' } });
+    if (!r.ok) { rt.textContent = 'not retired: ' + (await r.text()).trim(); return; }
+    location.hash = ''; load(true); return;
+  }
+  const ur = e.target.closest('[data-unretire]');
+  if (ur) {
+    e.stopPropagation(); ur.disabled = true;
+    await fetch('api/v1/retired/' + encodeURIComponent(ur.dataset.unretire), { method: 'DELETE', headers: { 'X-Netmap': '1' } });
+    load(true); return;
+  }
   const m = e.target.closest('[data-mute]');
   if (m) {
     m.disabled = true;

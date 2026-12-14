@@ -152,6 +152,13 @@ shift that is still there but has become the normal level (the 24 h median caugh
 with the route change that caused it. Problems on `client` and `intermittent` hosts are shown, never notified (unless the host's rule says so);
 `off` guests are not checked.
 
+**Retiring** (problem page, `POST /api/v1/problems/{id}/retire`): a machine or service taken out of service on
+purpose. Only for an outage (down) with one cause that is a machine or service (`box:`, `backend:`, `svc:`) and no check
+through it still answering – so a network outage can't be hidden by "retiring" the machine behind it. The problem
+closes as "retired" (a message if it had been sent), the paths through it count as off while they fail (no problem,
+nothing else blamed), and the first one that answers again ends the retirement by itself ("🟢 Back: …"). The start
+page lists what is retired; `DELETE /api/v1/retired/{component}` ends it by hand. Stored as `Rule.RetiredAt`.
+
 **Notify limits** (optional): `NETMAP_NOTIFY_LATENCY_MS` sends a latency problem only once it is that many ms above
 normal at its worst (a smaller one opens on the page as "not notified", and is sent when it grows past the limit);
 `NETMAP_NOTIFY_LOSS=off` keeps loss problems off the messages. Outages and certificates are always sent. Problems

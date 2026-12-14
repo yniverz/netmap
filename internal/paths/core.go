@@ -112,6 +112,8 @@ type Rule struct {
 	MuteUntil time.Time `json:"mute_until,omitzero"`
 	Never     bool      `json:"never,omitempty"`      // never notify
 	OpenAfter int       `json:"open_after,omitempty"` // minutes
+	// RetiredAt: taken out of service (a machine or service) – its paths are off until one answers again
+	RetiredAt time.Time `json:"retired_at,omitzero"`
 	Note      string    `json:"note,omitempty"`
 }
 
@@ -477,6 +479,7 @@ func (b *Core) Evaluate(ctx context.Context, now time.Time) {
 	ev := make([]Evidence, 0, len(b.tasks))
 	verdicts := map[string]Verdict{}
 	var certs []Suspect
+	back := map[string]bool{} // retired components that answer again
 	for key, tk := range b.tasks {
 		if tk.Trace {
 			continue
@@ -500,6 +503,7 @@ func (b *Core) Evaluate(ctx context.Context, now time.Time) {
 		} else {
 			v = Verdict{State: Unknown}
 		}
+		v = b.retiredOff(tk, v, back)
 		verdicts[key] = v
 		ev = append(ev, Evidence{Key: key, Path: tk.Path, Verdict: v})
 	}
@@ -526,6 +530,7 @@ func (b *Core) Evaluate(ctx context.Context, now time.Time) {
 		b.replan()
 	}
 	msgs := b.advance(sus, now)
+	msgs = append(msgs, b.unretire(back, now)...)
 	b.mu.Unlock()
 	for _, m := range msgs {
 		b.send(ctx, m)

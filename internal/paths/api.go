@@ -149,6 +149,27 @@ func (b *Core) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *htt
 		b.SetRule(r.PathValue("target"), rule)
 		writeJSON(w, map[string]bool{"ok": true})
 	})
+	// retire a machine or service whose outage is clear (see retire.go); DELETE ends a retirement by hand
+	mux.HandleFunc("POST /api/v1/problems/{id}/retire", func(w http.ResponseWriter, r *http.Request) {
+		if !write(w, r) {
+			return
+		}
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err := b.Retire(r.Context(), id, time.Now()); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("DELETE /api/v1/retired/{component}", func(w http.ResponseWriter, r *http.Request) {
+		if !write(w, r) {
+			return
+		}
+		b.mu.Lock()
+		b.unretire(map[string]bool{r.PathValue("component"): true}, time.Now())
+		b.mu.Unlock()
+		writeJSON(w, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("POST /api/v1/test-notify", func(w http.ResponseWriter, r *http.Request) {
 		if !write(w, r) {
 			return
@@ -219,7 +240,8 @@ type StateView struct {
 	Matrix     map[string]map[string]Cell `json:"matrix"`
 	Internet   map[string]Layer           `json:"internet"` // per site: its anchors
 	Problems   []*Problem                 `json:"problems"`
-	Components map[string]string          `json:"components"` // component -> worst problem kind of open problems ("" = fine)
+	Retired    []RetiredView              `json:"retired,omitempty"` // machines and services taken out of service
+	Components map[string]string          `json:"components"`        // component -> worst problem kind of open problems ("" = fine)
 	// Pending: components only pending problems blame so far (shown muted: not yet a problem)
 	Pending  map[string]string `json:"pending,omitempty"`
 	Hosts    map[string]string `json:"hosts"`    // host id -> state seen from inside its site
@@ -289,6 +311,7 @@ func (b *Core) State(now time.Time) StateView {
 		v.Probes = append(v.Probes, pv)
 	}
 	sort.Slice(v.Probes, func(i, j int) bool { return v.Probes[i].Name < v.Probes[j].Name })
+	v.Retired = b.retiredList()
 	// components blamed by open / pending problems (the matrix and the map colour paths by them)
 	for _, p := range b.problems {
 		for _, c := range p.Components {
@@ -538,10 +561,13 @@ type ProblemPath struct {
 
 // ProblemViewData is GET /api/v1/problem-view: a problem with every failing path's history around its time.
 type ProblemViewData struct {
-	Problem *Problem      `json:"problem"`
-	From    time.Time     `json:"from"`
-	To      time.Time     `json:"to"`
-	Paths   []ProblemPath `json:"paths"`
+	Problem *Problem `json:"problem"`
+	// CanRetire: it is an outage of one machine or service every probe agrees on; RetireWhy says why not otherwise
+	CanRetire bool          `json:"can_retire"`
+	RetireWhy string        `json:"retire_why,omitempty"`
+	From      time.Time     `json:"from"`
+	To        time.Time     `json:"to"`
+	Paths     []ProblemPath `json:"paths"`
 }
 
 // ProblemView: the problem with the history of its failing paths, from a while before it began (at least an hour,
@@ -571,6 +597,10 @@ func (b *Core) ProblemView(id int64, now time.Time) (ProblemViewData, bool) {
 		}
 	}
 	v := ProblemViewData{Problem: p, From: from, To: to}
+	if p.Kind == PDown && p.State != Closed {
+		v.RetireWhy = b.retireCheck(p)
+		v.CanRetire = v.RetireWhy == ""
+	}
 	keys := p.Explains
 	if len(keys) > 40 {
 		keys = keys[:40]

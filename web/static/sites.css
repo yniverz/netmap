@@ -252,3 +252,7 @@ body.wide #lq{flex:1;min-width:0}
 .prow .pchart{width:140px;flex:none}
 .pev{margin-top:10px;font-size:12px}
 .pev summary{cursor:pointer;color:var(--muted)}
+.prob.retired{border-left-color:var(--off);cursor:default}
+.prob.retired .pt{display:flex;align-items:center;gap:8px}
+.prob.retired .pt button{margin-left:auto}
+.retire-no{margin-top:10px;font-size:12px}
