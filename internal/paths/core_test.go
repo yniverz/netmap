@@ -420,3 +420,14 @@ func TestQuietLossAndAlwaysDown(t *testing.T) {
 		t.Error("+600 ms is above the limit: sent")
 	}
 }
+
+// a pending problem carried over a restart (no Quiet mark yet) is hidden all the same
+func TestPendingQuietWithoutMark(t *testing.T) {
+	b, _ := testCore(t)
+	b.cfg.NotifyLatency = 500
+	b.problems = []*Problem{{ID: 1, Kind: PLatency, State: Pending, Peak: 9}, {ID: 2, Kind: PDown, State: Pending}}
+	v := b.visible()
+	if len(v) != 1 || v[0].ID != 2 {
+		t.Fatalf("want only the down problem visible, got %d", len(v))
+	}
+}

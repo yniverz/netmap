@@ -524,7 +524,7 @@ const errNoCheck = apiErr("no such check")
 func (b *Core) visible() []*Problem {
 	out := make([]*Problem, 0, len(b.problems))
 	for _, p := range b.problems {
-		if p.State == Pending && p.Quiet != "" {
+		if p.State == Pending && b.quietWhy(p) != "" { // worked out now: a problem carried over a restart has no mark yet
 			continue
 		}
 		out = append(out, p)
