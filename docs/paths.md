@@ -79,6 +79,7 @@ Every check is a **path**: the ordered list of components a packet passes. Compo
 | `gw:<site>` | routing into the site's LAN through its NetBird gateways |
 | `box:<id>` | a host (also gateways, routers, proxy hosts, the edge) |
 | `proxy:<cluster>` | a NetBird reverse-proxy cluster |
+| `auth:<cluster>` | the NetBird SSO sign-in of that cluster (the proxy asks the management for the login redirect on every request without a session) – only on services whose "/" is behind SSO |
 | `backend:<host>:<port>` | a service's backend port |
 | `svc:<domain>` | the service's own configuration (routing, certificate) |
 | `anchor:<ip>` | an internet reference host (1.1.1.1 …) |
@@ -146,8 +147,9 @@ NetBird shows offline in the suspect's site. Route changes alone never notify.
 
 A **problem** = suspect + kind. It opens when the same suspect is diagnosed for 3 minutes (down), 10 minutes (loss,
 latency jumps, and level shifts that coincide with a route change) or 40 minutes (a level shift alone – a nightly
-backup run bumping the LAN for 20 minutes stays quiet). It notifies once, sends an update when its cause is narrowed
-or widened (not when only its size changes), and closes after 5 minutes clear: **resolved**, or – for a latency
+backup run bumping the LAN for 20 minutes stays quiet). It notifies once, sends an update when its cause changes – an
+outage also when it is narrowed or widened, a slowdown or loss only when it moved to other components (which of its
+alternatives it is changes all the time); never when only its size changes – and closes after 5 minutes clear: **resolved**, or – for a latency
 shift that is still there but has become the normal level (the 24 h median caught up) – **new normal**, said as such
 with the route change that caused it. Problems on `client` and `intermittent` hosts are shown, never notified (unless the host's rule says so);
 `off` guests are not checked.

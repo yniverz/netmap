@@ -334,6 +334,11 @@ func (pl *planner) forProbe(p Probe, coreSite string) {
 			if sv.Reaches && sv.Backend != nil {
 				path = append(path, pl.fromProxy(sv)...)
 			}
+			if !sv.Reaches && (sv.Auth == "sso" || sv.Auth == "mixed") {
+				// "/" answers with the sign-in redirect, which the proxy asks the management for on every request
+				// without a session: all SSO services failing together (and only they) is one cause, not one each
+				path = append(path, "auth:"+sv.Cluster)
+			}
 			path = append(path, "svc:"+sv.Domain)
 			pl.add(p, &Task{Spec: checks.Spec{ID: "svc:" + sv.Domain, Kind: checks.HTTP, Target: "https://" + sv.Domain + "/", Interval: 120},
 				Kind: KService, Name: sv.Domain, Subject: sv.Domain, Path: path})

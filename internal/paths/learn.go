@@ -241,9 +241,20 @@ func (b *Core) carry(tasks []*Task) {
 			continue
 		}
 		key, s := tk.Key(), sig(tk)
-		if old, ok := b.sigs[key]; ok && old != s && b.hist[key] != nil {
-			b.cfg.Log.Info("check measures something else now, history restarts", "check", key, "was", old, "now", s)
-			delete(b.hist, key)
+		if old, ok := b.sigs[key]; ok && old != s {
+			// parked, not dropped: at a start the first plan may lack what the probes learned (a public address,
+			// a LAN address) and the check returns to what it measured a moment later
+			if b.hist[key] != nil {
+				b.parked[key+"\x00"+old] = parkedHist{h: b.hist[key], at: time.Now()}
+				delete(b.hist, key)
+			}
+			if ph, ok := b.parked[key+"\x00"+s]; ok {
+				b.hist[key] = ph.h
+				delete(b.parked, key+"\x00"+s)
+				b.cfg.Log.Info("check measures what it did before, history back", "check", key, "now", s)
+			} else {
+				b.cfg.Log.Info("check measures something else now, history restarts", "check", key, "was", old, "now", s)
+			}
 		}
 		if b.hist[key] == nil {
 			if ks := orphans[s]; len(ks) > 0 {
@@ -260,7 +271,18 @@ func (b *Core) carry(tasks []*Task) {
 			delete(b.sigs, k)
 		}
 	}
+	for k, ph := range b.parked {
+		if time.Since(ph.at) > 24*time.Hour {
+			delete(b.parked, k)
+		}
+	}
 	b.dirty = true
+}
+
+// parkedHist: the history of a check while it measures something else (see carry).
+type parkedHist struct {
+	h  *history
+	at time.Time
 }
 
 // move hands one check's history, series and routes to its new key (lock held).

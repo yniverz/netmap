@@ -120,6 +120,8 @@ func (l Labeler) Label(c string) string {
 		return rest
 	case "proxy":
 		return "reverse proxy " + rest
+	case "auth":
+		return "NetBird SSO sign-in (" + rest + ")"
 	case "backend":
 		i := strings.LastIndex(rest, ":")
 		if h := l.T.HostByAddr(rest[:max(i, 0)]); h != nil {

@@ -651,3 +651,114 @@ func TestRetireRefused(t *testing.T) {
 		}
 	}
 }
+
+// all services behind NetBird SSO failing together while the others through the same proxy answer: one problem
+// (the sign-in, which asks the management), not one per service
+func TestSSOServicesFailingTogetherAreOneProblem(t *testing.T) {
+	b, n := testCore(t)
+	b.mu.Lock()
+	b.topo.Services = append(b.topo.Services, &Service{Domain: "ops.example.com", Cluster: "main.proxy.example", Mode: "http",
+		Auth: "sso", Monitor: true, Instance: []string{"proxyhost"}, Backend: &Backend{Host: "apps", Addr: "10.10.4.20", Port: 9100, Proto: "http"}})
+	b.topo.Index()
+	b.replan()
+	sso := 0
+	for _, tk := range b.tasks {
+		if tk.Kind != KService {
+			continue
+		}
+		has := slices.Contains(tk.Path, "auth:main.proxy.example")
+		if want := tk.Subject == "admin.example.com" || tk.Subject == "ops.example.com"; has != want {
+			t.Fatalf("%s: auth component %v, want %v", tk.Key(), has, want)
+		}
+		if has {
+			sso++
+		}
+	}
+	b.mu.Unlock()
+	if sso == 0 {
+		t.Fatal("no SSO service checks planned")
+	}
+	now := time.Now().Add(-time.Hour)
+	for range 3 { // they worked before
+		now = now.Add(time.Minute)
+		feed(b, now, func(*Task) bool { return false })
+		b.Evaluate(context.Background(), now)
+	}
+	fail := func(tk *Task) bool { return slices.Contains(tk.Path, "auth:main.proxy.example") }
+	for range 8 {
+		now = now.Add(time.Minute)
+		feed(b, now, fail)
+		b.Evaluate(context.Background(), now)
+	}
+	var down []*Problem
+	for _, p := range b.problems {
+		if p.Kind == PDown {
+			down = append(down, p)
+		}
+	}
+	if len(down) != 1 || !slices.Contains(down[0].Components, "auth:main.proxy.example") {
+		t.Fatalf("want one problem on the SSO sign-in, got %d: %+v", len(down), down)
+	}
+	if len(n.msgs) != 1 || !strings.Contains(n.msgs[0], "NetBird SSO sign-in (main.proxy.example) down") {
+		t.Fatalf("one message naming the sign-in: %q", n.msgs)
+	}
+}
+
+// a check that measures something else for a moment (at a start, before the probes' facts are back) gets its
+// history back when it returns
+func TestParkedHistoryComesBack(t *testing.T) {
+	b, _ := testCore(t)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var tk *Task
+	for _, x := range b.tasks {
+		if !x.Trace && x.Kind != KReport && x.Spec.Kind == checks.Ping {
+			tk = x
+			break
+		}
+	}
+	key := tk.Key()
+	h := &history{Base: 12, EverOK: true}
+	b.hist[key] = h
+	tasks := make([]*Task, 0, len(b.tasks))
+	for _, x := range b.tasks {
+		tasks = append(tasks, x)
+	}
+	b.carry(tasks)
+	target := tk.Spec.Target
+	tk.Spec.Target = "other.example.net"
+	b.carry(tasks)
+	if b.hist[key] == h {
+		t.Fatal("measuring something else must not keep the old history")
+	}
+	tk.Spec.Target = target
+	b.carry(tasks)
+	if b.hist[key] != h {
+		t.Fatal("the history must come back with the old measurement")
+	}
+}
+
+// a slowdown's cause narrowing or widening is no news; moving elsewhere is; an outage narrowing is
+func TestUpdateOnlyWhenTheCauseMoves(t *testing.T) {
+	for _, tc := range []struct {
+		kind  string
+		comps []string
+		want  bool
+	}{
+		{PLatency, []string{"uplink:c"}, false},
+		{PLatency, []string{"uplink:b"}, true},
+		{PDown, []string{"uplink:c"}, true},
+	} {
+		b, _ := testCore(t)
+		b.cfg.NotifyLatency = 500
+		old := time.Now().Add(-time.Hour)
+		p := &Problem{ID: 1, Kind: tc.kind, State: Open, Notified: true, NotifiedAt: old, FirstSeen: old, StableSince: old,
+			Opened: old, LastSeen: old, Held: 900, Components: []string{"uplink:c", "lan:c"}, Explains: []string{"k|c1"}}
+		p.sentComps = p.Components
+		b.problems = []*Problem{p}
+		msgs := b.advance([]Suspect{{Kind: tc.kind, Components: tc.comps, Explains: []string{"k|c1"}}}, time.Now())
+		if got := len(msgs) == 1 && strings.Contains(msgs[0], "Now: "); got != tc.want {
+			t.Errorf("%s %v: update sent %v, want %v (%q)", tc.kind, tc.comps, got, tc.want, msgs)
+		}
+	}
+}

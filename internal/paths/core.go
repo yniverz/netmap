@@ -138,11 +138,12 @@ type Core struct {
 	rules    map[string]Rule
 	peerKey  string
 	lastID   int64
-	macs     map[string]macSeen // MAC -> address, from the probes' neighbour tables
-	sigs     map[string]string  // check key -> what it measures (to keep history across renames)
-	pubMode  map[string]string  // site -> learned way to test its public address
-	skip     map[string]string  // check key -> why it is no longer run
-	noEcho   map[string]bool    // routers that never answer pings
+	macs     map[string]macSeen    // MAC -> address, from the probes' neighbour tables
+	sigs     map[string]string     // check key -> what it measures (to keep history across renames)
+	parked   map[string]parkedHist // key + "\x00" + sig -> history while the check measures something else
+	pubMode  map[string]string     // site -> learned way to test its public address
+	skip     map[string]string     // check key -> why it is no longer run
+	noEcho   map[string]bool       // routers that never answer pings
 	evalAt   time.Time
 
 	sumMu    sync.Mutex // the check list's summaries, cached for a minute
@@ -168,7 +169,7 @@ func New(cfg Config) (*Core, error) {
 	b := &Core{cfg: cfg, tasks: map[string]*Task{}, byProbe: map[string][]*Task{}, probes: map[string]*probeState{},
 		hist: map[string]*history{}, series: map[string]*tsdb.Series{}, routes: map[string][]RouteEntry{},
 		verdicts: map[string]Verdict{}, rules: map[string]Rule{}, started: time.Now(),
-		macs: map[string]macSeen{}, sigs: map[string]string{}, pubMode: map[string]string{}, skip: map[string]string{}, noEcho: map[string]bool{}}
+		macs: map[string]macSeen{}, sigs: map[string]string{}, parked: map[string]parkedHist{}, pubMode: map[string]string{}, skip: map[string]string{}, noEcho: map[string]bool{}}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "series"), 0o700); err != nil {
 		return nil, err
 	}
@@ -669,8 +670,10 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 			// open but quiet so far (below the notify limit, or muted) – now it counts
 			msgs = append(msgs, b.message(p, "open", now))
 			p.Notified, p.NotifiedAt, p.sentComps = true, now, p.Components
-		} else if p.State == Open && p.Notified && !slices.Equal(p.Components, p.sentComps) && now.Sub(p.NotifiedAt) >= 10*time.Minute && !p.Silent {
-			// the cause changed (narrowed or widened) – not just its size
+		} else if p.State == Open && p.Notified && !slices.Equal(p.Components, p.sentComps) && now.Sub(p.NotifiedAt) >= 10*time.Minute && !p.Silent &&
+			(p.Kind == PDown || !overlaps(p.Components, p.sentComps)) {
+			// the cause changed – an outage also when it narrows or widens; a slowdown or loss only when it moved
+			// somewhere else (which of its alternatives it is changes all the time and isn't news)
 			msgs = append(msgs, b.message(p, "update", now))
 			p.NotifiedAt, p.sentComps = now, p.Components
 		}
@@ -787,7 +790,11 @@ func (b *Core) bigJump(s Suspect) bool {
 // stillShifted: a latency problem's paths are still at least half its peak above where they were when it began –
 // it went away because the normal level caught up, not because the paths got faster again.
 func (b *Core) stillShifted(p *Problem) bool {
-	if p.Peak <= 0 {
+	peak := p.Peak
+	if p.Held > 0 {
+		peak = p.Held // a spike doesn't set what "half of it" means
+	}
+	if peak <= 0 {
 		return false
 	}
 	var shifts []float64
@@ -800,7 +807,7 @@ func (b *Core) stillShifted(p *Problem) bool {
 		return false
 	}
 	sort.Float64s(shifts)
-	return shifts[len(shifts)/2] >= p.Peak/2
+	return shifts[len(shifts)/2] >= peak/2
 }
 
 // routeChanges: traceroutes through the suspect's components (or of its failing checks) that changed from 15 min
@@ -1013,12 +1020,14 @@ func (b *Core) send(ctx context.Context, msg string) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	err := b.cfg.Notifier.Send(cctx, msg)
+	first, _, _ := strings.Cut(msg, "\n")
 	b.mu.Lock()
 	if err != nil {
 		b.notifyEr = err.Error()
-		b.cfg.Log.Warn("notification failed", "err", err)
+		b.cfg.Log.Warn("notification failed", "err", err, "msg", first)
 	} else {
 		b.notifyOK, b.notifyEr = time.Now(), ""
+		b.cfg.Log.Info("notification sent", "msg", first)
 	}
 	b.mu.Unlock()
 }

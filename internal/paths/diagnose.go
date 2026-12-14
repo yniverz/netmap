@@ -242,7 +242,7 @@ func cover(kind string, bad map[string][]string, cleared func(c, k string) bool)
 // rank orders alternatives: the broad, physical causes first (an uplink before the router box behind it),
 // configuration last.
 func rank(c string) int {
-	order := []string{"uplink:", "route:", "mesh:", "gw:", "lan:", "proxy:", "box:", "probe:", "backend:", "anchor:", "svc:", "x:", "check:"}
+	order := []string{"uplink:", "route:", "mesh:", "gw:", "lan:", "proxy:", "auth:", "box:", "probe:", "backend:", "anchor:", "svc:", "x:", "check:"}
 	for i, p := range order {
 		if strings.HasPrefix(c, p) {
 			return i
