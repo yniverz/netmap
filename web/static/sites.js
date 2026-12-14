@@ -316,19 +316,85 @@ function overviewPanel() {
     S.probes.map(p => `<tr><td><span class="dot bg-${p.silent ? 'down' : 'ok'}"></span>${esc(p.name)}${p.core ? ' <span class="muted">(core)</span>' : ''}</td><td>${esc(siteLabel(p.site) || '–')}</td><td>${p.core ? 'built in' : esc(ago(p.last_seen))}</td><td>${p.tasks || 0}</td></tr>`).join('') + `</table>`;
   return h;
 }
+// A problem as pictures: one chart of every failing path – how far above its normal level (latency), how much it
+// lost (loss) or when it answered (down) – with the time it was pending and open shaded; then one row per path:
+// a link to it, where it is measured from, its own small chart and how it is now.
+const PCOL = ['#5B9BD5', '#EF9F27', '#D4537E', '#5DCAA5', '#9B8CF0', '#97C459', '#F0997B', '#4FC3D9', '#E2C044', '#C77DD6'];
+function probVal(kind, pt, base) { // the value a point shows: ms above normal, loss %, or null (no answer / no data)
+  if (!pt || !pt.n) return null;
+  if (kind === 'loss') return pt.loss * 100;
+  if (kind === 'down') return pt.ok > 0 ? 1 : 0;
+  return pt.ok > 0 && base > 0 ? pt.med - base : null;
+}
+function probChart(v, W, H, only) { // only: one path (its small chart), else all
+  const p = v.problem, kind = p.kind, t0 = Date.parse(v.from), t1 = Date.parse(v.to), L = only ? 2 : 44, B = only ? 2 : 18, T = only ? 2 : 8;
+  const paths = only ? [only] : v.paths, x = t => L + (t - t0) / (t1 - t0) * (W - L - 4);
+  const pend = Date.parse(p.first_seen), opened = p.opened ? Date.parse(p.opened) : null, end = p.closed ? Date.parse(p.closed) : t1;
+  let s = `<svg viewBox="0 0 ${W} ${H}" ${only ? `width="${W}" height="${H}"` : ''} class="pchart">`;
+  // when it was a problem: pending (light), open (stronger)
+  s += `<rect class="pband pend" x="${x(pend).toFixed(1)}" y="${T}" width="${Math.max(1, x(opened || end) - x(pend)).toFixed(1)}" height="${H - B - T}"><title>pending</title></rect>`;
+  if (opened) s += `<rect class="pband open" x="${x(opened).toFixed(1)}" y="${T}" width="${Math.max(1, x(end) - x(opened)).toFixed(1)}" height="${H - B - T}"><title>open${p.closed ? '' : ' (still)'}</title></rect>`;
+  if (kind === 'down') { // one strip per path: answered (green), no answer (red)
+    const rh = Math.min(18, (H - B - T) / paths.length);
+    paths.forEach((pp, i) => { const y = T + i * rh, step = (pp.step || 60) * 1000;
+      for (const pt of pp.points || []) { const val = probVal(kind, pt, pp.base); if (val === null) continue;
+        const t = Date.parse(pt.t); s += `<rect x="${x(t).toFixed(1)}" y="${(y + 1).toFixed(1)}" width="${Math.max(1, x(t + step) - x(t)).toFixed(1)}" height="${(rh - 2).toFixed(1)}" class="${val ? 'gok' : 'gdown'}"/>`; }
+      if (!only) s += `<text class="plbl" x="${L - 4}" y="${(y + rh / 2 + 3).toFixed(1)}" text-anchor="end">${i + 1}</text>`; });
+  } else {
+    const vals = paths.flatMap(pp => (pp.points || []).map(pt => probVal(kind, pt, pp.base)).filter(v => v !== null)).sort((a, b) => a - b);
+    // the scale fits most paths: the median of the paths' own highs (a path far above the rest is clipped, marked ▲)
+    const highs = paths.map(pp => { const vs = (pp.points || []).map(pt => probVal(kind, pt, pp.base)).filter(v => v !== null).sort((a, b) => a - b);
+      return vs.length ? vs[Math.min(vs.length - 1, Math.floor(vs.length * 0.97))] : 0; }).sort((a, b) => a - b);
+    const lo = Math.min(0, vals.length ? vals[Math.floor(vals.length * 0.02)] : 0), hi = Math.max(kind === 'loss' ? 5 : 2, (highs[Math.floor((highs.length - 1) / 2)] || 1) * 1.3);
+    const y = val => T + (hi - Math.max(lo, Math.min(hi, val))) / (hi - lo) * (H - B - T);
+    if (!only) { // axis: zero = normal, a few steps
+      for (const g of [lo, 0, hi / 2, hi]) if (g >= lo) s += `<line class="pgrid${g === 0 ? ' zero' : ''}" x1="${L}" x2="${W - 4}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}"/><text class="plbl" x="${L - 4}" y="${(y(g) + 3).toFixed(1)}" text-anchor="end">${kind === 'loss' ? g.toFixed(0) + '%' : (g > 0 ? '+' : '') + fmtMs(g)}</text>`;
+    } else s += `<line class="pgrid zero" x1="0" x2="${W}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}"/>`;
+    paths.forEach((pp, i) => { let d = '', prev = null, step = (pp.step || 60) * 1000;
+      const col = only ? PCOL[v.paths.indexOf(only) % PCOL.length] : PCOL[i % PCOL.length];
+      let clip = '', lastClip = -1e9;
+      for (const pt of pp.points || []) { const t = Date.parse(pt.t), val = probVal(kind, pt, pp.base);
+        if (val === null) { prev = null; continue; }
+        d += (prev !== null && t - prev <= step * 1.5 ? 'L' : 'M') + x(t).toFixed(1) + ',' + y(val).toFixed(1); prev = t;
+        if (!only && val > hi && x(t) - lastClip > 8) { lastClip = x(t); clip += `<path d="M${(x(t) - 3).toFixed(1)},${(T + 5).toFixed(1)}L${x(t).toFixed(1)},${T.toFixed(1)}L${(x(t) + 3).toFixed(1)},${(T + 5).toFixed(1)}Z" fill="${col}"><title>${esc(pp.name)}: ${kind === 'loss' ? val.toFixed(0) + ' %' : '+' + fmtMs(val)} (above the scale)</title></path>`; } }
+      s += clip;
+      s += `<path d="${d}" fill="none" stroke="${col}" stroke-width="${only ? 1.4 : 1.6}" stroke-linejoin="round"><title>${esc(pp.name)} · from ${esc(pp.probe)}</title></path>`; });
+  }
+  if (!only) { // time labels: start, problem began, end
+    const tl = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    for (const t of [t0, pend, t1]) s += `<text class="plbl" x="${Math.min(W - 30, Math.max(L, x(t))).toFixed(1)}" y="${H - 4}" text-anchor="middle">${tl(t)}</text>`;
+  }
+  return s + '</svg>';
+}
+const compHref = c => { const [k, r] = c.split(/:(.*)/); if (['uplink', 'lan', 'gw', 'isp'].includes(k)) return '#site=' + encodeURIComponent(r); if (k === 'box' || k === 'backend') return '#host=' + encodeURIComponent(r); if (k === 'probe') { const pr = S.probes.find(x => x.name === r); return pr?.site ? '#site=' + encodeURIComponent(pr.site) : ''; } return ''; };
 async function problemPanel(id) {
-  let p = S.problems.find(x => String(x.id) === id);
+  let v;
+  try { v = await get('api/v1/problem-view?id=' + encodeURIComponent(id)); } catch (e) { v = null; }
+  let p = v?.problem || S.problems.find(x => String(x.id) === id);
   if (!p) { const all = await get('api/v1/problems?days=30'); p = all.find(x => String(x.id) === id); }
   if (!p) return `<h2>Problem #${esc(id)}</h2><div class="empty-note">Not found (older than 30 days?).</div>`;
+  p.components ||= []; p.explains ||= [];
   let h = `<div class="muted"><a class="lnk" href="#">← overview</a></div><h2>${KIND_ICON[p.kind] || ''} ${esc(p.title)}</h2>`;
-  h += `<dl class="kv"><dt>state</dt><dd>${esc(p.state)}${p.outcome ? ' · ' + esc(p.outcome) : ''}${p.silent ? ' (not notified' + (p.quiet ? ': ' + esc(p.quiet) : '') + ')' : ''}</dd><dt>first seen</dt><dd>${time(p.first_seen)}</dd>` +
-    (p.opened ? `<dt>opened</dt><dd>${time(p.opened)}</dd>` : '') + (p.closed ? `<dt>closed</dt><dd>${time(p.closed)}</dd>` : `<dt>last seen</dt><dd>${ago(p.last_seen)}</dd>`) +
-    `<dt>seen from</dt><dd>${esc((p.from || []).join(', ') || '–')}</dd></dl>`;
-  h += `<h3>Cause${p.components.length > 1 ? ' (one of these – nothing measured can tell them apart)' : ''}</h3><ul class="ev">${p.components.map(c => `<li>${esc(p.labels?.[c] || c)} <span class="muted mono">${esc(c)}</span></li>`).join('')}</ul>`;
+  h += `<div class="pmeta"><span class="tag ${esc(p.state)}">${esc(p.state === 'closed' && p.outcome ? p.outcome : p.state)}</span>${p.silent ? `<span class="tag silent">not notified${p.quiet ? ': ' + esc(p.quiet) : ''}</span>` : ''}` +
+    `<span class="muted">since ${time(p.first_seen)}${p.opened ? ' · open ' + time(p.opened).split(', ').pop() : ''}${p.closed ? ' · until ' + time(p.closed).split(', ').pop() : ' · last seen ' + ago(p.last_seen)}${p.from?.length ? ' · seen from ' + esc(p.from.join(', ')) : ''}</span></div>`;
+  // cause: what it could be, each a link where there is a page for it
+  h += `<div class="pcause"><span class="muted">${p.components.length > 1 ? 'one of' : 'cause'}</span>${p.components.map(c => { const href = compHref(c), lb = esc(p.labels?.[c] || c);
+    return href ? `<a class="chip" href="${href}" title="${esc(c)}">${lb}</a>` : `<span class="chip" title="${esc(c)}">${lb}</span>`; }).join(p.components.length > 1 ? '<span class="muted">or</span>' : '')}</div>`;
+  if (v?.paths?.length) {
+    const unit = p.kind === 'loss' ? 'loss %' : p.kind === 'down' ? 'answered (green) / no answer (red)' : 'ms above each path\'s normal level';
+    h += `<h3>What it looks like <span class="muted">· ${unit} · shaded: pending, then open</span></h3><div class="chart">${probChart(v, 440, p.kind === 'down' ? Math.max(90, 26 + v.paths.length * 18) : 190)}</div>`;
+    h += `<h3>Failing paths (${p.explains.length})</h3><div class="ppaths">` + v.paths.map((pp, i) => {
+      const now = pp.state === 'down' ? 'no answer' : pp.med && pp.base ? `${pp.med - pp.base >= 0 ? '+' : ''}${fmtMs(pp.med - pp.base)} <span class="muted">(normal ${fmtMs(pp.base)})</span>` : esc(pp.state || '–');
+      return `<a class="prow" href="#check=${encodeURIComponent(pp.key)}" title="${esc(pp.name + ' · from ' + (pp.probe || '–'))}"><span class="sw" style="background:${PCOL[i % PCOL.length]}"></span>` +
+        `<span class="pn2">${p.kind === 'down' ? `<span class="muted">${i + 1}</span> ` : ''}${esc(pp.name)}<span class="muted"> · from ${esc(pp.probe || '–')}</span></span>` +
+        `<span class="pline">${probChart(v, 140, 24, pp)}<span class="pnow"><span class="dot bg-${stCls(pp.state)}"></span>${now}</span></span></a>`; }).join('') +
+      (p.explains.length > v.paths.length ? `<div class="muted">… and ${p.explains.length - v.paths.length} more</div>` : '') + `</div>`;
+  } else {
+    h += `<h3>Failing paths (${p.explains.length})</h3><ul class="ev">${p.explains.slice(0, 60).map(k => `<li><a class="lnk" href="#check=${encodeURIComponent(k)}">${esc(k.replace('|', ' · from '))}</a></li>`).join('')}</ul>`;
+  }
   if (p.routes?.length) h += `<h3>Route changes around its start</h3><ul class="ev">${p.routes.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`;
   const ev = (p.evidence || []).filter(e => !(p.routes || []).includes(e));
-  if (ev.length) h += `<h3>Evidence</h3><ul class="ev">${ev.map(e => `<li>${esc(e)}</li>`).join('')}</ul>`;
-  h += `<h3>Failing paths (${p.explains.length})</h3><ul class="ev">${p.explains.slice(0, 60).map(k => `<li><a class="lnk" href="#check=${encodeURIComponent(k)}">${esc(k.replace('|', ' · from '))}</a></li>`).join('')}</ul>`;
+  if (ev.length) h += `<details class="pev"><summary>Evidence as text (${ev.length})</summary><ul class="ev">${ev.map(e => `<li>${esc(e)}</li>`).join('')}</ul></details>`;
   h += `<h3>Silence</h3><div class="filters">${p.components.map(c => `<button class="small" data-mute="${esc(c)}">mute ${esc((p.labels?.[c] || c).slice(0, 40))} 24 h</button>`).join('')}</div>`;
   return h;
 }

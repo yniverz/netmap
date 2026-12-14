@@ -229,3 +229,26 @@ body.wide #lq{flex:1;min-width:0}
 #geoInfo{margin-top:8px;font-size:12.5px;display:flex;flex-direction:column;gap:3px}
 #geoInfo .gi-h{font-weight:600;margin-top:6px}
 #geoInfo .gi-row .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:0}
+/* problem page: chart of the failing paths, one row per path */
+.pmeta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;margin:4px 0 8px}
+.pcause{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;margin:6px 0 4px}
+.pcause .chip{border:1px solid var(--border2);border-radius:999px;padding:2px 10px;color:var(--text);text-decoration:none}
+.pcause a.chip:hover{border-color:var(--accent);color:var(--accent)}
+.pchart{display:block;width:100%;height:auto}
+.pchart .pband.pend{fill:var(--warn);opacity:.08}
+.pchart .pband.open{fill:var(--warn);opacity:.18}
+.pchart .pgrid{stroke:var(--border);stroke-width:1}
+.pchart .pgrid.zero{stroke:var(--muted);stroke-dasharray:3 3}
+.pchart .plbl{fill:var(--muted);font-size:10px}
+.pchart .gok{fill:var(--on);opacity:.75}
+.pchart .gdown{fill:var(--bad)}
+.ppaths{display:flex;flex-direction:column;border-top:1px solid var(--border)}
+.prow{display:grid;grid-template-columns:10px minmax(0,1fr);grid-template-rows:auto auto;gap:2px 8px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--border);color:var(--text);text-decoration:none;font-size:12.5px}
+.prow .pline{grid-column:2;display:flex;align-items:center;gap:10px}
+.prow:hover{background:var(--accent-bg)}
+.prow .sw{width:10px;height:10px;border-radius:3px}
+.prow .pn2{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prow .pnow{font-variant-numeric:tabular-nums;white-space:nowrap}
+.prow .pchart{width:140px;flex:none}
+.pev{margin-top:10px;font-size:12px}
+.pev summary{cursor:pointer;color:var(--muted)}

@@ -202,6 +202,11 @@ reports it as silent.
   meeting, arrows in the direction the routes run (a lane used both ways gets arrows both ways); hover follows routes,
   a click on a site or stop keeps them highlighted (hover rests) until a click elsewhere or on it again; pinch or
   ctrl + scroll zooms inside the map, drag or scroll moves it, + / − / fit buttons.
+- **Problem** (`#problem=<id>`, `GET /api/v1/problem-view?id=`): the cause as chips (linked to the site / host), one
+  chart of every failing path from before it began to its end – ms above each path's normal level (latency; the scale
+  fits most paths, one far above is clipped and marked ▲), loss % (loss) or answered / no answer (down) – with the
+  pending and open time shaded; then one linked row per path with its own small chart and its value now; the evidence
+  as text folded away.
 - **Problems**: history. **Config**: the 0.x NetBird map (peers, groups, policies, …) unchanged.
 
 ## Where routers are

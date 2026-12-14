@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yniverz/netmap/internal/checks"
+	"github.com/yniverz/netmap/internal/tsdb"
 )
 
 // ---- probe protocol (on the main port and the peer port) ----
@@ -110,6 +111,15 @@ func (b *Core) UIRoutes(mux *http.ServeMux, write func(http.ResponseWriter, *htt
 			return
 		}
 		writeJSON(w, map[string]any{"step": int(step.Seconds()), "points": pts})
+	})
+	mux.HandleFunc("GET /api/v1/problem-view", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+		v, ok := b.ProblemView(id, time.Now())
+		if !ok {
+			http.Error(w, "no such problem", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, v)
 	})
 	mux.HandleFunc("GET /api/v1/problems", func(w http.ResponseWriter, r *http.Request) {
 		days, _ := strconv.Atoi(r.URL.Query().Get("days"))
@@ -511,6 +521,85 @@ func (b *Core) Series(key string, from, to time.Time) (any, time.Duration, error
 		return nil, 0, errNoCheck
 	}
 	return s.Read(from, to)
+}
+
+// ProblemPath is one failing path of a problem with its history around the problem's time.
+type ProblemPath struct {
+	Key    string       `json:"key"`
+	Name   string       `json:"name"`
+	Probe  string       `json:"probe"`
+	Kind   string       `json:"kind"`             // check kind: ping, tcp, http, …
+	Base   float64      `json:"base,omitempty"`   // its normal level (ms) when it joined the problem, else now
+	State  string       `json:"state"`            // its verdict now
+	Med    float64      `json:"med,omitempty"`    // its median now
+	Points []tsdb.Point `json:"points,omitempty"` // from From to To
+	Step   int          `json:"step,omitempty"`   // seconds per point
+}
+
+// ProblemViewData is GET /api/v1/problem-view: a problem with every failing path's history around its time.
+type ProblemViewData struct {
+	Problem *Problem      `json:"problem"`
+	From    time.Time     `json:"from"`
+	To      time.Time     `json:"to"`
+	Paths   []ProblemPath `json:"paths"`
+}
+
+// ProblemView: the problem with the history of its failing paths, from a while before it began (at least an hour,
+// or half its length) to its end plus a while (or now).
+func (b *Core) ProblemView(id int64, now time.Time) (ProblemViewData, bool) {
+	b.mu.RLock()
+	var p *Problem
+	for _, q := range append(append([]*Problem(nil), b.problems...), b.recent...) {
+		if q.ID == id {
+			p = q
+		}
+	}
+	if p == nil {
+		b.mu.RUnlock()
+		return ProblemViewData{}, false
+	}
+	end := now
+	if !p.Closed.IsZero() {
+		end = p.Closed
+	}
+	span := end.Sub(p.FirstSeen)
+	from := p.FirstSeen.Add(-max(time.Hour, span/2))
+	to := now
+	if !p.Closed.IsZero() {
+		if t := p.Closed.Add(max(15*time.Minute, span/4)); t.Before(now) {
+			to = t
+		}
+	}
+	v := ProblemViewData{Problem: p, From: from, To: to}
+	keys := p.Explains
+	if len(keys) > 40 {
+		keys = keys[:40]
+	}
+	for _, k := range keys {
+		pp := ProblemPath{Key: k, Name: k, Base: p.StartBase[k]}
+		if tk := b.tasks[k]; tk != nil {
+			pp.Name, pp.Probe, pp.Kind = tk.Name, tk.Probe, tk.Spec.Kind
+		}
+		if vd, ok := b.verdicts[k]; ok {
+			pp.State, pp.Med = vd.State, vd.Med
+			if pp.Base == 0 {
+				pp.Base = vd.Base
+			}
+		}
+		if pp.Base == 0 && b.hist[k] != nil {
+			pp.Base = b.hist[k].Base
+		}
+		v.Paths = append(v.Paths, pp)
+	}
+	b.mu.RUnlock()
+	for i := range v.Paths { // series reads lock on their own
+		if pts, step, err := b.Series(v.Paths[i].Key, from, to); err == nil {
+			if list, ok := pts.([]tsdb.Point); ok {
+				v.Paths[i].Points, v.Paths[i].Step = list, int(step.Seconds())
+			}
+		}
+	}
+	return v, true
 }
 
 type apiErr string

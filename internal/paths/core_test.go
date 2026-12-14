@@ -431,3 +431,24 @@ func TestPendingQuietWithoutMark(t *testing.T) {
 		t.Fatalf("want only the down problem visible, got %d", len(v))
 	}
 }
+
+func TestProblemView(t *testing.T) {
+	b, _, run, latency, _ := shiftScenario(t, false)
+	run(50)
+	p := latency()
+	if p == nil {
+		t.Fatal("no latency problem")
+	}
+	v, ok := b.ProblemView(p.ID, time.Now())
+	if !ok || len(v.Paths) == 0 || v.Problem != p || !v.From.Before(p.FirstSeen) {
+		t.Fatalf("view: ok=%v paths=%d from=%v first=%v", ok, len(v.Paths), v.From, p.FirstSeen)
+	}
+	for _, pp := range v.Paths {
+		if pp.Base <= 0 || pp.Name == "" || pp.Probe == "" {
+			t.Fatalf("path without base/name/probe: %+v", pp)
+		}
+	}
+	if _, ok := b.ProblemView(99999, time.Now()); ok {
+		t.Fatal("unknown id must not be found")
+	}
+}
