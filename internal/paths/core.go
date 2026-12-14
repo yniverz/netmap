@@ -650,7 +650,9 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 			p.Silent = true
 		}
 		if p.Kind == PLoss || p.Kind == PLatency {
-			p.Peak = max(p.Peak, b.peakOf(s))
+			cur := b.peakOf(s)
+			p.Peak = max(p.Peak, cur)
+			p.Held = max(p.Held, p.hold(now, cur))
 		}
 		p.Quiet = b.quietWhy(p)
 		if p.Quiet != "" {
@@ -681,7 +683,7 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 				p.State, p.Closed, p.Detail, p.Outcome = Closed, now, fmt.Sprintf(" (merged into #%d)", into.ID), "merged"
 				b.recent = append(b.recent, p)
 				b.logProblem(p)
-				if p.Notified && !into.Notified && into.State == Open {
+				if p.Notified && !into.Notified && into.State == Open && b.quietWhy(into) == "" {
 					into.Notified, into.NotifiedAt = true, now
 				}
 			}
@@ -697,7 +699,8 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 			if p.Kind == PLatency && b.stillShifted(p) {
 				p.Outcome = "new normal"
 			}
-			if p.Notified {
+			// not for one below the limits (sent before they applied, or by the old peak that counted spikes)
+			if p.Notified && b.quietWhy(p) == "" {
 				msgs = append(msgs, b.message(p, "closed", now))
 			}
 			b.recent = append(b.recent, p)
@@ -716,7 +719,8 @@ func (b *Core) advance(sus []Suspect, now time.Time) []string {
 }
 
 // quietWhy: why a problem is shown but not sent ("" = it is sent): loss problems with QuietLoss, latency
-// problems below NotifyLatency ms above normal (at their worst so far). Outages and certificates always go out.
+// problems below NotifyLatency ms above normal (the most they kept for HeldFor so far, see Problem.Held).
+// Outages and certificates always go out.
 func (b *Core) quietWhy(p *Problem) string {
 	switch p.Kind {
 	case PLoss:
@@ -724,8 +728,8 @@ func (b *Core) quietWhy(p *Problem) string {
 			return "loss is not notified"
 		}
 	case PLatency:
-		if b.cfg.NotifyLatency > 0 && p.Peak < b.cfg.NotifyLatency {
-			return fmt.Sprintf("below +%.0f ms", b.cfg.NotifyLatency)
+		if b.cfg.NotifyLatency > 0 && p.Held < b.cfg.NotifyLatency {
+			return fmt.Sprintf("below +%.0f ms for %.0f min", b.cfg.NotifyLatency, HeldFor.Minutes())
 		}
 	}
 	return ""
@@ -878,21 +882,31 @@ func routeDiff(old, cur []checks.Hop) string {
 	return "same hops, other answers"
 }
 
+// peakOf: the suspect's size now – the median (the lower one of an even count) of its paths' loss %, or of their
+// extra ms. Latency comes from ping/TCP paths when it has any: an HTTP check also carries the server's time (a
+// sign-in that hangs for seconds), which says nothing about the way there.
 func (b *Core) peakOf(s Suspect) float64 {
-	var vals []float64
+	var vals, web []float64
 	for _, k := range s.Explains {
 		v := b.verdicts[k]
-		if s.Kind == PLoss {
+		switch {
+		case s.Kind == PLoss:
 			vals = append(vals, v.LossPct)
-		} else if v.Base > 0 {
+		case v.Base <= 0:
+		case b.tasks[k] != nil && b.tasks[k].Spec.Kind == checks.HTTP:
+			web = append(web, v.Med-v.Base)
+		default:
 			vals = append(vals, v.Med-v.Base)
 		}
+	}
+	if len(vals) == 0 {
+		vals = web
 	}
 	if len(vals) == 0 {
 		return 0
 	}
 	sort.Float64s(vals)
-	return vals[len(vals)/2]
+	return vals[(len(vals)-1)/2]
 }
 
 func (b *Core) detail(s Suspect) string {

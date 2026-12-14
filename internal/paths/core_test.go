@@ -408,16 +408,127 @@ func TestNotifyLatencyLimit(t *testing.T) {
 	}
 }
 
+// the notify limit counts only what lasts: a spike of seconds (an HTTP check hanging) doesn't send anything, a
+// slowdown that stays 5 min past the limit does
+func TestNotifyLatencyLimitNeedsItToLast(t *testing.T) {
+	b, n := testCore(t)
+	b.cfg.NotifyLatency = 500
+	now := time.Now().Add(-6 * time.Hour)
+	feedMed(b, now, func(*Task) float64 { return 8 })
+	b.mu.Lock()
+	for _, h := range b.hist {
+		h.Base, h.Spread = 8, 0.1
+	}
+	b.mu.Unlock()
+	extra := 0.0
+	run := func(minutes int) {
+		for range minutes {
+			now = now.Add(time.Minute)
+			feedMed(b, now, func(tk *Task) float64 {
+				if !slices.Contains(tk.Path, "uplink:v") {
+					return 8
+				}
+				return 8 + extra
+			})
+			b.Evaluate(context.Background(), now)
+		}
+	}
+	latency := func() *Problem {
+		for _, p := range append(append([]*Problem{}, b.problems...), b.recent...) {
+			if p.Kind == PLatency {
+				return p
+			}
+		}
+		return nil
+	}
+	extra = 30 // a jump, opens after 10 min, quietly
+	run(15)
+	p := latency()
+	if p == nil || p.State != Open || !p.Silent || len(n.msgs) != 0 {
+		t.Fatalf("want a quiet open problem, got %+v %q", p, n.msgs)
+	}
+	extra = 2000 // 3 min of +2 s: the 5-result median is high for ~3 rounds only
+	run(3)
+	extra = 30
+	run(6)
+	if p.Peak < 1000 || p.Held >= 500 || len(n.msgs) != 0 {
+		t.Fatalf("a short spike must not count: peak %.0f held %.0f %q", p.Peak, p.Held, n.msgs)
+	}
+	extra = 800 // stays: counts after 5 min of it in the median
+	run(4)
+	if len(n.msgs) != 0 {
+		t.Fatalf("sent before it lasted 5 min: %q", n.msgs)
+	}
+	run(6)
+	if p.Held < 500 || len(n.msgs) != 1 {
+		t.Fatalf("a lasting +800 ms is sent once: held %.0f %q", p.Held, n.msgs)
+	}
+}
+
+// a problem that was sent before the limits applied (or by a spike) and is below them now ends without a message
+func TestNoResolvedForQuietProblem(t *testing.T) {
+	b, n := testCore(t)
+	b.cfg.NotifyLatency = 500
+	b.problems = []*Problem{{ID: 1, Kind: PLatency, State: Open, Notified: true, Peak: 1982, Held: 0,
+		LastSeen: time.Now().Add(-10 * time.Minute)}}
+	if msgs := b.advance(nil, time.Now()); len(msgs) != 0 || len(b.problems) != 0 {
+		t.Fatalf("want it closed without a message, got %q (%d open), %q", msgs, len(b.problems), n.msgs)
+	}
+}
+
+// the size of a latency suspect: pings/TCP when it has any (HTTP checks carry the server's time too), the lower
+// median of an even count
+func TestPeakOfPrefersPings(t *testing.T) {
+	b, _ := testCore(t)
+	add := func(k, kind string, extra float64) {
+		b.tasks[k] = &Task{Spec: checks.Spec{ID: k, Kind: kind}}
+		b.verdicts[k] = Verdict{Base: 20, Med: 20 + extra}
+	}
+	add("ping1|x", checks.Ping, 7)
+	add("ping2|x", checks.Ping, 70)
+	add("web1|x", checks.HTTP, 2000)
+	add("web2|x", checks.HTTP, 2500)
+	add("web3|x", checks.HTTP, 1900)
+	if got := b.peakOf(Suspect{Kind: PLatency, Explains: []string{"ping1|x", "ping2|x", "web1|x", "web2|x", "web3|x"}}); got != 7 {
+		t.Fatalf("pings decide, lower median of two: want 7, got %.0f", got)
+	}
+	if got := b.peakOf(Suspect{Kind: PLatency, Explains: []string{"web1|x", "web2|x", "web3|x"}}); got != 2000 {
+		t.Fatalf("only HTTP paths: their median, want 2000, got %.0f", got)
+	}
+}
+
+func TestProblemHold(t *testing.T) {
+	p := &Problem{}
+	t0 := time.Now()
+	for i, v := range []float64{900, 900, 900, 900, 900} {
+		if h := p.hold(t0.Add(time.Duration(i)*time.Minute), v); h != 0 {
+			t.Fatalf("minute %d: younger than 5 min, want 0, got %.0f", i, h)
+		}
+	}
+	if h := p.hold(t0.Add(5*time.Minute), 900); h != 900 {
+		t.Fatalf("5 min of 900: want 900, got %.0f", h)
+	}
+	if h := p.hold(t0.Add(6*time.Minute), 40); h != 40 {
+		t.Fatalf("a drop counts at once: want 40, got %.0f", h)
+	}
+	if len(p.levels) > 7 {
+		t.Fatalf("old levels kept: %d", len(p.levels))
+	}
+}
+
 func TestQuietLossAndAlwaysDown(t *testing.T) {
 	b, _ := testCore(t)
 	b.cfg.QuietLoss, b.cfg.NotifyLatency = true, 500
 	for kind, want := range map[string]bool{PLoss: true, PLatency: true, PDown: false, "cert": false} {
-		if got := b.quietWhy(&Problem{Kind: kind, Peak: 20}) != ""; got != want {
+		if got := b.quietWhy(&Problem{Kind: kind, Peak: 20, Held: 20}) != ""; got != want {
 			t.Errorf("%s: quiet=%v, want %v", kind, got, want)
 		}
 	}
-	if b.quietWhy(&Problem{Kind: PLatency, Peak: 600}) != "" {
-		t.Error("+600 ms is above the limit: sent")
+	if b.quietWhy(&Problem{Kind: PLatency, Peak: 600, Held: 600}) != "" {
+		t.Error("+600 ms for 5 min is above the limit: sent")
+	}
+	if b.quietWhy(&Problem{Kind: PLatency, Peak: 2000, Held: 20}) == "" {
+		t.Error("a +2000 ms spike that didn't last is below the limit: quiet")
 	}
 }
 
@@ -425,7 +536,7 @@ func TestQuietLossAndAlwaysDown(t *testing.T) {
 func TestPendingQuietWithoutMark(t *testing.T) {
 	b, _ := testCore(t)
 	b.cfg.NotifyLatency = 500
-	b.problems = []*Problem{{ID: 1, Kind: PLatency, State: Pending, Peak: 9}, {ID: 2, Kind: PDown, State: Pending}}
+	b.problems = []*Problem{{ID: 1, Kind: PLatency, State: Pending, Peak: 900}, {ID: 2, Kind: PDown, State: Pending}}
 	v := b.visible()
 	if len(v) != 1 || v[0].ID != 2 {
 		t.Fatalf("want only the down problem visible, got %d", len(v))

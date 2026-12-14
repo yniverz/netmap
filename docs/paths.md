@@ -159,10 +159,13 @@ closes as "retired" (a message if it had been sent), the paths through it count 
 nothing else blamed), and the first one that answers again ends the retirement by itself ("🟢 Back: …"). The start
 page lists what is retired; `DELETE /api/v1/retired/{component}` ends it by hand. Stored as `Rule.RetiredAt`.
 
-**Notify limits** (optional): `NETMAP_NOTIFY_LATENCY_MS` sends a latency problem only once it is that many ms above
-normal at its worst (a smaller one opens on the page as "not notified", and is sent when it grows past the limit);
-`NETMAP_NOTIFY_LOSS=off` keeps loss problems off the messages. Outages and certificates are always sent. Problems
-below these limits are not shown while pending – only once they open (`Problem.Quiet` says why).
+**Notify limits** (optional): `NETMAP_NOTIFY_LATENCY_MS` sends a latency problem only once it stayed that many ms
+above normal for 5 minutes (`Problem.Held`; a smaller one opens on the page as "not notified", and is sent when it
+grows past the limit and stays there); `NETMAP_NOTIFY_LOSS=off` keeps loss problems off the messages. Outages and
+certificates are always sent. Problems below these limits are not shown while pending – only once they open
+(`Problem.Quiet` says why), and end without a "Resolved" message. A problem's size is the (lower) median of its paths'
+extra ms, from ping/TCP paths when it has any: an HTTP check also carries the server's time – a sign-in hanging for
+seconds would otherwise make a +20 ms uplink problem look like +2000 ms.
 
 ## Core watchdog
 

@@ -38,6 +38,9 @@ type Problem struct {
 	Notified    bool      `json:"notified,omitempty"`
 	NotifiedAt  time.Time `json:"notified_at,omitzero"`
 	Peak        float64   `json:"peak,omitempty"` // loss % or extra ms at its worst
+	// Held: extra ms (loss %) it kept for HeldFor at its worst – what the notify limits compare, so a single
+	// spike (an HTTP check hanging for seconds) doesn't count
+	Held float64 `json:"held,omitempty"`
 	// Outcome when closed: "resolved", "new normal" (a latency shift that stayed and became the normal level) or
 	// "merged" (part of a bigger cause)
 	Outcome string `json:"outcome,omitempty"`
@@ -47,6 +50,36 @@ type Problem struct {
 	StartBase map[string]float64 `json:"start_base,omitempty"`
 	openAfter time.Duration
 	sentComps []string
+	levels    []level // recent sizes, for Held
+}
+
+// HeldFor: how long a size has to last before it counts for the notify limits.
+const HeldFor = 5 * time.Minute
+
+type level struct {
+	t time.Time
+	v float64
+}
+
+// hold records this round's size and returns the largest size that lasted HeldFor up to now (0 while the problem
+// is younger than that): the smallest size within the last HeldFor.
+func (p *Problem) hold(now time.Time, v float64) float64 {
+	p.levels = append(p.levels, level{now, v})
+	start := now.Add(-HeldFor)
+	// keep the last level at or before the window start: it covers the window from its beginning
+	i := 0
+	for i+1 < len(p.levels) && !p.levels[i+1].t.After(start) {
+		i++
+	}
+	p.levels = p.levels[i:]
+	if p.levels[0].t.After(start) {
+		return 0
+	}
+	low := p.levels[0].v
+	for _, l := range p.levels[1:] {
+		low = min(low, l.v)
+	}
+	return low
 }
 
 // Labeler names components for people.
