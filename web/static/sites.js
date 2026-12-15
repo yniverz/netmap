@@ -186,7 +186,7 @@ function routeSeq(r) {
   const seq = [];
   let prov = '';
   const own = (site(r.from)?.ranges || []).concat(r.to ? site(r.to)?.ranges || [] : []);
-  const hops = r.hops.filter(h => h.ip && !inRanges(h.ip, own));
+  const hops = (r.hops || []).filter(h => h.ip && !inRanges(h.ip, own));
   hops.forEach((h, i) => {
     if (r.reached && i === hops.length - 1) return; // the target itself is the end node
     let key, label;
@@ -421,8 +421,8 @@ async function checkPanel(key) {
   }
   if (d.routes?.length) {
     const last = d.routes[d.routes.length - 1];
-    h += `<h3>Route (since ${time(last.first)}${d.routes.length > 1 ? `, ${d.routes.length - 1} earlier` : ''})</h3><div class="hops">${last.hops.map(x => `${String(x.ttl).padStart(2)}  ${x.ip ? esc(x.ip) + (x.rtt ? '  ' + x.rtt.toFixed(1) + ' ms' : '') + (x.name ? '  ' + esc(x.name) : '') : '*'}`).join('<br>')}</div>`;
-    if (d.routes.length > 1) h += `<details><summary class="muted">earlier routes</summary>${d.routes.slice(0, -1).reverse().map(r => `<div class="muted" style="margin-top:6px">${time(r.first)} – ${time(r.last)}</div><div class="hops">${r.hops.map(x => esc(x.ip || '*')).join(' → ')}</div>`).join('')}</details>`;
+    h += `<h3>Route (since ${time(last.first)}${d.routes.length > 1 ? `, ${d.routes.length - 1} earlier` : ''})</h3><div class="hops">${(last.hops || []).map(x => `${String(x.ttl).padStart(2)}  ${x.ip ? esc(x.ip) + (x.rtt ? '  ' + x.rtt.toFixed(1) + ' ms' : '') + (x.name ? '  ' + esc(x.name) : '') : '*'}`).join('<br>')}</div>`;
+    if (d.routes.length > 1) h += `<details><summary class="muted">earlier routes</summary>${d.routes.slice(0, -1).reverse().map(r => `<div class="muted" style="margin-top:6px">${time(r.first)} – ${time(r.last)}</div><div class="hops">${(r.hops || []).map(x => esc(x.ip || '*')).join(' → ')}</div>`).join('')}</details>`;
   }
   return h;
 }
@@ -781,7 +781,7 @@ async function checkFull(t, cs, c, W) {
   if (!d) return pageHead(t, cs, c) + `<div class="empty-note">This check is gone.</div>`;
   const v = d.verdict || {}, mine = probs.filter(p => p.explains.includes(c.key)).sort(byProblem), marks = mine.map(probMark);
   const lastOk = [...(d.recent || [])].reverse().find(o => o.ok), last = d.recent?.[d.recent.length - 1];
-  const hops = d.routes?.length ? d.routes[d.routes.length - 1].hops.length : 0;
+  const hops = d.routes?.length ? (d.routes[d.routes.length - 1].hops || []).length : 0;
   let h = pageHead(t, cs, c);
   h += `<div class="avail"><div>now<b>${last?.ok ? esc(fmtMs(last.med)) : last ? 'no answer' : '–'}</b></div><div>normal<b>${v.base ? esc(fmtMs(v.base)) : '–'}</b></div><div>loss<b>${v.loss_pct != null && v.loss_pct >= 0 ? v.loss_pct.toFixed(1) + '%' : '–'}</b></div>` +
     ['1d', '7d', '30d'].map(x => `<div>uptime ${x}<b>${pct(d.avail?.[x])}</b></div>`).join('') + (d.cert ? `<div>certificate<b>${esc(d.cert.slice(0, 10))}</b></div>` : '') + (hops ? `<div>route<b>${hops} hops</b></div>` : '') + `</div>`;
@@ -800,8 +800,8 @@ async function checkFull(t, cs, c, W) {
   if (d.recent?.length) h += `<h3>Last results</h3><table class="lst"><tr><th>time</th><th>result</th></tr>` + d.recent.slice(-10).reverse().map(o => `<tr><td>${esc(new Date(o.t).toLocaleTimeString())}</td><td><span class="dot bg-${o.ok ? 'ok' : 'down'}"></span>${o.ok ? esc(fmtMs(o.med)) + (o.sent > 1 ? ` · ${o.recv}/${o.sent}` : '') + (o.status ? ' · HTTP ' + o.status : '') : esc(o.err || 'no answer')}</td></tr>`).join('') + `</table>`;
   if (d.routes?.length) {
     const lr = d.routes[d.routes.length - 1];
-    h += `<h3>Route (since ${time(lr.first)}${d.routes.length > 1 ? `, ${d.routes.length - 1} earlier` : ''})</h3><div class="hops">${lr.hops.map(x => `${String(x.ttl).padStart(2)}  ${x.ip ? esc(x.ip) + (x.rtt ? '  ' + x.rtt.toFixed(1) + ' ms' : '') + (x.name ? '  ' + esc(x.name) : '') : '*'}`).join('<br>')}</div>`;
-    if (d.routes.length > 1) h += `<details><summary class="muted">earlier routes</summary>${d.routes.slice(0, -1).reverse().map(x => `<div class="muted" style="margin-top:6px">${time(x.first)} – ${time(x.last)}</div><div class="hops">${x.hops.map(y => esc(y.ip || '*')).join(' → ')}</div>`).join('')}</details>`;
+    h += `<h3>Route (since ${time(lr.first)}${d.routes.length > 1 ? `, ${d.routes.length - 1} earlier` : ''})</h3><div class="hops">${(lr.hops || []).map(x => `${String(x.ttl).padStart(2)}  ${x.ip ? esc(x.ip) + (x.rtt ? '  ' + x.rtt.toFixed(1) + ' ms' : '') + (x.name ? '  ' + esc(x.name) : '') : '*'}`).join('<br>')}</div>`;
+    if (d.routes.length > 1) h += `<details><summary class="muted">earlier routes</summary>${d.routes.slice(0, -1).reverse().map(x => `<div class="muted" style="margin-top:6px">${time(x.first)} – ${time(x.last)}</div><div class="hops">${(x.hops || []).map(y => esc(y.ip || '*')).join(' → ')}</div>`).join('')}</details>`;
   }
   return h;
 }

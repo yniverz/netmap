@@ -388,6 +388,9 @@ func (b *Core) Routes(name string, rs []checks.Route) int {
 			continue
 		}
 		r.Normalize()
+		if len(r.Hops) == 0 { // a traceroute that got nothing back says nothing about the route
+			continue
+		}
 		list := b.routes[key]
 		if len(list) > 0 && checks.SameRoute(checks.Route{Hops: list[len(list)-1].Hops, Reached: list[len(list)-1].Reach}, r) {
 			list[len(list)-1].Last = r.Time
@@ -1104,6 +1107,15 @@ func (b *Core) load() {
 	}
 	if st.Routes != nil {
 		b.routes = st.Routes
+		for k, list := range b.routes { // drop empty traceroutes stored before 1.4.3
+			kept := list[:0]
+			for _, e := range list {
+				if len(e.Hops) > 0 {
+					kept = append(kept, e)
+				}
+			}
+			b.routes[k] = kept
+		}
 	}
 	for name, p := range st.Probes {
 		if cur := b.probes[name]; cur != nil {

@@ -136,3 +136,25 @@ func TestShownState(t *testing.T) {
 		t.Fatalf("ok stays ok, got %s", s)
 	}
 }
+
+// An empty traceroute (nothing came back) is no route: it must not be stored as a route change.
+func TestRoutesSkipEmptyTrace(t *testing.T) {
+	b, _ := testCore(t)
+	var trace *Task
+	for _, tk := range b.tasks {
+		if tk.Trace {
+			trace = tk
+			break
+		}
+	}
+	if trace == nil {
+		t.Fatal("no trace task")
+	}
+	hops := []checks.Hop{{TTL: 1, IP: "198.51.100.1", RTT: 1}, {TTL: 2, IP: trace.Spec.Target, RTT: 2}}
+	b.Routes(trace.Probe, []checks.Route{{Check: trace.ID, Time: time.Now(), Target: trace.Spec.Target, Reached: true, Hops: hops}})
+	b.Routes(trace.Probe, []checks.Route{{Check: trace.ID, Time: time.Now(), Target: trace.Spec.Target}})
+	list := b.routes[trace.ID+"|"+trace.Probe]
+	if len(list) != 1 || len(list[0].Hops) != 2 {
+		t.Fatalf("want the one real route, got %+v", list)
+	}
+}
