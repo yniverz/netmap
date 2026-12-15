@@ -3,7 +3,7 @@
 Map and monitoring of a NetBird network. Since 1.0 the monitoring is **path-oriented** (`docs/paths.md`): a core plans
 checks for probes placed in every site, every check is a path through components, and a diagnosis finds the fewest
 components that explain what fails – one problem per cause. The NetBird configuration map of 0.x is still there
-(`/config`): the Go server reads the NetBird management API (read-only), merges it with a YAML overlay and serves the
+(`/internal`, tab "Internal"; `/config` redirects): the Go server reads the NetBird management API (read-only), merges it with a YAML overlay and serves the
 model + a no-build web UI.
 
 ## Rules

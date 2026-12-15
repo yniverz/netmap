@@ -9,7 +9,7 @@ network explains what fails – one problem per cause ("Karlsruhe uplink down"),
 sites, their routes and the NetBird configuration. Almost everything comes from NetBird, Proxmox and the probes
 themselves; a short YAML overlay adds only what nothing can tell (see [Monitoring](#monitoring-paths-between-places)).
 
-The configuration map (`/config`) reads your NetBird management API and draws every peer on a map of your sites and
+The configuration map (`/internal`, tab "Internal"; `/config` redirects) reads your NetBird management API and draws every peer on a map of your sites and
 hosts. Pick groups, policies, routes or services and it shows which paths are allowed and where traffic goes, hop by
 hop:
 
@@ -190,7 +190,7 @@ fails – one problem per cause instead of one alert per check. The design is in
   notifications go out.
 
 The start page shows the sites around the internet, the site × site path matrix, open problems and the probes;
-the NetBird configuration map is under `/config`.
+the NetBird configuration map is under `/internal` (tab "Internal").
 
 ### The worker (optional)
 

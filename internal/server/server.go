@@ -328,8 +328,11 @@ func (s *Server) Handler() http.Handler {
 		s.cfg.Core.WorkerRoutes(mux)
 		s.cfg.Core.UIRoutes(mux, writeOK)
 	}
-	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFileFS(w, r, s.cfg.Web, "config.html") // the NetBird configuration map
+	mux.HandleFunc("GET /internal", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, s.cfg.Web, "config.html") // the NetBird configuration map ("Internal")
+	})
+	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) { // old address
+		http.Redirect(w, r, "internal", http.StatusMovedPermanently)
 	})
 	mux.Handle("GET /", http.FileServerFS(s.cfg.Web))
 	return s.auth(securityHeaders(mux))

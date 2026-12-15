@@ -507,7 +507,7 @@ function hostPanel(id) {
   let h = `<div class="muted"><a class="lnk" href="#site=${esc(x?.site || '')}">← ${esc(siteLabel(x?.site) || 'site')}</a></div><h2>${esc(x?.label || id)}</h2>`;
   if (x) h += `<dl class="kv"><dt>site</dt><dd>${esc(siteLabel(x.site) || 'internet')}</dd><dt>role</dt><dd>${esc(x.role)}${x.off ? ' · stopped' : ''}</dd>` +
     (x.address ? `<dt>address</dt><dd class="mono">${esc(x.address)}</dd>` : '') + (x.mesh_ip ? `<dt>mesh</dt><dd class="mono">${esc(x.mesh_ip)}</dd>` : '') +
-    (x.kind === 'peer' ? `<dt>NetBird</dt><dd>${x.online ? 'connected' : 'disconnected'}</dd>` : '') + `</dl><div class="muted"><a class="lnk" href="config#node=${encodeURIComponent(id)}">show on the config map →</a></div>`;
+    (x.kind === 'peer' ? `<dt>NetBird</dt><dd>${x.online ? 'connected' : 'disconnected'}</dd>` : '') + `</dl><div class="muted"><a class="lnk" href="internal#node=${encodeURIComponent(id)}">show on the internal map →</a></div>`;
   const list = checksOf(c => c.kind !== 'report' && (c.subject === id || c.path.includes('box:' + id) && ['local', 'backend', 'routed', 'gateway'].includes(c.kind)));
   h += `<h3>Checks of this host</h3>` + checkRows(list.sort((a, b) => a.key.localeCompare(b.key)), [['check', c => esc(c.name)], ['from', c => esc(c.probe)], ['state', vState], ['', vVal]]);
   const svcs = (T.services || []).filter(s => s.backend?.host === id);
