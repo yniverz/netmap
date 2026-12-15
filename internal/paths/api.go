@@ -195,6 +195,9 @@ func (b *Core) SetRule(target string, r Rule) {
 		b.rules[target] = r
 	}
 	b.dirty = true
+	b.sumMu.Lock()
+	b.qcache = nil // site quality depends on the sites' no_quality rules
+	b.sumMu.Unlock()
 }
 
 // Cell is one site-to-site entry of the matrix.

@@ -79,6 +79,9 @@ type Verdict struct {
 	Base    float64   `json:"base"`
 	Last    time.Time `json:"last,omitzero"`
 	Err     string    `json:"err,omitempty"`
+	// FineSince: when the path last came back from being down (zero: not down as far as its results go back) – a
+	// path fine only since then can't rule a component out for another path that failed before
+	FineSince time.Time `json:"-"`
 }
 
 // margins per check kind: a jump is above base*hiF+hiA; a level shift is above base + max(floor, 4×spread)
@@ -121,6 +124,16 @@ func (h *history) judge(kind string, interval int, now time.Time) Verdict {
 		return v
 	}
 	v.State = OK
+	for i := n - 1; i >= need; i-- { // the newest run of `need` failures before the results since
+		run := true
+		for j := i - need; run && j < i; j++ {
+			run = !h.Ring[j].OK
+		}
+		if run {
+			v.FineSince = h.Ring[i].T
+			break
+		}
+	}
 	// loss over the last 15 results (multi-packet checks only)
 	sent, lost := 0, 0
 	for i := max(0, n-15); i < n; i++ {

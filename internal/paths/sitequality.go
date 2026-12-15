@@ -3,6 +3,7 @@ package paths
 import (
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/yniverz/netmap/internal/checks"
@@ -35,6 +36,26 @@ type SiteQuality struct {
 	Scopes  map[string]int `json:"scopes"`  // paths per scope
 	Quality float64        `json:"quality"` // share of path-slots fine in the range, -1 = no data
 	Now     float64        `json:"now"`     // the same over the last 5 minutes
+	// LeftOut: this site's paths are left out of the other sites' timings (rule no_quality on site:<id>);
+	// Without: sites whose paths count here only for answers and loss, not for their delay
+	LeftOut bool     `json:"left_out,omitempty"`
+	Without []string `json:"without,omitempty"`
+}
+
+// noTimings: the site a path belongs to (starts at or passes the uplink / LAN of) when that site's delay is left
+// out of other sites' quality – "" when it counts.
+func noTimings(tk *Task, out map[string]bool) string {
+	if out[tk.From] {
+		return tk.From
+	}
+	for _, c := range tk.Path {
+		for _, pre := range []string{"uplink:", "lan:"} {
+			if x, ok := strings.CutPrefix(c, pre); ok && out[x] {
+				return x
+			}
+		}
+	}
+	return ""
 }
 
 // Scopes of a site's paths.
@@ -61,8 +82,9 @@ func scopeOf(tk *Task, site string) string {
 }
 
 type qpath struct {
-	task *Task
-	s    *tsdb.Series
+	task  *Task
+	s     *tsdb.Series
+	noLat bool // delay left out (a site with no_quality on the way)
 }
 
 // SiteQuality computes a site's quality series (cached for a minute per site, scope and range).
@@ -78,6 +100,17 @@ func (b *Core) SiteQuality(site, scope string, rng time.Duration, now time.Time)
 	out := SiteQuality{Scopes: map[string]int{}, Quality: -1, Now: -1}
 	var ps []qpath
 	b.mu.Lock()
+	leave := map[string]bool{} // other sites whose delay is left out here
+	for t, r := range b.rules {
+		if x, ok := strings.CutPrefix(t, "site:"); ok && r.NoQuality {
+			if x == site {
+				out.LeftOut = true
+			} else {
+				leave[x] = true
+			}
+		}
+	}
+	without := map[string]bool{}
 	for k, tk := range b.tasks {
 		if tk.Trace || tk.Kind == "report" {
 			continue
@@ -98,9 +131,17 @@ func (b *Core) SiteQuality(site, scope string, rng time.Duration, now time.Time)
 		if s == nil {
 			continue
 		}
-		ps = append(ps, qpath{task: tk, s: s})
+		x := noTimings(tk, leave)
+		if x != "" {
+			without[x] = true
+		}
+		ps = append(ps, qpath{task: tk, s: s, noLat: x != ""})
 	}
 	b.mu.Unlock()
+	for x := range without {
+		out.Without = append(out.Without, x)
+	}
+	sort.Strings(out.Without)
 	out.Paths = len(ps)
 
 	from := now.Add(-rng)
@@ -122,7 +163,7 @@ func (b *Core) SiteQuality(site, scope string, rng time.Duration, now time.Time)
 			continue
 		}
 		step = st
-		lat := p.task.Spec.Kind == checks.Ping || p.task.Spec.Kind == checks.TCP || p.task.Spec.Kind == checks.DNS
+		lat := !p.noLat && (p.task.Spec.Kind == checks.Ping || p.task.Spec.Kind == checks.TCP || p.task.Spec.Kind == checks.DNS)
 		hiF, hiA, _ := margins(p.task.Spec.Kind)
 		bp := pts
 		if !bfrom.Equal(from) {
@@ -146,7 +187,7 @@ func (b *Core) SiteQuality(site, scope string, rng time.Duration, now time.Time)
 			if base >= 0 && lat { // the smoke: latency paths only (HTTP scatters by tens of ms)
 				sl.ex = append(sl.ex, max(0, pt.Med-base))
 			}
-			if (p.task.NoLoss || pt.Loss < 0.1) && (base < 0 || pt.Med <= base*hiF+hiA) {
+			if (p.task.NoLoss || pt.Loss < 0.1) && (base < 0 || p.noLat || pt.Med <= base*hiF+hiA) {
 				sl.fine++
 			}
 		}

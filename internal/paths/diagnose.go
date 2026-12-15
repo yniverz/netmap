@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Problem kinds.
@@ -40,6 +41,7 @@ func Diagnose(ev []Evidence) []Suspect {
 	for _, kind := range []string{PDown, PLoss, PLatency} {
 		bad := map[string][]string{}
 		shift := map[string]float64{}
+		lastFail := map[string]time.Time{}
 		type fine struct {
 			path []string
 			tol  float64
@@ -51,6 +53,7 @@ func Diagnose(ev []Evidence) []Suspect {
 			case b:
 				bad[e.Key] = e.Path
 				shift[e.Key] = e.Verdict.Med - e.Verdict.Base
+				lastFail[e.Key] = e.Verdict.Last
 			case g:
 				fines = append(fines, fine{e.Path, e.Verdict.Tol})
 			}
@@ -59,7 +62,27 @@ func Diagnose(ev []Evidence) []Suspect {
 			continue
 		}
 		var cleared func(c, k string) bool
-		if kind == PLatency {
+		if kind == PDown {
+			// a fine path rules a component out only if it was already fine when the other path last failed:
+			// after an outage the quick checks are back while slower ones still show their last failures – those
+			// stay with the outage instead of each becoming a problem of its own
+			since := map[string][]time.Time{} // component -> FineSince of the fine paths through it
+			for _, e := range ev {
+				if _, g := classify(kind, e.Verdict); g {
+					for _, c := range e.Path {
+						since[c] = append(since[c], e.Verdict.FineSince)
+					}
+				}
+			}
+			cleared = func(c, k string) bool {
+				for _, t := range since[c] {
+					if t.IsZero() || lastFail[k].IsZero() || !t.After(lastFail[k]) {
+						return true
+					}
+				}
+				return false
+			}
+		} else if kind == PLatency {
 			byComp := map[string][]float64{} // component -> tolerances of the fine paths through it
 			for _, f := range fines {
 				for _, c := range f.path {

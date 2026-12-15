@@ -465,9 +465,19 @@ async function drawQuality() {
   h += `<div class="chart">${C.latencySVG(d, W, 170, { range: rg, marks })}</div>` +
     `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>delay above normal, 10–90 % of the paths</span><span>median path, by share of paths not fine:</span>${C.LOSS_STEPS.map(([, col, l]) => `<span><i style="background:${col}"></i>${l}</span>`).join('')}${marks.length ? `<span><i class="gmark k-warn" style="height:9px"></i>problems</span>` : ''}</div>`;
   h += `<div class="muted" style="margin-top:6px">paths not fine (no answer, loss, or a jump above their normal)</div><div class="chart">${C.lossSVG(d, W, 60, { range: rg, marks, max: Math.min(1, Math.max(0.05, Math.ceil(Math.max(...d.points.map(p => p.loss)) * 1.15 * 20) / 20)) }) || ''}</div>`;
-  h += `<div class="muted">${d.paths} paths · quality = share of path-minutes that answered, without loss and without a jump above their own normal</div>`;
+  h += `<div class="muted">${d.paths} paths · quality = share of path-minutes that answered, without loss and without a jump above their own normal` +
+    (d.without?.length ? ` · <span title="set on their site pages">delay without ${esc(d.without.map(siteLabel).join(', '))}</span> (those paths count only for answers and loss)` : '') + `</div>`;
+  h += `<label class="qopt" title="For a site with an unsteady line: its paths keep counting for answers and loss everywhere, but their delay stays out of the other sites' charts. This site's own chart is unchanged."><input type="checkbox" data-noq="${esc(id)}"${d.left_out ? ' checked' : ''}> leave this site's delay out of the other sites' charts</label>`;
   div.innerHTML = QHTML[key] = h;
 }
+document.addEventListener('change', async e => {
+  const cb = e.target.closest('[data-noq]'); if (!cb) return;
+  cb.disabled = true;
+  const r = await fetch('api/v1/rules/' + encodeURIComponent('site:' + cb.dataset.noq), { method: 'PUT', headers: { 'X-Netmap': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(cb.checked ? { no_quality: true } : {}) }).catch(() => null);
+  if (!r?.ok) { cb.checked = !cb.checked; cb.disabled = false; return; }
+  Object.keys(QHTML).forEach(k => delete QHTML[k]); // every site's chart may change
+  drawQuality();
+});
 function sitePanel(id) {
   const s = site(id), sv = S.sites.find(x => x.id === id);
   if (!s) return `<div class="empty-note">Unknown site.</div>`;

@@ -114,7 +114,10 @@ type Rule struct {
 	OpenAfter int       `json:"open_after,omitempty"` // minutes
 	// RetiredAt: taken out of service (a machine or service) – its paths are off until one answers again
 	RetiredAt time.Time `json:"retired_at,omitzero"`
-	Note      string    `json:"note,omitempty"`
+	// NoQuality (on "site:<id>"): the site's paths leave their delay out of the other sites' quality charts – an
+	// unsteady line there would show up in everyone's smoke; they still count for answers and loss
+	NoQuality bool   `json:"no_quality,omitempty"`
+	Note      string `json:"note,omitempty"`
 }
 
 // Core plans, collects, judges and diagnoses.

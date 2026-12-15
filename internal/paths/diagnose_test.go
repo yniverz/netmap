@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scenario: evaluate every planned (non-trace) task with fail(task) → state, then diagnose.
@@ -300,5 +301,60 @@ func TestNoBackendCheckHint(t *testing.T) {
 	}
 	if !e2e {
 		t.Fatal("the end-to-end check must stay")
+	}
+}
+
+// an outage ends: the quick paths through site b's uplink are fine again (only since a minute) while slower checks
+// still show their last failures from before – they stay one cause with the uplink instead of a problem each; a path
+// that was fine for long already rules the uplink out (a separate fault)
+func TestRecoveryStaysOneCause(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 2, 15, 0, 0, time.UTC)
+	run := func(fineSince time.Time) []Suspect {
+		topo, probes := fixture()
+		var ev []Evidence
+		slow, quick := 0, 0
+		for _, tk := range Plan(topo, probes, "a") {
+			if tk.Trace {
+				continue
+			}
+			v := Verdict{State: OK, Loss: -1, Latency: -1, Base: 10, Med: 10, Tol: 1}
+			if through(tk, "uplink:b") {
+				if tk.Kind == KMesh || tk.Kind == KAnchor {
+					v.FineSince = fineSince
+					quick++
+				} else {
+					v = Verdict{State: Down, Last: t0}
+					slow++
+				}
+			}
+			ev = append(ev, Evidence{Key: tk.Key(), Path: tk.Path, Verdict: v})
+		}
+		if slow < 2 || quick == 0 {
+			t.Fatalf("fixture: %d slow, %d quick paths through uplink:b", slow, quick)
+		}
+		return Diagnose(ev)
+	}
+	got := run(t0.Add(time.Minute))
+	only(t, got, PDown, "uplink:b")
+	for _, s := range run(time.Time{}) {
+		if s.Kind == PDown && slices.Contains(s.Components, "uplink:b") {
+			t.Fatalf("paths fine for long must rule the uplink out, got %+v", s)
+		}
+	}
+}
+
+func TestFineSince(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	h := &history{EverOK: true}
+	for i, ok := range []bool{true, true, false, false, false, true, false, true} {
+		h.Ring = append(h.Ring, obs{T: t0.Add(time.Duration(i) * time.Minute), OK: ok, Med: 5, Sent: 1, Recv: map[bool]int{true: 1}[ok]})
+	}
+	v := h.judge("ping", 60, t0.Add(8*time.Minute))
+	if v.State != OK || !v.FineSince.Equal(t0.Add(5*time.Minute)) {
+		t.Fatalf("want OK fine since 02:05, got %s %v", v.State, v.FineSince)
+	}
+	h.Ring = h.Ring[5:]
+	if v := h.judge("ping", 60, t0.Add(8*time.Minute)); !v.FineSince.IsZero() {
+		t.Fatalf("no outage in the results: want zero, got %v", v.FineSince)
 	}
 }
