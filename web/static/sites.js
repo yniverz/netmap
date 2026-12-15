@@ -410,6 +410,7 @@ async function checkPanel(key) {
   let d;
   try { d = await get('api/v1/check?key=' + encodeURIComponent(key)); } catch (e) { return `<div class="empty-note">No such check.</div>`; }
   const v = d.verdict || {};
+  PANEL_MARKS[key] = routeMarks(d.routes);
   let h = `<div class="muted"><a class="lnk" data-back="1">← back</a> · <a class="lnk" href="${pageHash('checks', d.id, key)}">full page →</a></div><h2>${esc(d.name)}</h2>`;
   h += `<div class="muted">${esc(KIND_LABEL[d.kind] || d.kind)} · ${esc(d.kind === 'report' ? '' : (d.check_kind || '') + ' ')}${esc(d.target || '')}${d.port ? ':' + d.port : ''} · from ${esc(d.probe)} (${esc(siteLabel(d.from))}) · every ${d.interval} s</div>`;
   h += `<h3>State</h3><div><span class="dot bg-${stCls(v.state)}"></span>${esc(v.state || 'unknown')}${v.med ? ' · median ' + esc(fmtMs(v.med)) : ''}${v.base ? ' (normal ' + esc(fmtMs(v.base)) + ')' : ''}${v.loss_pct ? ' · ' + v.loss_pct.toFixed(1) + ' % loss' : ''}${v.err ? ' · ' + esc(v.err) : ''}</div>`;
@@ -426,12 +427,14 @@ async function checkPanel(key) {
   }
   return h;
 }
+const PANEL_MARKS = {}; // check key -> route marks for the side panel's chart
 async function drawGraph() {
   const div = $('#graph'); if (!div) return;
   const key = div.dataset.key, r = range;
   const d = await get(`api/v1/series?key=${encodeURIComponent(key)}&range=${r}`).catch(() => null);
   if (!div.isConnected || r !== range) return;
-  const lat = C.latencySVG(d, 380, 150, { range: r }), loss = C.lossSVG(d, 380, 50, { range: r });
+  const marks = PANEL_MARKS[key] || [];
+  const lat = C.latencySVG(d, 380, 150, { range: r, marks }), loss = C.lossSVG(d, 380, 50, { range: r, marks });
   div.innerHTML = lat ? lat.replace('<svg ', '<svg class="gsvg" ') + (loss ? loss.replace('<svg ', '<svg class="gsvg" ') : '') : '<div class="muted">no data yet</div>';
 }
 const checksOf = f => (CHECKS || []).filter(f);
@@ -786,10 +789,24 @@ async function targetAll(t, cs, W) {
   if (probs.length) h += `<h3>Problems it was part of (30 days)</h3><div class="plist">${probs.slice(0, 20).map(problemCard).join('')}</div>`;
   return h;
 }
+const routeMarks = routes => { const rts = (routes || []).filter(r => r.hops?.length); return rts.slice(1).map((r, i) => ({ t0: Date.parse(r.first), t1: Date.parse(r.first), kind: 'route', note: routeNote(rts[i], r) })); };
+// routeNote: what changed between two traceroutes, hop by hop (up to three differences)
+function routeNote(a, b) {
+  const ah = a.hops || [], bh = b.hops || [], out = [];
+  for (let i = 0; i < Math.max(ah.length, bh.length) && out.length < 3; i++) {
+    const x = ah[i]?.ip || '*', y = bh[i]?.ip || '*';
+    if (x !== y) out.push(`hop ${i + 1}: ${x} → ${y}`);
+  }
+  if (ah.length !== bh.length) out.push(`${ah.length} → ${bh.length} hops`);
+  return out.join('\n');
+}
 async function checkFull(t, cs, c, W) {
   const [d, ser, probs] = await Promise.all([get('api/v1/check?key=' + encodeURIComponent(c.key)).catch(() => null), get(`api/v1/series?key=${encodeURIComponent(c.key)}&range=${range}`).catch(() => null), problemsAll()]);
   if (!d) return pageHead(t, cs, c) + `<div class="empty-note">This check is gone.</div>`;
-  const v = d.verdict || {}, mine = probs.filter(p => p.explains.includes(c.key)).sort(byProblem), marks = mine.map(probMark);
+  const v = d.verdict || {}, mine = probs.filter(p => p.explains.includes(c.key)).sort(byProblem), pmarks = mine.map(probMark);
+  // route changes (the probe's traceroutes): a thin line where a new route was first seen, the change in its tooltip
+  const rmarks = routeMarks(d.routes);
+  const marks = pmarks.concat(rmarks);
   const lastOk = [...(d.recent || [])].reverse().find(o => o.ok), last = d.recent?.[d.recent.length - 1];
   const hops = d.routes?.length ? (d.routes[d.routes.length - 1].hops || []).length : 0;
   let h = pageHead(t, cs, c);
@@ -799,9 +816,10 @@ async function checkFull(t, cs, c, W) {
   h += `<div class="reason ${stCls(v.state)}"><b>${esc(v.state || 'unknown')}:</b> ${open.length ? open.map(p => `<a class="lnk" href="#problem=${p.id}">${esc(p.title)}</a>`).join(', ') : v.err ? esc(v.err) : v.state === 'ok' ? 'all fine' : v.state === 'unproven' ? 'not proven to work from here yet' : 'no verdict yet'}${!last?.ok && lastOk ? ` <span class="muted">· last answer ${ago(lastOk.t)}</span>` : ''}</div>`;
   if (d.kind === 'report') return h + `<p class="muted">This path is the probe's reports reaching the core – no latency history.</p>`;
   h += rangeBar();
-  const inWin = marks.filter(m => (m.open ? Date.now() : m.t1) >= Date.now() - C.RANGE_H[range] * 36e5).length;
+  const win = m => (m.open ? Date.now() : m.t1) >= Date.now() - C.RANGE_H[range] * 36e5;
+  const inWin = pmarks.filter(win).length, rWin = rmarks.filter(win).length;
   h += `<h3>Latency</h3><div class="chart">${C.latencySVG(ser, W, 200, { range, marks })}</div>${C.latencyStats(ser)}` +
-    `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${C.LOSS_STEPS.map(([, col, l]) => `<span><i style="background:${col}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span>${inWin ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>problems (${inWin})</span>` : ''}</div>`;
+    `<div class="legend2"><span><i class="gsmoke" style="opacity:.45;height:9px"></i>spread of all pings</span><span>median by loss:</span>${C.LOSS_STEPS.map(([, col, l]) => `<span><i style="background:${col}"></i>${l}</span>`).join('')}<span><i class="gdown" style="height:9px"></i>no answer</span>${inWin ? `<span><i class="gmark k-warn" style="height:9px"></i><i class="gmark k-down" style="height:9px;margin-left:-2px"></i>problems (${inWin})</span>` : ''}${rWin ? `<span><i class="gmark k-route" style="height:9px;width:2px"></i>route changed (${rWin})</span>` : ''}</div>`;
   const jit = C.jitterSVG(ser, W, 110, { range, marks });
   if (jit) h += `<h3>Jitter</h3><div class="chart">${jit}</div><div class="legend2"><span><i class="gjw" style="height:9px"></i>slowest echo above the median</span><span><i class="gjt" style="height:9px"></i>typical scatter</span><span><i style="height:0;border-top:1px dashed var(--accent);width:14px"></i>usual level</span></div>`;
   h += `<h3>Packet loss</h3><div class="chart">${C.lossSVG(ser, W, 60, { range, marks }) || '<div class="muted" style="padding:10px">No data.</div>'}</div>`;

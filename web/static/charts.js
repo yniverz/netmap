@@ -95,7 +95,7 @@ function markSVG(W, H, L, B, t0, t1, marks) {
     const a = Math.max(L, x(m.t0)), b = Math.min(W, x(m.open ? Date.now() : m.t1));
     if (b < L || a > W) return '';
     const cls = 'gmark ' + (m.kind === 'down' ? 'k-down' : INSTANT.has(m.kind) ? 'k-route' : 'k-warn') + (m.sel ? ' sel' : '');
-    const label = `${INC_LABEL[m.kind] || 'incident'}: ${when(new Date(m.t0))}${INSTANT.has(m.kind) ? '' : m.open ? ' – now' : ' – ' + when(new Date(m.t1))}`;
+    const label = `${INC_LABEL[m.kind] || 'incident'}: ${when(new Date(m.t0))}${INSTANT.has(m.kind) ? '' : m.open ? ' – now' : ' – ' + when(new Date(m.t1))}${m.note ? '\n' + m.note : ''}`;
     return `<rect x="${a}" y="2" width="${Math.max(INSTANT.has(m.kind) ? 1.5 : 3, b - a)}" height="${H - B - 2}" class="${cls}" data-mark="${m.t0}"><title>${esc(label)}</title></rect>`;
   }).join('');
 }
