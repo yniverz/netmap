@@ -71,7 +71,7 @@ type Service struct {
 	Allowed []string  `json:"allowed,omitempty"` // L4: source ranges
 	Backend *Backend  `json:"backend,omitempty"` // the target "/" (http) or the only target (L4)
 	Then    []Backend `json:"then,omitempty"`    // continues_to: what the backend passes on to
-	Reaches bool      `json:"reaches"`           // an anonymous request to "/" reaches the backend (no SSO in front)
+	Reaches bool      `json:"reaches"`           // an anonymous request to "/" reaches the backend (no SSO in front, not NetBird only)
 	Monitor bool      `json:"monitor"`           // service_hints monitor: false switches it off
 	// NoBackendCheck: service_hints backend_check: false – its backend isn't checked directly (end to end still is)
 	NoBackendCheck bool     `json:"no_backend_check,omitempty"`
@@ -418,7 +418,7 @@ func BuildTopology(m *model.Model, ov *overlay.Overlay) *Topology {
 		}
 		if root != nil {
 			s.Backend = backendOf(*root)
-			s.Reaches = sv.Auth == "none" || root.Access == "bypass"
+			s.Reaches = serviceReaches(sv.Auth, root.Access)
 			for _, then := range root.Then {
 				if n := nodes[then]; n != nil && n.Endpoint != "" {
 					host, port := splitHostPort(n.Endpoint)
@@ -519,4 +519,14 @@ func nextHop(u string) (Backend, bool) {
 		return Backend{}, false
 	}
 	return Backend{Addr: host, Port: port, Proto: "tcp"}, true
+}
+
+// serviceReaches: an anonymous request to "/" over the public path is passed to the target. Not for NetBird-only
+// services: the proxy answers those with 404 itself, so a fine check says nothing about the target, the gateway or
+// the box behind it (only the backend checks from inside the site do).
+func serviceReaches(auth, rootAccess string) bool {
+	if auth == "private" {
+		return false
+	}
+	return auth == "none" || rootAccess == "bypass"
 }

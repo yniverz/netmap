@@ -1287,6 +1287,14 @@ func (b *builder) services() {
 			ms.Targets = append(ms.Targets, mt)
 		}
 		switch {
+		case s.Private:
+			// NetBird only: reachable from peers of the access groups through the proxy's mesh address; from
+			// outside (and from monitors on the public path) the proxy answers 404 without asking the target
+			ms.Groups = b.names(s.AccessGroups)
+			ms.Auth, ms.AuthText = "private", "NetBird only"
+			if len(auth) > 0 {
+				ms.AuthText += ", " + strings.Join(auth, ", ")
+			}
 		case len(auth) == 0 && len(pathRules) == 0:
 			ms.Auth, ms.AuthText = "none", "No NetBird auth"
 		case len(pathRules) > 0:

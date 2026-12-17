@@ -338,3 +338,14 @@ extend:
 		t.Errorf("HA guests area missing or apps lacks its current node: %q %v", by["apps"].Sub, parentKind(by["apps"].In))
 	}
 }
+
+func TestPrivateServiceAuth(t *testing.T) {
+	snap, ov := fixture(t)
+	snap.Services[0].Private = true
+	snap.Services[0].AccessGroups = []string{"g-adm"}
+	m := Build(snap, ov, nil)
+	s := m.Services[0]
+	if s.Auth != "private" || s.AuthText != "NetBird only" || len(s.Groups) != 1 || s.Groups[0] != "admins" {
+		t.Fatalf("auth = %q / %q, groups %v", s.Auth, s.AuthText, s.Groups)
+	}
+}

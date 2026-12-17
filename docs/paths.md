@@ -96,6 +96,7 @@ Paths per probe `p` in site `s` (`t` = another site with probes):
 | local host `h` | probe:p → lan:s → box:h |
 | local backend of a service | probe:p → lan:s → box:h → backend:h:port |
 | service end to end (public DNS) | probe → … → uplink:s → route:s~e → uplink:e → box:edge → (mesh:e~x → uplink:x → box:entry) → proxy:c → (gw:y → lan:y) → box:h → backend:h:port → svc:domain |
+| service behind SSO / NetBird only | as above, but ending proxy:c → (auth:c for SSO) → svc:domain: the proxy answers itself (sign-in redirect, or 404 for a NetBird-only service on the public path), so the check vouches for nothing behind it – the backend check from inside the site covers that |
 | L4 proxy port (local) | probe:p → lan:s → box:proxy-instance → proxy:c → … → backend → svc |
 | extra check at a box | the generic path from `p` to that box (local, routed or public) |
 
