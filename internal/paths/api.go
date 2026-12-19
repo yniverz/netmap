@@ -247,7 +247,7 @@ type StateView struct {
 	Components map[string]string          `json:"components"`        // component -> worst problem kind of open problems ("" = fine)
 	// Pending: components only pending problems blame so far (shown muted: not yet a problem)
 	Pending  map[string]string `json:"pending,omitempty"`
-	Hosts    map[string]string `json:"hosts"`    // host id -> state seen from inside its site
+	Hosts    map[string]string `json:"hosts"`    // host id -> state seen from inside its site; hosts without checks are missing
 	Services map[string]string `json:"services"` // domain -> state end to end (worst over probes)
 	Entry    []string          `json:"entry"`
 	Health   []string          `json:"health,omitempty"`
@@ -352,7 +352,13 @@ func (b *Core) State(now time.Time) StateView {
 	hostAcc := map[string]string{}
 	for key, tk := range b.tasks {
 		vd, ok := b.verdicts[key]
-		if !ok || tk.Trace {
+		if tk.Trace {
+			continue
+		}
+		if !ok {
+			if _, seen := hostAcc[tk.Subject]; tk.Kind == KLocal && !seen {
+				hostAcc[tk.Subject] = Unknown // checked, no result yet
+			}
 			continue
 		}
 		layer := ""
@@ -368,8 +374,18 @@ func (b *Core) State(now time.Time) StateView {
 		case KAnchor:
 			layer = "internet"
 		case KLocal:
-			if vd.State != Unknown {
-				hostAcc[tk.Subject] = mergeInside(hostAcc[tk.Subject], vd.State)
+			// A host with checks but no result yet is "unknown"; a host without any check stays out of the map,
+			// so the UI can say "not checked".
+			cur, seen := hostAcc[tk.Subject]
+			if vd.State == Unknown {
+				if !seen {
+					hostAcc[tk.Subject] = Unknown
+				}
+			} else {
+				if cur == Unknown {
+					cur = ""
+				}
+				hostAcc[tk.Subject] = mergeInside(cur, vd.State)
 			}
 		case KService:
 			if vd.State != Unknown {
@@ -447,7 +463,7 @@ func (b *Core) State(now time.Time) StateView {
 				sv.Off++
 				continue
 			}
-			if st, ok := hostAcc[h.ID]; ok {
+			if st, ok := hostAcc[h.ID]; ok && st != Unknown {
 				sv.HostsAll++
 				if st == OK || st == Degraded {
 					sv.HostsUp++

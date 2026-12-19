@@ -497,7 +497,7 @@ function sitePanel(id) {
   // hosts by role
   const hosts = Object.values(T.hosts || {}).filter(x => x.site === id && x.role !== 'client' && x.role !== 'ignore').sort((a, b) => a.label.localeCompare(b.label));
   h += `<h3>Hosts</h3><table class="lst"><tr><th>host</th><th>address</th><th>state</th></tr>` + hosts.map(x => {
-    const st = x.off ? 'off' : S.hosts[x.id] || (x.address ? 'unknown' : '');
+    const st = x.off ? 'off' : S.hosts[x.id] || ''; // missing = no check for this host
     return `<tr class="row" data-href="#host=${esc(x.id)}"><td>${esc(x.label)}${x.role === 'intermittent' ? ' <span class="muted">(may be off)</span>' : ''}${x.gateway ? ' <span class="muted">(gateway)</span>' : ''}</td><td class="mono">${esc(x.address || x.mesh_ip || '')}</td><td>${st ? `<span class="dot bg-${stCls(st)}"></span>${esc(st)}` : '<span class="muted">not checked</span>'}</td></tr>`;
   }).join('') + `</table>`;
   if (CHECKS) {

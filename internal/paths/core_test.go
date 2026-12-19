@@ -762,3 +762,37 @@ func TestUpdateOnlyWhenTheCauseMoves(t *testing.T) {
 		}
 	}
 }
+
+// hosts: a checked host without results yet is "unknown", a host nobody checks is left out (UI: "not checked")
+func TestStateHostsUnknownVsUnchecked(t *testing.T) {
+	b, _ := testCore(t)
+	checked := map[string]bool{}
+	for _, tk := range b.tasks {
+		if tk.Kind == KLocal && !tk.Trace {
+			checked[tk.Subject] = true
+		}
+	}
+	if len(checked) == 0 {
+		t.Fatal("fixture has no local host checks")
+	}
+	st := b.State(time.Now())
+	for h := range checked {
+		if st.Hosts[h] != Unknown {
+			t.Fatalf("%s: checked but no result yet, want unknown, got %q", h, st.Hosts[h])
+		}
+	}
+	for id := range b.topo.Hosts {
+		if _, ok := st.Hosts[id]; ok && !checked[id] {
+			t.Fatalf("%s has no check but is in the state's hosts", id)
+		}
+	}
+	now := time.Now()
+	feed(b, now, func(*Task) bool { return false })
+	b.Evaluate(context.Background(), now)
+	st = b.State(now)
+	for h := range checked {
+		if st.Hosts[h] == Unknown || st.Hosts[h] == "" {
+			t.Fatalf("%s: want a state after results, got %q", h, st.Hosts[h])
+		}
+	}
+}
