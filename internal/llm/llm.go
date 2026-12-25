@@ -1,5 +1,6 @@
 // Package llm asks a language model small, structured questions (today: where is the router with this name?).
-// Two ways to reach Claude, tried in the configured order:
+// Backends, tried in the configured order:
+//   - openai: any server with the OpenAI chat API (Open WebUI, Ollama, …), e.g. a model at home;
 //   - api: the Claude API with an API key (plain HTTPS, no SDK – the repo keeps its dependencies minimal);
 //   - worker: a separate `netmap worker` container fetches the questions from the core and answers them with the
 //     Claude Code CLI in headless mode (a `claude setup-token` subscription token), so the core never holds it.

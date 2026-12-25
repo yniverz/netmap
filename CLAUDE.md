@@ -56,7 +56,7 @@ model + a no-build web UI.
   for the core's built-in probe, `facts.go` (gathering: `/proc/net/route`, `/proc/net/arp` + a LAN sweep every 15 min,
   public address from Cloudflare's trace page, NetBird endpoints from a file a root job writes), `watchdog.go` (peer port `/peer`, probes of ≥ 2 sites report a missing core once).
 - `internal/geo` (cities table, location codes in reverse-DNS names, the speed-of-light check, overlay
-  `hop_locations`), `internal/llm` (language-model backends: Claude API over plain HTTPS, the worker queue + `netmap
+  `hop_locations`), `internal/llm` (language-model backends: any OpenAI chat API, Claude API over plain HTTPS, the worker queue + `netmap
   worker` with the Claude Code CLI), `internal/paths/geo.go` (places for every router of the kept routes,
   `/api/v1/geo`, background lookups, `geo.json`).
 - `internal/checks` (ping/TCP/HTTP/backend/DNS/traceroute, no root), `internal/tsdb` (round-robin series files),

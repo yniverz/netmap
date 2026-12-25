@@ -307,10 +307,11 @@ func newCore(log *slog.Logger) (*paths.Core, error) {
 }
 
 // configureLLM: the language models that place routers whose names no rule reads, in NETMAP_LLM order
-// (default worker,api; "off" = none): "worker" = a `netmap worker` container with Claude Code
+// (default openai,worker,api; "off" = none): "openai" = a server with the OpenAI chat API (NETMAP_LLM_URL,
+// NETMAP_LLM_KEY, NETMAP_LLM_MODEL), "worker" = a `netmap worker` container with Claude Code
 // (NETMAP_WORKER_TOKEN), "api" = the Claude API (NETMAP_ANTHROPIC_API_KEY, model NETMAP_LLM_MODEL).
 func configureLLM(cfg *paths.Config, log *slog.Logger) error {
-	order := env("NETMAP_LLM", "worker,api")
+	order := env("NETMAP_LLM", "openai,worker,api")
 	if order == "off" {
 		return nil
 	}
@@ -326,6 +327,19 @@ func configureLLM(cfg *paths.Config, log *slog.Logger) error {
 	var names []string
 	for _, b := range strings.Split(order, ",") {
 		switch strings.TrimSpace(b) {
+		case "openai":
+			u := env("NETMAP_LLM_URL", "")
+			if u == "" {
+				continue
+			}
+			if env("NETMAP_LLM_MODEL", "") == "" {
+				return errors.New("NETMAP_LLM_URL needs NETMAP_LLM_MODEL")
+			}
+			lkey, err := secret("NETMAP_LLM_KEY")
+			if err != nil {
+				return err
+			}
+			chain = append(chain, &llm.OpenAI{URL: u, Key: lkey, Model: env("NETMAP_LLM_MODEL", "")})
 		case "worker":
 			if wtok == "" {
 				continue
@@ -342,7 +356,7 @@ func configureLLM(cfg *paths.Config, log *slog.Logger) error {
 			chain = append(chain, &llm.API{Key: key, Model: env("NETMAP_LLM_MODEL", llm.DefaultModel)})
 		case "":
 		default:
-			return fmt.Errorf("NETMAP_LLM: %q is not worker, api or off", b)
+			return fmt.Errorf("NETMAP_LLM: %q is not openai, worker, api or off", b)
 		}
 		names = append(names, strings.TrimSpace(b))
 	}

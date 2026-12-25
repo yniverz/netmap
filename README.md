@@ -89,10 +89,12 @@ target).
 | `NETMAP_NOTIFY_LATENCY_MS` | `0` | latency problems are sent only once they stayed this many ms above normal for 5 min (0 = all; shown on the page either way, a problem that grows past it is sent then) |
 | `NETMAP_NOTIFY_LOSS` | `on` | `off`: loss problems are shown, not sent (outages and certificates are always sent) |
 | `NETMAP_PUBLIC_URL` | – | netmap's address, for links in notifications and as the probes' fallback |
-| `NETMAP_LLM` | `worker,api` | where router names no rule reads go (Geo map): `worker`, `api`, both in order, or `off` |
+| `NETMAP_LLM` | `openai,worker,api` | where router names no rule reads go (Geo map): these backends in order (those not set up are skipped), or `off` |
+| `NETMAP_LLM_URL` | – | `openai` backend: base URL of a server with the OpenAI chat API, e.g. `http://ollama:11434/v1` or `https://openwebui.example.com/api` |
+| `NETMAP_LLM_KEY` / `_FILE` | – | its API key, if it needs one |
 | `NETMAP_WORKER_TOKEN` / `_FILE` | – | bearer token of a `netmap worker` (≥ 24 characters); the worker answers with Claude Code |
 | `NETMAP_ANTHROPIC_API_KEY` / `_FILE` | – | Claude API key for the `api` backend |
-| `NETMAP_LLM_MODEL` | `claude-haiku-5-5` | model of the `api` backend |
+| `NETMAP_LLM_MODEL` | `claude-haiku-5-5` (`api`) | model of the `openai` (required there) and `api` backends |
 | `NETMAP_LISTEN` | `:8080` | listen address |
 | `NETMAP_DATA` | `/data` (image) | keeps `snapshot.json`, the last NetBird read (no secrets) |
 
