@@ -349,3 +349,38 @@ func TestPrivateServiceAuth(t *testing.T) {
 		t.Fatalf("auth = %q / %q, groups %v", s.Auth, s.AuthText, s.Groups)
 	}
 }
+
+// The next hops of a hint follow the load balancer, also when the proxy reaches it as a direct upstream; a target that
+// is one of these hops itself (another path of the same service) gets none.
+func TestThenBehindDirectUpstream(t *testing.T) {
+	snap, _ := fixture(t)
+	balancer := netbird.ServiceTarget{Enabled: true, TargetType: "host", Host: "10.9.0.1", Port: 8490, Protocol: "http"}
+	balancer.Options.DirectUpstream = true
+	plain := netbird.ServiceTarget{Enabled: true, TargetType: "host", Host: "10.0.0.5", Port: 8080, Protocol: "http"}
+	balancer.Path = "/public"
+	snap.Services[0].Targets = []netbird.ServiceTarget{plain, balancer}
+	ov, err := overlay.Parse([]byte(`
+map:
+  dir: row
+  children:
+    - {id: lb, label: Balancer, kind: proxy, endpoints: ["10.9.0.1:8490"]}
+    - {id: web-a, label: Web A, kind: service, endpoints: ["10.0.0.5:8080"]}
+    - {id: web-b, label: Web B, kind: service}
+services:
+  hints:
+    app.example.com: {then: [web-a, web-b], note: balanced}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := Build(snap, ov, nil).Services[0]
+	if svc.Note != "balanced" || len(svc.Targets) != 2 {
+		t.Fatalf("service: %+v", svc)
+	}
+	if tg := svc.Targets[0]; tg.Node != "web-a" || len(tg.Then) != 0 {
+		t.Errorf("plain target: %+v", tg)
+	}
+	if tg := svc.Targets[1]; tg.Node != "lb" || !tg.Direct || strings.Join(tg.Then, ",") != "web-a,web-b" {
+		t.Errorf("balancer target: %+v", tg)
+	}
+}

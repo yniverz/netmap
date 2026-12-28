@@ -84,8 +84,9 @@ services:
 ```
 
 From the proxy, targets are drawn through the routing peers of the target's network (or directly to a peer, or
-straight out for `direct_upstream` targets). Private services skip the public `entry`. When peers are in focus,
-their direct path to `mesh_entry` is drawn too.
+straight out for `direct_upstream` targets). `then` continues from the target's box, also for `direct_upstream`
+targets; a target that is itself listed in `then` gets no extra hops. Private services skip the public `entry`. When
+peers are in focus, their direct path to `mesh_entry` is drawn too.
 
 **L4 services** (mode `tcp`/`udp`/`tls`) get a derived flow each (one per proxy cluster and target host, ports in
 the name, listed with the overlay's flows): clients → every proxy instance of the cluster (the boxes marked
