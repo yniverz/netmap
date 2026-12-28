@@ -1276,10 +1276,13 @@ func (b *builder) services() {
 			if mt.Node == "" && t.Host != "" {
 				mt.Label = t.Host
 			}
-			if h, ok := ov.Hints[s.Domain]; ok && !mt.Direct {
-				for _, x := range h.Then {
-					if b.known(x) {
-						mt.Then = append(mt.Then, x)
+			if h, ok := ov.Hints[s.Domain]; ok {
+				// a target that is itself one of the next hops is reached without the balancer in front of them
+				if mt.Node != "" && !slices.Contains(h.Then, mt.Node) {
+					for _, x := range h.Then {
+						if b.known(x) {
+							mt.Then = append(mt.Then, x)
+						}
 					}
 				}
 				ms.Note = h.Note
